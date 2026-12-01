@@ -10,6 +10,11 @@ import ParametricEQ from './ParametricEQ';
 import FormantPad from './FormantPad';
 import RangeControl from './ui/RangeControl';
 import EditorModeBar from './ui/EditorModeBar';
+import PitchTunePanel from './studio/PitchTunePanel';
+import FrqPanel from './studio/FrqPanel';
+import { renderStudioChain, renderStudioFormantFilter } from '../packages/engine-renderer/src/web/studioChain';
+import { toEqBandParams } from '../packages/engine-renderer/src/web/types';
+import { randomSeed } from '../packages/engine-renderer/src/random';
 
 interface StudioTabProps {
     audioContext: AudioContext;
@@ -55,6 +60,8 @@ const STUDIO_TEXT = {
         noFile: '보관함에서 파일을 선택하세요',
         clipboardReady: (seconds: number) => `클립보드 오디오 준비됨 (${seconds.toFixed(2)}s)`,
         effects: '효과',
+        pitchTab: '피치',
+        frqTab: 'FRQ',
         formantFilter: '포먼트 필터',
         formant: '포먼트',
         reverbDelay: '리버브 및 딜레이',
@@ -106,7 +113,9 @@ const STUDIO_TEXT = {
         saveToRack: 'Save to Rack',
         noFile: 'Select a file from the rack',
         clipboardReady: (seconds: number) => `Clipboard audio ready (${seconds.toFixed(2)}s)`,
-        effects: 'エフェクト',
+        effects: 'Effects',
+        pitchTab: 'Pitch',
+        frqTab: 'FRQ',
         formantFilter: 'Formant Filter',
         formant: 'Formant',
         reverbDelay: 'Reverb & Delay',
@@ -158,7 +167,9 @@ const STUDIO_TEXT = {
         saveToRack: 'ラックに保存',
         noFile: 'ラックからファイルを選択してください',
         clipboardReady: (seconds: number) => `クリップボード音声を保持中 (${seconds.toFixed(2)}s)`,
-        effects: 'Effects',
+        effects: 'エフェクト',
+        pitchTab: 'ピッチ',
+        frqTab: 'FRQ',
         formantFilter: 'フォルマントフィルター',
         formant: 'フォルマント',
         reverbDelay: 'リバーブとディレイ',
@@ -206,7 +217,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const [fitClipboardToSelection, setFitClipboardToSelection] = useState(true);
 
     // UI Tabs
-    const [sideTab, setSideTab] = useState<'effects' | 'formant_filter' | 'formant'>('effects');
+    const [sideTab, setSideTab] = useState<'effects' | 'formant_filter' | 'formant' | 'pitch' | 'frq'>('effects');
     const [effectsSectionEnabled, setEffectsSectionEnabled] = useState(true);
     const [formantFilterSectionEnabled, setFormantFilterSectionEnabled] = useState(true);
     const [formantSectionEnabled, setFormantSectionEnabled] = useState(true);
@@ -260,7 +271,8 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const manualStopRef = useRef(false);
     const lastPlayheadPosRef = useRef(0);
     const renderCacheRef = useRef<{ source: AudioBuffer; key: string; rendered: AudioBuffer } | null>(null);
-    const reverbImpulseRef = useRef<{ sampleRate: number; length: number; left: Float32Array; right: Float32Array } | null>(null);
+    // One reverb noise seed per session, so the cached render and saved output use the same impulse.
+    const [reverbSeed] = useState(randomSeed);
     const activeBuffer = useMemo(() => activeFile ? activeFile.buffer : null, [activeFile]);
 
     const waveformPeaks = useMemo(() => {
@@ -546,51 +558,12 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
     const renderFormantOnly = useCallback(async (buf: AudioBuffer) => {
         if (!buf || !audioContext) return null;
-        const offline = new OfflineAudioContext(buf.numberOfChannels, buf.length, buf.sampleRate);
-
-        const src = offline.createBufferSource();
-        src.buffer = buf;
-
-        const fShift = offline.createBiquadFilter();
-        fShift.type = 'peaking';
-        fShift.frequency.value = 1000 * genderShift;
-        fShift.gain.value = 6;
-
-        const fNodes = [formant.f1, formant.f2, formant.f3, formant.f4].map((freq, idx) => {
-            const f = offline.createBiquadFilter();
-            f.type = 'peaking';
-            f.frequency.value = freq;
-            f.Q.value = formant.resonance;
-            f.gain.value = 12 - (idx * 2);
-            return f;
+        const rendered = await renderStudioFormantFilter(buf, {
+            genderShift,
+            formant,
+            singersFormant: { enabled: singersFormantEnabled, freq: singersFormantFreq, gain: singersFormantGain, q: singersFormantQ },
         });
 
-        src.connect(fShift);
-        let lastNode: AudioNode = fShift;
-        fNodes.forEach(node => {
-            lastNode.connect(node);
-            lastNode = node;
-        });
-
-        if (singersFormantEnabled) {
-            const sfFilter = offline.createBiquadFilter();
-            sfFilter.type = 'peaking';
-            sfFilter.frequency.value = singersFormantFreq;
-            sfFilter.gain.value = singersFormantGain;
-            sfFilter.Q.value = singersFormantQ;
-            lastNode.connect(sfFilter);
-            lastNode = sfFilter;
-        }
-
-        lastNode.connect(offline.destination);
-        src.start(0);
-        const rendered = await offline.startRendering();
-
-        if (!bypassEffects && (effectsSectionEnabled || formantSectionEnabled)) {
-            applyOutputLevelCompensation(buf, rendered, buf.length);
-        } else {
-            setAutoLevelCompDb(0);
-        }
         applyOutputLevelCompensation(buf, rendered, buf.length);
 
         return rendered;
@@ -689,163 +662,34 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
             singersFormantGain.toFixed(2),
             singersFormantQ.toFixed(2),
             eqKey,
+            reverbSeed,
             volumeKey
         ].join('|');
 
         if (renderCacheRef.current && renderCacheRef.current.source === buf && renderCacheRef.current.key === renderKey) {
             return renderCacheRef.current.rendered;
         }
-        const effectsProcessingEnabled = !bypassEffects && effectsSectionEnabled;
-        const formantProcessingEnabled = !bypassEffects && formantSectionEnabled;
-        const renderDur = buf.duration + (effectsProcessingEnabled && enableDelay ? 2 : 0) + (effectsProcessingEnabled && enableReverb ? 3 : 0);
-        const offline = new OfflineAudioContext(buf.numberOfChannels, Math.ceil(renderDur * buf.sampleRate), buf.sampleRate);
-
-        // 내부 masterGain만 사용 (모니터 볼륨은 재생 시 별도 GainNode로 적용)
-        const effectiveGain = masterGain;
-        const finalOutput = offline.createGain();
-        finalOutput.gain.value = effectiveGain;
-
-        let currentNode: AudioNode = offline.createGain();
-        const inputNode = currentNode;
-
-        if (!bypassEffects) {
-            if (effectsSectionEnabled) {
-                // EQ
-                eqBands.forEach(b => {
-                    if (b.on) {
-                        const f = offline.createBiquadFilter();
-                        f.type = b.type; f.frequency.value = b.freq; f.Q.value = b.q; f.gain.value = b.gain;
-                        currentNode.connect(f); currentNode = f;
-                    }
-                });
-            }
-
-            let processedNode: AudioNode = currentNode;
-
-            if (formantSectionEnabled) {
-                const fShift = offline.createBiquadFilter();
-                fShift.type = 'peaking'; fShift.frequency.value = 1000 * genderShift; fShift.gain.value = 6;
-
-                const fNodes = [formant.f1, formant.f2, formant.f3, formant.f4].map((freq, idx) => {
-                    const f = offline.createBiquadFilter();
-                    f.type = 'peaking'; f.frequency.value = freq;
-                    f.Q.value = formant.resonance;
-                    f.gain.value = 12 - (idx * 2);
-                    return f;
-                });
-
-                processedNode.connect(fShift);
-                let lastFNode = fShift;
-                fNodes.forEach(fn => { lastFNode.connect(fn); lastFNode = fn; });
-                processedNode = lastFNode;
-            }
-
-            if (effectsSectionEnabled) {
-                const compressor = offline.createDynamicsCompressor();
-                compressor.threshold.value = compThresh;
-                compressor.ratio.value = compRatio;
-                compressor.attack.value = compAttack;
-                compressor.release.value = compRelease;
-                processedNode.connect(compressor);
-                processedNode = compressor;
-            }
-
-            if (formantSectionEnabled && singersFormantEnabled) {
-                const sfFilter = offline.createBiquadFilter();
-                sfFilter.type = 'peaking';
-                sfFilter.frequency.value = singersFormantFreq;
-                sfFilter.gain.value = singersFormantGain;
-                sfFilter.Q.value = singersFormantQ;
-                processedNode.connect(sfFilter);
-                processedNode = sfFilter;
-            }
-
-            if (effectsSectionEnabled) {
-                const dryGain = offline.createGain();
-                const effectMerge = offline.createGain();
-
-                processedNode.connect(dryGain);
-                dryGain.connect(finalOutput);
-
-                if (enableDelay && delayTime > 0) {
-                    const delay = offline.createDelay(); delay.delayTime.value = delayTime;
-                    const fb = offline.createGain(); fb.gain.value = delayFeedback;
-                    const delayOut = offline.createGain(); delayOut.gain.value = 0.5;
-                    processedNode.connect(delay);
-                    delay.connect(fb); fb.connect(delay);
-                    delay.connect(delayOut); delayOut.connect(effectMerge);
-                }
-
-                if (enableReverb && reverbMix > 0) {
-                    const reverbConv = offline.createConvolver();
-                    const rate = offline.sampleRate;
-                    const length = Math.floor(rate * 2.0);
-                    if (
-                        !reverbImpulseRef.current ||
-                        reverbImpulseRef.current.sampleRate !== rate ||
-                        reverbImpulseRef.current.length !== length
-                    ) {
-                        const left = new Float32Array(length);
-                        const right = new Float32Array(length);
-                        for (let j = 0; j < length; j++) {
-                            const decay = Math.pow(1 - j / length, 2.0);
-                            left[j] = (Math.random() * 2 - 1) * decay;
-                            right[j] = (Math.random() * 2 - 1) * decay;
-                        }
-                        reverbImpulseRef.current = { sampleRate: rate, length, left, right };
-                    }
-                    const impulse = offline.createBuffer(2, length, rate);
-                    impulse.getChannelData(0).set(reverbImpulseRef.current.left);
-                    impulse.getChannelData(1).set(reverbImpulseRef.current.right);
-                    reverbConv.buffer = impulse;
-                    const revGain = offline.createGain(); revGain.gain.value = reverbMix;
-                    processedNode.connect(reverbConv);
-                    reverbConv.connect(revGain);
-                    revGain.connect(effectMerge);
-                }
-
-                effectMerge.connect(finalOutput);
-            } else {
-                processedNode.connect(finalOutput);
-            }
-        } else {
-            currentNode.connect(finalOutput);
-        }
-
-        const s1 = offline.createBufferSource(); s1.buffer = buf;
-        if (!bypassEffects && effectsSectionEnabled && pitchCents !== 0) s1.playbackRate.value = Math.pow(2, pitchCents / 1200);
-
-        const autoGain = offline.createGain();
-        if (volumeKeyframes.length > 0) {
-            autoGain.gain.setValueAtTime(volumeKeyframes[0].v, 0);
-            volumeKeyframes.forEach(p => autoGain.gain.linearRampToValueAtTime(p.v, p.t * buf.duration));
-        }
-
-        s1.connect(autoGain); autoGain.connect(inputNode); s1.start(0);
-        finalOutput.connect(offline.destination);
-        const rendered = await offline.startRendering();
-
-        // Peak Normalization: normalizationEnabled 시 렌더된 버퍼를 -0.5dBFS로 정규화
-        if (normalizationEnabled) {
-            let peak = 0;
-            for (let ch = 0; ch < rendered.numberOfChannels; ch++) {
-                const data = rendered.getChannelData(ch);
-                for (let i = 0; i < data.length; i++) {
-                    const abs = Math.abs(data[i]);
-                    if (abs > peak) peak = abs;
-                }
-            }
-            if (peak > 0) {
-                const normGain = 0.944 / peak; // -0.5 dBFS, 렌더링 버퍼에만 적용
-                for (let ch = 0; ch < rendered.numberOfChannels; ch++) {
-                    const data = rendered.getChannelData(ch);
-                    for (let i = 0; i < data.length; i++) data[i] *= normGain;
-                }
-            }
-        }
+        const { buffer: rendered, levelCompensationDb } = await renderStudioChain(buf, {
+            bypassEffects,
+            effectsEnabled: effectsSectionEnabled,
+            formantEnabled: formantSectionEnabled,
+            pitchCents,
+            genderShift,
+            masterGain,
+            eqBands: toEqBandParams(eqBands),
+            formant,
+            singersFormant: { enabled: singersFormantEnabled, freq: singersFormantFreq, gain: singersFormantGain, q: singersFormantQ },
+            compressor: { threshold: compThresh, ratio: compRatio, attack: compAttack, release: compRelease },
+            delay: { enabled: enableDelay, time: delayTime, feedback: delayFeedback },
+            reverb: { enabled: enableReverb, mix: reverbMix, seed: reverbSeed },
+            volume: volumeKeyframes,
+            levelCompensation: autoLevelCompEnabled,
+            normalize: normalizationEnabled,
+        });
+        setAutoLevelCompDb(prev => (Math.abs(prev - levelCompensationDb) > 0.05 ? levelCompensationDb : prev));
         renderCacheRef.current = { source: buf, key: renderKey, rendered };
         return rendered;
-    }, [audioContext, pitchCents, genderShift, masterGain, bypassEffects, effectsSectionEnabled, formantFilterSectionEnabled, formantSectionEnabled, formant, eqBands, enableDelay, delayTime, delayFeedback, enableReverb, reverbMix, compThresh, compRatio, compAttack, compRelease, volumeKeyframes, normalizationEnabled, autoLevelCompEnabled, singersFormantEnabled, singersFormantFreq, singersFormantGain, singersFormantQ, applyOutputLevelCompensation]);
+    }, [audioContext, pitchCents, genderShift, masterGain, bypassEffects, effectsSectionEnabled, formantFilterSectionEnabled, formantSectionEnabled, formant, eqBands, enableDelay, delayTime, delayFeedback, enableReverb, reverbMix, reverbSeed, compThresh, compRatio, compAttack, compRelease, volumeKeyframes, normalizationEnabled, autoLevelCompEnabled, singersFormantEnabled, singersFormantFreq, singersFormantGain, singersFormantQ, applyOutputLevelCompensation]);
 
     const togglePlay = useCallback(async (mode: 'all' | 'selection') => {
         if (isPlaying) {
@@ -1315,9 +1159,11 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                                 {[
                                     { id: 'effects', label: text.effects },
                                     { id: 'formant_filter', label: text.formantFilter },
-                                    { id: 'formant', label: text.formant }
+                                    { id: 'formant', label: text.formant },
+                                    { id: 'pitch', label: text.pitchTab },
+                                    { id: 'frq', label: text.frqTab }
                                 ].map((tab) => (
-                                    <button key={tab.id} onClick={() => setSideTab(tab.id as any)} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-tight transition-all ${sideTab === tab.id ? 'bg-white text-slate-900 border-b-2 border-indigo-500 shadow-sm' : 'text-slate-500 hover:bg-slate-50'}`}>{tab.label}</button>
+                                    <button key={tab.id} data-testid={`studio-side-${tab.id}`} onClick={() => setSideTab(tab.id as any)} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-tight transition-all ${sideTab === tab.id ? 'bg-white text-slate-900 border-b-2 border-indigo-500 shadow-sm' : 'text-slate-500 hover:bg-slate-50'}`}>{tab.label}</button>
                                 ))}
                             </div>
                             <div className="p-5 flex-1 overflow-y-auto custom-scrollbar space-y-6">
@@ -1397,6 +1243,8 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                                         </div>
                                     </div>
                                 )}
+                                {sideTab === 'pitch' && <PitchTunePanel activeFile={activeFile} files={files} onAddToRack={onAddToRack} />}
+                                {sideTab === 'frq' && <FrqPanel activeFile={activeFile} files={files} />}
                             </div>
                         </div>
                     </div>

@@ -1,7 +1,7 @@
 {
   "name": "otonashi",
   "private": true,
-  "version": "1.5.1",
+  "version": "2.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -9,6 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "desktop:dev": "electron .",
+    "engine:build": "tsc -p tsconfig.engine.json",
+    "test:m0": "npm run engine:build --silent && node dist-engine/scripts/test-m0-foundation.js",
+    "test:m1": "npm run engine:build --silent && node dist-engine/scripts/test-m1-consonants.js",
+    "test:m2": "npm run engine:build --silent && node dist-engine/scripts/test-m2-voicebank.js",
+    "test:web-render": "node scripts/test-web-render.cjs",
     "build:desktop:win": "npm run build && electron-builder --win --publish never",
     "build:desktop:mac": "npm run build && electron-builder --mac --publish never"
   },

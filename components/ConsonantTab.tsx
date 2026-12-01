@@ -7,6 +7,8 @@ import { AudioUtils } from '../utils/audioUtils';
 import ParametricEQ from './ParametricEQ';
 import EditorModeBar from './ui/EditorModeBar';
 import MultiSelectDropdown from './ui/MultiSelectDropdown';
+import { renderCvMix, type CvMixParams } from '../packages/engine-renderer/src/web/cvMix';
+import { toEqBandParams } from '../packages/engine-renderer/src/web/types';
 
 interface ConsonantTabProps {
     audioContext: AudioContext;
@@ -279,71 +281,16 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     const mixConsonant = async () => {
         const v = getBuffer(vowelId);
         if (!v || !audioContext) return null;
-
-        const vStretchFactor = Math.max(0.1, vStretch / 100);
-        const cStretchFactor = Math.max(0.1, cStretch / 100);
-        const vRatio = 1 / vStretchFactor;
-        const cRatio = 1 / cStretchFactor;
-
-        const vOffsetSec = vOffMs / 1000;
-
-        const vLen = v.duration * vStretchFactor;
-        let totalDur = vOffsetSec + vLen;
-
-        const loadedConsonants = consonantItems
-            .map(item => ({ ...item, buf: getBuffer(item.id) }))
-            .filter((item): item is ConsonantItem & { buf: AudioBuffer } => !!item.buf);
-
-        loadedConsonants.forEach(({ buf, offsetMs: itemOffsetMs }) => {
-            const cLen = buf.duration * cStretchFactor;
-            totalDur = Math.max(totalDur, (itemOffsetMs / 1000) + cLen);
-        });
-
-        totalDur += 0.5;
-        const offline = new OfflineAudioContext(1, Math.ceil(totalDur * v.sampleRate), v.sampleRate);
-
-        let eqInput = offline.createGain();
-        let currentEQNode = eqInput;
-
-        eqBands.forEach(b => {
-            if (b.on) {
-                const f = offline.createBiquadFilter();
-                f.type = b.type;
-                f.frequency.value = b.freq;
-                f.Q.value = b.q;
-                f.gain.value = b.gain;
-                currentEQNode.connect(f);
-                currentEQNode = f;
-            }
-        });
-        currentEQNode.connect(offline.destination);
-
-        const processedV = await AudioUtils.applyStretch(v, vRatio);
-        if (processedV) {
-            const sV = offline.createBufferSource();
-            sV.buffer = processedV;
-            const gV = offline.createGain();
-            gV.gain.setValueAtTime(vVolPts[0].v * vowelGain, 0);
-            vVolPts.forEach(p => gV.gain.linearRampToValueAtTime(p.v * vowelGain, vOffsetSec + p.t * processedV.duration));
-            sV.connect(gV); gV.connect(eqInput);
-            sV.start(vOffsetSec);
-        }
-
-        for (const { buf, offsetMs: itemOffsetMs } of loadedConsonants) {
-            const processedC = await AudioUtils.applyStretch(buf, cRatio);
-            if (!processedC) continue;
-
-            const sC = offline.createBufferSource();
-            sC.buffer = processedC;
-            const gC = offline.createGain();
-            const startT = Math.max(0, itemOffsetMs / 1000);
-            gC.gain.setValueAtTime(cVolPts[0].v * consonantGain, startT);
-            cVolPts.forEach(p => gC.gain.linearRampToValueAtTime(p.v * consonantGain, startT + p.t * processedC.duration));
-            sC.connect(gC);
-            gC.connect(eqInput);
-            sC.start(startT);
-        }
-        return await offline.startRendering();
+        const loaded = consonantItems
+            .map(item => ({ offsetMs: item.offsetMs, buf: getBuffer(item.id) }))
+            .filter((item): item is { offsetMs: number; buf: AudioBuffer } => !!item.buf);
+        const params: CvMixParams = {
+            vowelOffsetMs: vOffMs, vowelStretchPct: vStretch, vowelGain, vowelVolume: vVolPts,
+            consonantOffsetsMs: loaded.map(item => item.offsetMs),
+            consonantStretchPct: cStretch, consonantGain, consonantVolume: cVolPts,
+            eqBands: toEqBandParams(eqBands),
+        };
+        return await renderCvMix(params, { vowel: v, consonants: loaded.map(item => item.buf) });
     };
 
     const togglePlay = useCallback(async () => {

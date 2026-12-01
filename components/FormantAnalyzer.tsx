@@ -42,7 +42,7 @@ const ANCHORS_EN = [
 
 const ANALYZER_UI_TEXT = {
     ko: {
-        title: 'AI 발음 분석',
+        title: '포먼트 분석',
         calibration: '사용자 맞춤 보정',
         calibrationPlaceholder: '보정용 파일 (아/이/우 포함) 선택...',
         calibrationRun: '보정 실행',
@@ -70,7 +70,7 @@ const ANALYZER_UI_TEXT = {
         durationError: '분석 부하를 줄이기 위해 7초 이하의 파일만 지원합니다.',
     },
     en: {
-        title: 'AI Pronunciation Analyzer',
+        title: 'Formant Analyzer',
         calibration: 'Calibration',
         calibrationPlaceholder: 'Select a calibration file (A/I/U)...',
         calibrationRun: 'Run Calibration',
@@ -98,7 +98,7 @@ const ANALYZER_UI_TEXT = {
         durationError: 'Only files up to 7 seconds are supported to keep analysis responsive.',
     },
     ja: {
-        title: 'AI 発音アナライザー',
+        title: 'フォルマント分析',
         calibration: 'ユーザー補正',
         calibrationPlaceholder: '補正用ファイル（あ/い/うを含む）を選択...',
         calibrationRun: '補正を実行',

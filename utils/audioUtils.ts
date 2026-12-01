@@ -1,4 +1,12 @@
 
+import { commonUtauGain, prepareUtauPcm, type MultiChannelPcm } from '../packages/engine-renderer/src/utauPcm';
+import { encodeWav16 } from '../packages/engine-renderer/src/wav';
+import { pitchShiftLengthPreservingPcm } from '../packages/engine-renderer/src/pitchShift';
+import { renderPlaybackRate } from '../packages/engine-renderer/src/web/playbackRate';
+import { detectFundamentalPitch, detectPitchCurve, type PitchPoint } from '../packages/engine-renderer/src/pitch';
+import { encodeFrq, frqAverage } from '../packages/engine-renderer/src/frq';
+import { DEFAULT_LIMITER_CEILING, applyGain, applyPeakLimit, matchLevel, measurePeak, measureRmsDb, type LevelMatchResult } from '../packages/engine-renderer/src/level';
+
 export const RULER_HEIGHT = 24;
 
 export const AudioUtils = {
@@ -12,40 +20,8 @@ export const AudioUtils = {
     return newBuf;
   },
 
-  detectFundamentalPitch: (buffer: AudioBuffer): number | null => {
-    const data = buffer.getChannelData(0);
-    const sampleRate = buffer.sampleRate;
-    let maxSamples = Math.floor(buffer.length / 2);
-    if (maxSamples > sampleRate) maxSamples = sampleRate;
-
-    let bestOffset = -1;
-    let bestCorrelation = 0;
-    let foundGoodCorrelation = false;
-
-    let lastCorrelation = 1;
-    for (let offset = 0; offset < maxSamples; offset++) {
-      let correlation = 0;
-      for (let i = 0; i < maxSamples; i++) {
-        correlation += Math.abs((data[i]) - (data[i + offset]));
-      }
-      correlation = 1 - (correlation / maxSamples);
-
-      if (correlation > 0.9 && correlation > lastCorrelation) {
-        foundGoodCorrelation = true;
-        if (correlation > bestCorrelation) {
-          bestCorrelation = correlation;
-          bestOffset = offset;
-        }
-      } else if (foundGoodCorrelation) {
-        const shift = (bestCorrelation - lastCorrelation) > 0 ? bestOffset : offset - 1;
-        if (shift > 0) return sampleRate / shift;
-      }
-      lastCorrelation = correlation;
-    }
-
-    if (bestCorrelation > 0.01 && bestOffset > 0) return sampleRate / bestOffset;
-    return null;
-  },
+  detectFundamentalPitch: (buffer: AudioBuffer): number | null =>
+    detectFundamentalPitch(buffer.getChannelData(0), buffer.sampleRate),
 
   detectPitchCurve: (
     buffer: AudioBuffer,
@@ -53,165 +29,18 @@ export const AudioUtils = {
     stepSamples: number = 256,
     interpolate: boolean = false,
     forcePitch: number | null = null
-  ): { t: number, f0: number, amp: number }[] => {
-    const data = buffer.getChannelData(0);
-    const sr = buffer.sampleRate;
-    const windowSize = Math.floor(sr * (windowMs / 1000));
-    const stepSize = stepSamples;
-    const results: { t: number, f0: number, amp: number }[] = [];
+  ): PitchPoint[] => detectPitchCurve(buffer.getChannelData(0), buffer.sampleRate, windowMs, stepSamples, interpolate, forcePitch),
 
-    const minOffset = Math.floor(sr / 1000);
-    const maxOffset = Math.floor(sr / 50);
+  getFrqAvg: (curve: PitchPoint[]): number => frqAverage(curve),
 
-    for (let i = 0; i < data.length - windowSize; i += stepSize) {
-      let maxCorr = 0;
-      let bestOffset = -1;
-      let energy = 0;
-
-      for (let j = 0; j < windowSize; j++) energy += data[i + j] * data[i + j];
-
-      let pitch = 0;
-      if (forcePitch !== null && forcePitch > 0) {
-        pitch = forcePitch;
-      } else if (energy / windowSize >= 0.0001) {
-        for (let offset = minOffset; offset < maxOffset; offset++) {
-          let correlation = 0;
-          for (let j = 0; j < windowSize - offset; j++) correlation += data[i + j] * data[i + j + offset];
-          if (correlation > maxCorr) {
-            maxCorr = correlation;
-            bestOffset = offset;
-          }
-        }
-        if (bestOffset !== -1) {
-          const expectedAuto = energy;
-          if (expectedAuto > 0 && (maxCorr / expectedAuto) > 0.2) pitch = sr / bestOffset;
-        }
-      }
-
-      const rmsAmp = Math.sqrt(energy / windowSize);
-      const finalAmp = (forcePitch !== null && rmsAmp < 0.0001) ? 10 : rmsAmp * 1000;
-      results.push({ t: i / sr, f0: pitch, amp: finalAmp });
-    }
-
-    if (interpolate && results.length > 0) {
-      let lastValidIdx = -1;
-      for (let i = 0; i < results.length; i++) {
-        if (results[i].f0 > 0) {
-          if (lastValidIdx !== -1 && i - lastValidIdx > 1) {
-            const startF0 = results[lastValidIdx].f0;
-            const endF0 = results[i].f0;
-            const steps = i - lastValidIdx;
-            const f0Step = (endF0 - startF0) / steps;
-            for (let j = 1; j < steps; j++) results[lastValidIdx + j].f0 = startF0 + f0Step * j;
-          } else if (lastValidIdx === -1 && i > 0) {
-            for (let j = 0; j < i; j++) results[j].f0 = results[i].f0;
-          }
-          lastValidIdx = i;
-        }
-      }
-      if (lastValidIdx !== -1 && lastValidIdx < results.length - 1) {
-        for (let j = lastValidIdx + 1; j < results.length; j++) results[j].f0 = results[lastValidIdx].f0;
-      }
-    }
-
-    return results;
-  },
-
-  getFrqAvg: (curve: { t: number, f0: number, amp: number }[]): number => {
-    let value = 0;
-    let r = 0;
-    let q = 0;
-    let freq_avg = 0;
-    let base_value = 0;
-    const p = new Array(6).fill(0);
-    const num_frames = curve.length;
-
-    for (let i = 0; i < num_frames; i++) {
-      value = curve[i].f0;
-      if (value < 1000.0 && value > 55.0) {
-        r = 1.0;
-        for (let j = 0; j <= 5; j++) {
-          if (i > j) {
-            q = curve[i - j - 1].f0 - value;
-            p[j] = value / (value + q * q);
-          } else {
-            p[j] = 1 / (1 + value);
-          }
-          r *= p[j];
-        }
-        freq_avg += value * r;
-        base_value += r;
-      }
-    }
-    if (base_value > 0) freq_avg /= base_value;
-    return freq_avg;
-  },
-
-  generateFrqBuffer: (curve: { t: number, f0: number, amp: number }[], stepSamples: number): ArrayBuffer => {
-    const headerSize = 40;
-    const numFrames = curve.length;
-    const bufferSize = headerSize + numFrames * 16;
-    const arrayBuffer = new ArrayBuffer(bufferSize);
-    const view = new DataView(arrayBuffer);
-
-    const magic = "FREQ0003";
-    for (let i = 0; i < magic.length; i++) view.setUint8(i, magic.charCodeAt(i));
-
-    view.setInt32(8, stepSamples, true);
-    const avgFrq = AudioUtils.getFrqAvg(curve);
-    view.setFloat64(12, avgFrq, true);
-    view.setInt32(36, numFrames, true);
-
-    for (let i = 0; i < numFrames; i++) {
-      const offset = headerSize + i * 16;
-      view.setFloat64(offset, curve[i].f0, true);
-      view.setFloat64(offset + 8, curve[i].amp, true);
-    }
-
-    return arrayBuffer;
-  },
+  generateFrqBuffer: (curve: PitchPoint[], stepSamples: number): ArrayBuffer => encodeFrq(curve, stepSamples),
 
   pitchShiftLengthPreserving: async (ctx: OfflineAudioContext, buffer: AudioBuffer, pitchRatio: number): Promise<AudioBuffer> => {
     if (Math.abs(pitchRatio - 1.0) < 0.01) return buffer;
-
-    const stretchFactor = 1 / pitchRatio;
-    const sr = buffer.sampleRate;
-    const outFrames = buffer.length;
-    const outBuffer = ctx.createBuffer(buffer.numberOfChannels, outFrames, sr);
-
-    const grainSize = Math.floor(sr * 0.05);
-    const overlap = Math.floor(grainSize * 0.5);
-    const hopSize = grainSize - overlap;
-
-    const win = new Float32Array(grainSize);
-    for (let i = 0; i < grainSize; i++) win[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (grainSize - 1)));
-
+    const outBuffer = ctx.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
     for (let c = 0; c < buffer.numberOfChannels; c++) {
-      const input = buffer.getChannelData(c);
-      const output = outBuffer.getChannelData(c);
-      const stretchedFrames = Math.floor(buffer.length * stretchFactor);
-      const stretched = new Float32Array(stretchedFrames);
-
-      const inHop = stretchFactor > 1 ? Math.floor(hopSize / stretchFactor) : hopSize;
-      const outHop = stretchFactor > 1 ? hopSize : Math.floor(hopSize * stretchFactor);
-
-      let inPos = 0;
-      let outPos = 0;
-      while (inPos + grainSize < input.length && outPos + grainSize < stretched.length) {
-        for (let i = 0; i < grainSize; i++) stretched[outPos + i] += input[inPos + i] * win[i];
-        inPos += inHop;
-        outPos += outHop;
-      }
-
-      for (let i = 0; i < outFrames; i++) {
-        const srcIdx = i * pitchRatio;
-        const idx1 = Math.floor(srcIdx);
-        const idx2 = Math.min(idx1 + 1, stretchedFrames - 1);
-        const frac = srcIdx - idx1;
-        if (idx1 < stretchedFrames) output[i] = stretched[idx1] * (1 - frac) + stretched[idx2] * frac;
-      }
+      outBuffer.copyToChannel(pitchShiftLengthPreservingPcm(buffer.getChannelData(c), buffer.sampleRate, pitchRatio), c);
     }
-
     return outBuffer;
   },
 
@@ -265,15 +94,7 @@ export const AudioUtils = {
     return await offline.startRendering();
   },
 
-  applyStretch: async (buf: AudioBuffer, ratio: number): Promise<AudioBuffer> => {
-    const offline = new OfflineAudioContext(buf.numberOfChannels, Math.ceil(buf.length / ratio), buf.sampleRate);
-    const source = offline.createBufferSource();
-    source.buffer = buf;
-    source.playbackRate.value = ratio;
-    source.connect(offline.destination);
-    source.start(0);
-    return await offline.startRendering();
-  },
+  applyStretch: (buf: AudioBuffer, ratio: number): Promise<AudioBuffer> => renderPlaybackRate(buf, ratio),
 
   // --- Neural-style High Resolution Vocoder ---
   applyVocoder: async (ctx: AudioContext, carrier: AudioBuffer, modulator: AudioBuffer, bandsCount: number = 80, resynthesisMode: boolean = true): Promise<AudioBuffer> => {
@@ -343,98 +164,27 @@ export const AudioUtils = {
     return await offline.startRendering();
   },
 
-  // HiFi-GAN etc. External Tool Support: Export Mel-Spectrogram (Placeholder for JSON export)
-  generateMelData: (buffer: AudioBuffer, bands: number = 80): number[][] => {
-      const data = buffer.getChannelData(0);
-      const step = 512;
-      const spectrogram = [];
-      for(let i=0; i<data.length; i+=step) {
-          const frame = [];
-          for(let b=0; b<bands; b++) frame.push(Math.random()); // In a real scenario, FFT results mapped to Mel scale
-          spectrogram.push(frame);
-      }
-      return spectrogram;
-  },
+  channelsOf: (buffer: AudioBuffer): Float32Array[] =>
+    Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)),
 
-  measureBufferRmsDb: (buffer: AudioBuffer, startSample: number = 0, endSample?: number): number => {
-    const start = Math.max(0, Math.floor(startSample));
-    const end = Math.max(start + 1, Math.min(buffer.length, Math.floor(endSample ?? buffer.length)));
-    const frameCount = end - start;
-    let sumSq = 0;
+  measureBufferRmsDb: (buffer: AudioBuffer, startSample: number = 0, endSample?: number): number =>
+    measureRmsDb(AudioUtils.channelsOf(buffer), startSample, endSample),
 
-    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-      const data = buffer.getChannelData(ch);
-      for (let i = start; i < end; i++) {
-        const s = data[i];
-        sumSq += s * s;
-      }
-    }
+  measureBufferPeak: (buffer: AudioBuffer, startSample: number = 0, endSample?: number): number =>
+    measurePeak(AudioUtils.channelsOf(buffer), startSample, endSample),
 
-    const denom = Math.max(1, frameCount * buffer.numberOfChannels);
-    const rms = Math.sqrt(sumSq / denom);
-    if (!Number.isFinite(rms) || rms <= 1e-12) return -120;
-    return 20 * Math.log10(rms);
-  },
+  applyGainInPlace: (buffer: AudioBuffer, gain: number, startSample: number = 0, endSample?: number): void =>
+    applyGain(AudioUtils.channelsOf(buffer), gain, startSample, endSample),
 
-  measureBufferPeak: (buffer: AudioBuffer, startSample: number = 0, endSample?: number): number => {
-    const start = Math.max(0, Math.floor(startSample));
-    const end = Math.max(start + 1, Math.min(buffer.length, Math.floor(endSample ?? buffer.length)));
-    let peak = 0;
-    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-      const data = buffer.getChannelData(ch);
-      for (let i = start; i < end; i++) {
-        const abs = Math.abs(data[i]);
-        if (abs > peak) peak = abs;
-      }
-    }
-    return peak;
-  },
-
-  applyGainInPlace: (buffer: AudioBuffer, gain: number, startSample: number = 0, endSample?: number): void => {
-    if (!Number.isFinite(gain)) return;
-    const start = Math.max(0, Math.floor(startSample));
-    const end = Math.max(start + 1, Math.min(buffer.length, Math.floor(endSample ?? buffer.length)));
-    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-      const data = buffer.getChannelData(ch);
-      for (let i = start; i < end; i++) data[i] *= gain;
-    }
-  },
-
-  applyPeakLimiterInPlace: (buffer: AudioBuffer, ceilingLinear: number = 0.8912509381337456): number => {
-    const peak = AudioUtils.measureBufferPeak(buffer);
-    if (peak <= 0 || peak <= ceilingLinear) return 0;
-    const limiterGain = ceilingLinear / peak;
-    AudioUtils.applyGainInPlace(buffer, limiterGain);
-    return 20 * Math.log10(limiterGain);
-  },
+  applyPeakLimiterInPlace: (buffer: AudioBuffer, ceilingLinear: number = DEFAULT_LIMITER_CEILING): number =>
+    applyPeakLimit(AudioUtils.channelsOf(buffer), ceilingLinear),
 
   matchOutputLevelInPlace: (
     reference: AudioBuffer,
     processed: AudioBuffer,
     compareLength: number = reference.length,
     maxCompensationDb: number = 12
-  ): { levelDb: number; limiterDb: number; totalDb: number } => {
-    const samples = Math.max(1, Math.min(compareLength, reference.length, processed.length));
-    const refDb = AudioUtils.measureBufferRmsDb(reference, 0, samples);
-    const outDb = AudioUtils.measureBufferRmsDb(processed, 0, samples);
-    let levelDb = 0;
-
-    if (Number.isFinite(refDb) && Number.isFinite(outDb)) {
-      const rawDelta = refDb - outDb;
-      levelDb = Math.max(-maxCompensationDb, Math.min(maxCompensationDb, rawDelta));
-      if (Math.abs(levelDb) > 0.01) {
-        const gain = Math.pow(10, levelDb / 20);
-        AudioUtils.applyGainInPlace(processed, gain);
-      }
-    }
-
-    const limiterDb = AudioUtils.applyPeakLimiterInPlace(processed);
-    return {
-      levelDb,
-      limiterDb,
-      totalDb: levelDb + limiterDb,
-    };
-  },
+  ): LevelMatchResult => matchLevel(AudioUtils.channelsOf(reference), AudioUtils.channelsOf(processed), compareLength, maxCompensationDb),
 
   bufferToWavBlob: (buffer: AudioBuffer): Blob => {
     const numberOfChannels = 1;
@@ -456,9 +206,23 @@ export const AudioUtils = {
     return new Blob([bufferArr],{type:'audio/wav'});
   },
 
-  downloadWav: (buffer: AudioBuffer, name: string) => {
+  audioBufferToPcm: (buffer: AudioBuffer): MultiChannelPcm => ({
+    sampleRate: buffer.sampleRate,
+    channels: Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)),
+  }),
+
+  /** UTAU convention: 44.1kHz mono 16-bit. Pass `gain` from `utauCommonGain` to keep levels consistent across a set. */
+  bufferToUtauWavBlob: (buffer: AudioBuffer, gain?: number): Blob => {
+    const pcm = prepareUtauPcm(AudioUtils.audioBufferToPcm(buffer), { gain });
+    return new Blob([encodeWav16(pcm)], { type: 'audio/wav' });
+  },
+
+  /** One shared gain for a set of buffers: the loudest peak lands on -1 dBFS. */
+  utauCommonGain: (buffers: AudioBuffer[]): number => commonUtauGain(buffers.map(AudioUtils.audioBufferToPcm)),
+
+  downloadWav: (buffer: AudioBuffer, name: string, options: { utau?: boolean } = {}) => {
     if (!buffer) return;
-    const blob = AudioUtils.bufferToWavBlob(buffer);
+    const blob = options.utau ? AudioUtils.bufferToUtauWavBlob(buffer) : AudioUtils.bufferToWavBlob(buffer);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = name; a.click();
   },
