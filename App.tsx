@@ -8,6 +8,8 @@ import ConsonantTab from './components/ConsonantTab';
 import AdvancedTractTab from './components/AdvancedTractTab';
 import ConsonantGeneratorTab from './components/ConsonantGeneratorTab';
 import VocoderTab from './components/VocoderTab';
+import EasyModeScreen from './components/easy/EasyModeScreen';
+import { createDefaultEasyRecipe, sanitizeEasyRecipe, type EasyRecipe } from './components/easy/recipe';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
 import { AudioUtils } from './utils/audioUtils';
@@ -35,6 +37,8 @@ type LegacySerializedProjectData = {
     activeFileId?: string | null;
     activeTab?: TabId;
     fileCounter?: number;
+    appMode?: AppMode;
+    easyRecipe?: EasyRecipe;
 };
 type PackedProjectFileData = {
     id: string;
@@ -50,6 +54,15 @@ type PackedSerializedProjectData = {
     activeFileId?: string | null;
     activeTab?: TabId;
     fileCounter?: number;
+    appMode?: AppMode;
+    easyRecipe?: EasyRecipe;
+};
+
+/** Easy mode (M2) is the first screen; the five tool tabs live under "advanced". */
+type AppMode = 'easy' | 'advanced';
+const APP_MODE_KEY = 'otonashi.appMode';
+const readAppMode = (): AppMode => {
+    try { return localStorage.getItem(APP_MODE_KEY) === 'advanced' ? 'advanced' : 'easy'; } catch { return 'easy'; }
 };
 
 const AUTOSAVE_KEY = 'otonashi_autosave_v1';
@@ -245,6 +258,12 @@ const AppContent: React.FC = () => {
     const [activeFileId, setActiveFileId] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<TabId>('editor');
     const [showHelp, setShowHelp] = useState(false);
+    const [appMode, setAppModeState] = useState<AppMode>(readAppMode);
+    const [easyRecipe, setEasyRecipe] = useState<EasyRecipe>(createDefaultEasyRecipe);
+    const setAppMode = useCallback((mode: AppMode) => {
+        setAppModeState(mode);
+        try { localStorage.setItem(APP_MODE_KEY, mode); } catch { /* storage unavailable */ }
+    }, []);
     const [fileCounter, setFileCounter] = useState(1);
     const [isRackOpen, setIsRackOpen] = useState(true);
     const [tabHistories, setTabHistories] = useState<Record<TabId, TabHistory>>(createEmptyTabHistories);
@@ -381,6 +400,8 @@ const AppContent: React.FC = () => {
         activeFileId?: string | null;
         activeTab?: TabId;
         fileCounter?: number;
+        appMode?: AppMode;
+        easyRecipe?: unknown;
     }) => {
         const safeUi = sanitizeUiConfig(data.ui);
         if (safeUi) setUiConfig(safeUi);
@@ -389,7 +410,9 @@ const AppContent: React.FC = () => {
         setActiveTab(normalizeTabId(data.activeTab));
         setFileCounter(typeof data.fileCounter === 'number' ? data.fileCounter : Math.max(1, importedFiles.length + 1));
         setTabHistories(createEmptyTabHistories());
-    }, []);
+        setEasyRecipe(sanitizeEasyRecipe(data.easyRecipe) ?? createDefaultEasyRecipe());
+        if (data.appMode === 'easy' || data.appMode === 'advanced') setAppMode(data.appMode);
+    }, [setAppMode]);
 
     const buildSerializableProject = useCallback(async (): Promise<LegacySerializedProjectData> => {
         const fileData: LegacyProjectFileData[] = [];
@@ -406,8 +429,10 @@ const AppContent: React.FC = () => {
             activeFileId,
             activeTab,
             fileCounter,
+            appMode,
+            easyRecipe,
         };
-    }, [files, uiConfig, activeFileId, activeTab, fileCounter]);
+    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe]);
 
     const applyLegacyProjectData = useCallback(async (data: LegacySerializedProjectData) => {
         const importedFiles: AudioFile[] = [];
@@ -437,8 +462,10 @@ const AppContent: React.FC = () => {
             activeFileId,
             activeTab,
             fileCounter,
+            appMode,
+            easyRecipe,
         };
-    }, [files, uiConfig, activeFileId, activeTab, fileCounter]);
+    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe]);
 
     const buildPackedProjectBlob = useCallback(async (): Promise<Blob> => {
         const manifest = buildPackedProjectManifest();
@@ -754,6 +781,24 @@ const AppContent: React.FC = () => {
                         <span className="text-[10px] text-slate-400 font-black uppercase tracking-tight">{text.subtitle}</span>
                     </div>
                 </div>
+                <div className="flex items-center gap-3">
+                <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200" role="tablist">
+                    {(['easy', 'advanced'] as const).map(mode => (
+                        <button
+                            key={mode}
+                            data-testid={`app-mode-${mode}`}
+                            role="tab"
+                            aria-selected={appMode === mode}
+                            onClick={() => { ensureAudioContext(); setAppMode(mode); }}
+                            className={`px-4 py-1.5 rounded-lg text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+                        >
+                            {mode === 'easy'
+                                ? (language === 'ko' ? '간편' : language === 'ja' ? '簡単' : 'Easy')
+                                : (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')}
+                        </button>
+                    ))}
+                </div>
+                {appMode === 'advanced' && (
                 <nav className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
                     {tabConfig.map(({ id, label }) => (
                         <button
@@ -768,6 +813,8 @@ const AppContent: React.FC = () => {
                         </button>
                     ))}
                 </nav>
+                )}
+                </div>
                 <div className="flex items-center gap-3">
                     <button
                         onClick={cycleLanguage}
@@ -838,28 +885,41 @@ const AppContent: React.FC = () => {
                 )}
 
                 <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+                    <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'easy' ? 'flex' : 'none' }}>
+                        <EasyModeScreen
+                            audioContext={audioContext}
+                            files={files}
+                            recipe={easyRecipe}
+                            onRecipeChange={setEasyRecipe}
+                            onUploadFiles={uploaded => handleFileUpload(uploaded)}
+                            isActive={appMode === 'easy'}
+                            monitorGainValue={monitorGainValue}
+                        />
+                    </div>
+                    <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'advanced' ? 'flex' : 'none' }}>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}>
-                        <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={activeTab === 'editor'} monitorGainValue={monitorGainValue} />
+                        <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={appMode === 'advanced' && activeTab === 'editor'} monitorGainValue={monitorGainValue} />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'generator' ? 'flex' : 'none' }}>
-                        <ConsonantGeneratorTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'generator'} monitorGainValue={monitorGainValue} />
+                        <ConsonantGeneratorTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'generator'} monitorGainValue={monitorGainValue} />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'consonant' ? 'flex' : 'none' }}>
-                        <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'consonant'} monitorGainValue={monitorGainValue} />
+                        <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'consonant'} monitorGainValue={monitorGainValue} />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'sim' ? 'flex' : 'none' }}>
                         <AdvancedTractTab
                             audioContext={audioContext}
                             files={files}
                             onAddToRack={addToRack}
-                            isActive={activeTab === 'sim'}
+                            isActive={appMode === 'advanced' && activeTab === 'sim'}
                             monitorGainValue={monitorGainValue}
                             onSendToStudio={sendSimToStudio}
                             onSendToVocoder={sendSimToVocoder}
                         />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
-                        <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'vocoder'} monitorGainValue={monitorGainValue} />
+                        <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} />
+                    </div>
                     </div>
                 </div>
             </main>

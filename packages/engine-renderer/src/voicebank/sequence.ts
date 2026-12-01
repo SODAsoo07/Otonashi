@@ -31,6 +31,8 @@ export interface SequenceContext {
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
+  /** Multiplies CV transition lengths (easy-mode "transition speed"; 1 = preset). */
+  transitionScale?: number;
 }
 
 export interface SequenceResult {
@@ -92,7 +94,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       formants: JAPANESE_VOWEL_FORMANTS[ph.vowel],
       level: ctx.level,
       locusF2: locus?.f2,
-      transitionMs: locus?.ms,
+      transitionMs: locus ? locus.ms * (ctx.transitionScale ?? 1) : undefined,
       withAttack: !afterConsonant,
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,

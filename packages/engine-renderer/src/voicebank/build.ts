@@ -22,10 +22,34 @@ export interface MonoSource {
   sampleRate: number;
 }
 
+/**
+ * Per-cell changes on top of the bank settings (the recipe's third layer). Only what the user
+ * changed is stored; removing a field returns that cell to the default.
+ */
 export interface EntryOverride {
   seed?: number;
+  /** A full consonant spec (e.g. edited in the advanced consonant generator). */
   consonant?: ConsonantSpec;
   vowelMs?: number;
+  /** Easy edit: consonant length multiplier (all segments). */
+  consonantScale?: number;
+  /** Easy edit: consonant level offset, dB. */
+  consonantGainDb?: number;
+  /** Easy edit: this cell's inanimate-to-voice level (vowel brightness), 0..5. */
+  level?: number;
+  /** Easy edit: CV transition length multiplier. */
+  transitionScale?: number;
+}
+
+/** The consonant spec a cell renders with: override or preset, then the easy-edit length/level. */
+export function cellConsonantSpec(entry: TandokuEntry, override: EntryOverride = {}): ConsonantSpec | undefined {
+  if (!entry.consonant) return undefined;
+  const base = override.consonant ?? findConsonantPreset(entry.consonant);
+  if (!base) return undefined;
+  const scale = override.consonantScale ?? 1;
+  const gain = override.consonantGainDb ?? 0;
+  if (scale === 1 && gain === 0) return base;
+  return { ...base, segments: base.segments.map(s => ({ ...s, durationMs: s.durationMs * scale, levelDb: s.levelDb + gain })) };
 }
 
 /** The recipe: everything needed to re-render the same bank. JSON-serializable apart from audio. */
@@ -87,7 +111,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   const o = settings.overrides[entry.alias] ?? {};
   const vowelMs = o.vowelMs ?? settings.vowelMs;
   const line: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
-  if (entry.consonant) line.push({ kind: 'consonant', id: entry.consonant, spec: o.consonant });
+  if (entry.consonant) line.push({ kind: 'consonant', id: entry.consonant, spec: cellConsonantSpec(entry, o) });
   line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
   return line;
@@ -96,13 +120,15 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
 /** One entry, for instant preview in the grid. Deterministic per (settings.seed or override, alias). */
 export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings): RenderedEntry {
   const index = JAPANESE_TANDOKU.findIndex(e => e.alias === entry.alias);
-  const seed = settings.overrides[entry.alias]?.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
+  const o = settings.overrides[entry.alias] ?? {};
+  const seed = o.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
   const r = renderPhonemeSequence(tandokuLine(entry, settings), {
     vowelSource: prepared.vowelSource,
     consonantNoise: prepared.consonantNoise,
-    level: settings.level,
+    level: o.level ?? settings.level,
     vowelRmsDb: settings.vowelRmsDb,
     seed,
+    transitionScale: o.transitionScale,
   });
   return { entry, samples: r.samples, phonemes: r.phonemes };
 }
@@ -139,7 +165,7 @@ export function buildTandokuVoicebank(prepared: PreparedTandoku, settings: Tando
     samples: r.samples,
     sampleRate: UTAU_SAMPLE_RATE,
     phonemes: r.phonemes,
-    family: r.entry.consonant ? (settings.overrides[r.entry.alias]?.consonant ?? findConsonantPreset(r.entry.consonant))?.family ?? null : null,
+    family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
   })), prepared.analysis);
 

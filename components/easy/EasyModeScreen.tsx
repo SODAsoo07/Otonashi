@@ -1,0 +1,569 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Dices, Download, Loader2, Play, RotateCcw, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import JSZip from 'jszip';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { AudioFile } from '../../types';
+import {
+  buildTandokuVoicebank,
+  prepareTandoku,
+  renderTandokuEntry,
+  type EntryOverride,
+  type PreparedTandoku,
+  type TandokuBuildResult,
+  type TandokuSettings,
+} from '../../packages/engine-renderer/src/voicebank/build';
+import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
+import type { CheckIssue } from '../../packages/engine-renderer/src/voicebank/check';
+import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
+import { EASY_RENDERER_VERSION, type EasyRecipe } from './recipe';
+
+interface EasyModeScreenProps {
+  audioContext: AudioContext;
+  files: AudioFile[];
+  recipe: EasyRecipe;
+  onRecipeChange: (recipe: EasyRecipe) => void;
+  onUploadFiles: (files: File[]) => Promise<void> | void;
+  isActive: boolean;
+  monitorGainValue?: number;
+}
+
+const TEXT = {
+  ko: {
+    title: '간편 모드',
+    subtitle: '소리를 넣고, 성화 레벨을 고르고, 들어보고, 일본어 단독음 음원 ZIP을 받습니다.',
+    vowelSource: '모음 소스 (필수)',
+    consonantSource: '자음 소스 (선택)',
+    none: '없음 (자음 프리셋 사용)',
+    pick: '보관함에서 선택',
+    drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
+    level: '성화 레벨',
+    levelHint: '0은 소재 그대로(피치만 맞춤), 5는 모음 포먼트를 최대로 적용합니다.',
+    pitch: '목표 음고',
+    name: '음원 이름',
+    reroll: '전체 다시 뽑기',
+    export: 'ZIP 내보내기',
+    exporting: '만드는 중...',
+    analyzing: '소스 분석 중...',
+    noSource: '모음 소스를 고르면 50음표가 채워집니다.',
+    check: '음원 점검',
+    checking: '점검 중...',
+    checkOk: '문제 없음',
+    errors: (n: number) => `오류 ${n}`,
+    warnings: (n: number) => `경고 ${n}`,
+    exportWithErrors: (n: number) => `음원 점검 오류가 ${n}개 있습니다. 그래도 내보낼까요?`,
+    rowPlay: '행 듣기',
+    cell: '선택한 칸',
+    cellHint: '칸을 누르면 바로 들어볼 수 있습니다.',
+    consonantLength: '자음 길이',
+    consonantStrength: '자음 세기',
+    vowelLevel: '모음 성화',
+    followBank: '전체 설정 따름',
+    transition: '전이 속도',
+    vowelLength: '모음 길이',
+    rerollCell: '이 칸 다시 뽑기',
+    resetCell: '기본값으로',
+    versionNotice: '이 레시피는 이전 렌더러 버전으로 만들어져 소리가 달라질 수 있습니다.',
+    versionOk: '확인',
+    sourceNotice: {
+      'source-not-sustained': '모음 소스에 지속되는 구간이 짧아 아주 짧은 구간을 반복해 모음을 만듭니다.',
+      'source-unpitched': '모음 소스에서 음높이를 찾지 못해 목표 음고로 옮기지 않았습니다.',
+    } as Record<string, string>,
+    codes: {
+      clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음',
+      'source-not-sustained': '지속 구간 부족', 'source-unpitched': '음높이 없음',
+    } as Record<string, string>,
+  },
+  en: {
+    title: 'Easy Mode',
+    subtitle: 'Drop in a sound, pick a voicing level, listen, and get a Japanese standalone-CV voicebank ZIP.',
+    vowelSource: 'Vowel source (required)',
+    consonantSource: 'Consonant source (optional)',
+    none: 'None (use consonant presets)',
+    pick: 'Pick from the rack',
+    drop: 'Drop a sound file here or click to add',
+    level: 'Voicing level',
+    levelHint: '0 keeps the material (pitch only); 5 applies the vowel formants fully.',
+    pitch: 'Target pitch',
+    name: 'Voicebank name',
+    reroll: 'Re-roll all',
+    export: 'Export ZIP',
+    exporting: 'Building...',
+    analyzing: 'Analyzing source...',
+    noSource: 'Pick a vowel source to fill the grid.',
+    check: 'Voicebank check',
+    checking: 'Checking...',
+    checkOk: 'No problems',
+    errors: (n: number) => `${n} error${n === 1 ? '' : 's'}`,
+    warnings: (n: number) => `${n} warning${n === 1 ? '' : 's'}`,
+    exportWithErrors: (n: number) => `The voicebank check found ${n} error(s). Export anyway?`,
+    rowPlay: 'Play row',
+    cell: 'Selected cell',
+    cellHint: 'Click a cell to hear it right away.',
+    consonantLength: 'Consonant length',
+    consonantStrength: 'Consonant strength',
+    vowelLevel: 'Vowel voicing',
+    followBank: 'Follows the bank setting',
+    transition: 'Transition speed',
+    vowelLength: 'Vowel length',
+    rerollCell: 'Re-roll this cell',
+    resetCell: 'Reset',
+    versionNotice: 'This recipe was made with an earlier renderer; it may sound different now.',
+    versionOk: 'OK',
+    sourceNotice: {
+      'source-not-sustained': 'The vowel source has little steady sound, so vowels loop a very short stretch.',
+      'source-unpitched': 'No pitch was found in the vowel source, so it was not moved to the target pitch.',
+    } as Record<string, string>,
+    codes: {
+      clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel',
+      'source-not-sustained': 'No steady part', 'source-unpitched': 'No pitch',
+    } as Record<string, string>,
+  },
+  ja: {
+    title: '簡単モード',
+    subtitle: '音を入れて、声化レベルを選び、聴いて、日本語単独音の音源 ZIP を受け取ります。',
+    vowelSource: '母音ソース (必須)',
+    consonantSource: '子音ソース (任意)',
+    none: 'なし (子音プリセットを使用)',
+    pick: 'ラックから選択',
+    drop: '音声ファイルをドロップ、またはクリックして追加',
+    level: '声化レベル',
+    levelHint: '0 は素材そのまま (ピッチのみ合わせる)、5 は母音フォルマントを最大に適用します。',
+    pitch: '目標の音高',
+    name: '音源名',
+    reroll: '全体を引き直し',
+    export: 'ZIP 書き出し',
+    exporting: '作成中...',
+    analyzing: 'ソースを解析中...',
+    noSource: '母音ソースを選ぶと 50 音表が埋まります。',
+    check: '音源チェック',
+    checking: 'チェック中...',
+    checkOk: '問題なし',
+    errors: (n: number) => `エラー ${n}`,
+    warnings: (n: number) => `警告 ${n}`,
+    exportWithErrors: (n: number) => `音源チェックでエラーが ${n} 件あります。それでも書き出しますか？`,
+    rowPlay: '行を聴く',
+    cell: '選択したマス',
+    cellHint: 'マスを押すとすぐに試聴できます。',
+    consonantLength: '子音の長さ',
+    consonantStrength: '子音の強さ',
+    vowelLevel: '母音の声化',
+    followBank: '全体設定に従う',
+    transition: 'わたりの速さ',
+    vowelLength: '母音の長さ',
+    rerollCell: 'このマスを引き直し',
+    resetCell: '既定値に戻す',
+    versionNotice: 'このレシピは以前のレンダラーで作られたため、音が変わる場合があります。',
+    versionOk: 'OK',
+    sourceNotice: {
+      'source-not-sustained': '母音ソースに持続する部分が少なく、ごく短い区間を繰り返して母音を作ります。',
+      'source-unpitched': '母音ソースから音高が見つからず、目標の音高に移していません。',
+    } as Record<string, string>,
+    codes: {
+      clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音',
+      'source-not-sustained': '持続部なし', 'source-unpitched': '音高なし',
+    } as Record<string, string>,
+  },
+} as const;
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const PITCH_OPTIONS = Array.from({ length: 25 }, (_, k) => {
+  const midi = 48 + k; // C3..C5
+  return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
+});
+
+const VOWEL_COLUMNS = ['a', 'i', 'u', 'e', 'o'] as const;
+const ROW_ORDER = ['a', 'ka', 'sa', 'ta', 'na', 'ha', 'ma', 'ya', 'ra', 'wa', 'ga', 'za', 'da', 'ba', 'pa', 'n'];
+const GRID = ROW_ORDER.map(row => ({
+  row,
+  cells: VOWEL_COLUMNS.map(v => JAPANESE_TANDOKU.find(e => e.row === row && (e.vowel === v || (e.vowel === null && v === 'a'))) ?? null),
+}));
+
+/** Mono copy of a rack buffer (channels averaged). */
+const monoOf = (buffer: AudioBuffer) => {
+  const out = new Float32Array(buffer.length);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < out.length; i++) out[i] += d[i] / buffer.numberOfChannels;
+  }
+  return { samples: out, sampleRate: buffer.sampleRate };
+};
+
+const Slider: React.FC<{ label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void; testId?: string }> = ({ label, value, min, max, step, display, onChange, testId }) => (
+  <label className="block space-y-1">
+    <span className="flex items-center justify-between text-[11px] font-black text-slate-500">
+      {label}
+      <span className="font-mono text-slate-700">{display}</span>
+    </span>
+    <input data-testid={testId} type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} className="w-full h-1.5 rounded-full appearance-none bg-slate-200 accent-indigo-500" />
+  </label>
+);
+
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1 }) => {
+  const { language } = useLanguage();
+  const text = TEXT[language];
+  const { settings } = recipe;
+  const [prepared, setPrepared] = useState<PreparedTandoku | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [bank, setBank] = useState<TandokuBuildResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const autoSelectRef = useRef(false);
+  const uploadRef = useRef<HTMLInputElement>(null);
+
+  const vowelFile = files.find(f => f.id === recipe.vowelSourceId) ?? null;
+  const consonantFile = files.find(f => f.id === recipe.consonantSourceId) ?? null;
+
+  const setSettings = useCallback((patch: Partial<TandokuSettings>) => {
+    onRecipeChange({ ...recipe, settings: { ...recipe.settings, ...patch } });
+  }, [recipe, onRecipeChange]);
+
+  const setOverride = (alias: string, patch: Partial<EntryOverride> | null) => {
+    const overrides = { ...settings.overrides };
+    if (patch === null) delete overrides[alias];
+    else {
+      const next: EntryOverride = { ...overrides[alias], ...patch };
+      (Object.keys(next) as Array<keyof EntryOverride>).forEach(k => { if (next[k] === undefined) delete next[k]; });
+      if (Object.keys(next).length === 0) delete overrides[alias];
+      else overrides[alias] = next;
+    }
+    setSettings({ overrides });
+  };
+
+  // A file dropped here becomes the vowel source once the rack has it.
+  useEffect(() => {
+    if (!autoSelectRef.current || files.length === 0) return;
+    autoSelectRef.current = false;
+    onRecipeChange({ ...recipe, vowelSourceId: files[files.length - 1].id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
+
+  // Step 1: analyse and pitch the sources (once per source / target change).
+  useEffect(() => {
+    if (!vowelFile) { setPrepared(null); setBank(null); return; }
+    setAnalyzing(true);
+    const t = window.setTimeout(() => {
+      try {
+        setPrepared(prepareTandoku(monoOf(vowelFile.buffer), consonantFile ? monoOf(consonantFile.buffer) : undefined, settings));
+      } finally {
+        setAnalyzing(false);
+      }
+    }, 30);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vowelFile, consonantFile, settings.targetHz]);
+
+  // Whole bank + 음원 점검, debounced while the user is moving sliders.
+  useEffect(() => {
+    if (!prepared) return;
+    setChecking(true);
+    const t = window.setTimeout(() => {
+      try {
+        setBank(buildTandokuVoicebank(prepared, settings));
+      } finally {
+        setChecking(false);
+      }
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [prepared, settings]);
+
+  const issuesByAlias = useMemo(() => {
+    const map = new Map<string, CheckIssue[]>();
+    for (const issue of bank?.check.issues ?? []) {
+      if (!issue.alias) continue;
+      map.set(issue.alias, [...(map.get(issue.alias) ?? []), issue]);
+    }
+    return map;
+  }, [bank]);
+
+  const stop = useCallback(() => {
+    if (sourceRef.current) {
+      try { sourceRef.current.stop(); } catch { /* already stopped */ }
+      sourceRef.current = null;
+    }
+    setPlaying(null);
+  }, []);
+
+  useEffect(() => { if (!isActive) stop(); }, [isActive, stop]);
+
+  const playSamples = useCallback(async (samples: Float32Array, key: string) => {
+    stop();
+    if (audioContext.state === 'suspended') await audioContext.resume();
+    const buffer = audioContext.createBuffer(1, samples.length, UTAU_SAMPLE_RATE);
+    buffer.copyToChannel(samples, 0);
+    const src = audioContext.createBufferSource();
+    src.buffer = buffer;
+    const monitor = audioContext.createGain();
+    monitor.gain.value = monitorGainValue;
+    src.connect(monitor);
+    monitor.connect(audioContext.destination);
+    src.onended = () => { if (sourceRef.current === src) { sourceRef.current = null; setPlaying(null); } };
+    src.start();
+    sourceRef.current = src;
+    setPlaying(key);
+  }, [audioContext, monitorGainValue, stop]);
+
+  /** A cell at export loudness (the bank-wide gain, or its own peak before the bank is built). */
+  const renderCell = useCallback((entry: TandokuEntry) => {
+    if (!prepared) return null;
+    const r = renderTandokuEntry(prepared, entry, settings);
+    const gain = bank?.gain ?? gainForPeak(peakOf(r.samples), -1);
+    for (let i = 0; i < r.samples.length; i++) r.samples[i] *= gain;
+    return r;
+  }, [prepared, settings, bank]);
+
+  const playCell = (entry: TandokuEntry) => {
+    setSelected(entry.alias);
+    const r = renderCell(entry);
+    if (r) void playSamples(r.samples, entry.alias);
+  };
+
+  const playRow = (row: string) => {
+    const entries = JAPANESE_TANDOKU.filter(e => e.row === row);
+    const trimmed = entries.map(e => renderCell(e)).filter((r): r is NonNullable<typeof r> => !!r).map(r => {
+      const start = Math.max(0, Math.round(((settings.leadMs - 10) / 1000) * UTAU_SAMPLE_RATE));
+      const end = r.samples.length - Math.round((settings.tailMs / 1000) * UTAU_SAMPLE_RATE);
+      return r.samples.subarray(start, Math.max(start, end));
+    });
+    const gap = Math.round(0.06 * UTAU_SAMPLE_RATE);
+    const total = trimmed.reduce((a, x) => a + x.length + gap, 0);
+    const out = new Float32Array(total);
+    let at = 0;
+    for (const x of trimmed) { out.set(x, at); at += x.length + gap; }
+    void playSamples(out, `row:${row}`);
+  };
+
+  const handleExport = async () => {
+    if (!prepared || exporting) return;
+    setExporting(true);
+    try {
+      await new Promise(r => setTimeout(r, 30));
+      const result = buildTandokuVoicebank(prepared, settings);
+      setBank(result);
+      if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
+      const zip = new JSZip();
+      const folder = zip.folder(settings.name || 'otonashi-tandoku')!;
+      for (const f of result.files) folder.file(f.path, f.bytes);
+      folder.file('otonashi-easy-recipe.json', JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2));
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${settings.name || 'otonashi-tandoku'}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const onDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const dropped = Array.from(e.dataTransfer.files ?? []);
+    if (dropped.length === 0) return;
+    autoSelectRef.current = true;
+    await onUploadFiles(dropped);
+  };
+
+  const selectedEntry = JAPANESE_TANDOKU.find(e => e.alias === selected) ?? null;
+  const o: EntryOverride = (selected && settings.overrides[selected]) || {};
+  const bankIssues = (bank?.check.issues ?? []).filter(i => !i.alias);
+  const pitchLabel = PITCH_OPTIONS.find(p => Math.abs(p.hz - settings.targetHz) < 0.5)?.label ?? `${settings.targetHz.toFixed(1)} Hz`;
+  const outdated = recipe.rendererVersion !== EASY_RENDERER_VERSION;
+
+  return (
+    <div data-testid="easy-mode-screen" className="flex-1 p-6 flex flex-col gap-5 overflow-y-auto custom-scrollbar font-sans">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-xl font-black text-slate-800"><Wand2 size={22} className="text-indigo-500" /> {text.title}</h2>
+          <p className="mt-1 text-xs font-bold text-slate-500">{text.subtitle}</p>
+        </div>
+        <button
+          data-testid="easy-export"
+          onClick={handleExport}
+          disabled={!prepared || exporting}
+          className="flex items-center gap-2 rounded-xl bg-slate-800 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
+        >
+          {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? text.exporting : text.export}
+        </button>
+      </div>
+
+      {outdated && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800">
+          {text.versionNotice}
+          <button onClick={() => onRecipeChange({ ...recipe, rendererVersion: EASY_RENDERER_VERSION })} className="rounded-md bg-white px-3 py-1 font-black text-amber-800 shadow-sm">{text.versionOk}</button>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-5 xl:flex-row">
+        <div className="flex w-full flex-col gap-4 xl:w-80 xl:shrink-0">
+          <div
+            data-testid="easy-drop"
+            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={onDrop}
+            onClick={() => uploadRef.current?.click()}
+            className={`flex cursor-pointer flex-col items-center gap-2 rounded-2xl border-2 border-dashed px-4 py-6 text-center text-xs font-bold transition-colors ${dragOver ? 'border-indigo-400 bg-indigo-50 text-indigo-700' : 'border-slate-300 bg-white/60 text-slate-500 hover:border-slate-400'}`}
+          >
+            <Upload size={20} />
+            {text.drop}
+            <input
+              ref={uploadRef}
+              type="file"
+              accept=".wav,.mp3,audio/*"
+              className="hidden"
+              onChange={async e => {
+                const picked = Array.from(e.target.files ?? []);
+                e.target.value = '';
+                if (picked.length === 0) return;
+                autoSelectRef.current = true;
+                await onUploadFiles(picked);
+              }}
+            />
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-black text-slate-500">{text.vowelSource}</span>
+            <select data-testid="easy-vowel-source" value={recipe.vowelSourceId ?? ''} onChange={e => onRecipeChange({ ...recipe, vowelSourceId: e.target.value || null })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
+              <option value="">{text.pick}</option>
+              {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] font-black text-slate-500">{text.consonantSource}</span>
+            <select data-testid="easy-consonant-source" value={recipe.consonantSourceId ?? ''} onChange={e => onRecipeChange({ ...recipe, consonantSourceId: e.target.value || null })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
+              <option value="">{text.none}</option>
+              {files.filter(f => f.id !== recipe.vowelSourceId).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          </label>
+
+          <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
+            <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-black text-slate-500">{text.pitch}</span>
+              <select value={settings.targetHz} onChange={e => setSettings({ targetHz: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
+                {PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-black text-slate-500">{text.name}</span>
+              <input value={settings.name} onChange={e => setSettings({ name: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800" />
+            </label>
+          </div>
+
+          <button data-testid="easy-reroll" onClick={() => setSettings({ seed: Math.floor(Math.random() * 1e9) })} disabled={!prepared} className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40">
+            <Dices size={14} /> {text.reroll}
+          </button>
+
+          <div data-testid="easy-check" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black text-slate-700">{text.check}</span>
+              {checking || analyzing ? (
+                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : text.checking}</span>
+              ) : bank ? (
+                bank.check.errors === 0 && bank.check.warnings === 0 ? (
+                  <span data-testid="easy-check-summary" className="flex items-center gap-1 text-[11px] font-black text-emerald-600"><CheckCircle2 size={13} /> {text.checkOk}</span>
+                ) : (
+                  <span data-testid="easy-check-summary" className="flex items-center gap-2 text-[11px] font-black">
+                    {bank.check.errors > 0 && <span className="text-rose-600">{text.errors(bank.check.errors)}</span>}
+                    {bank.check.warnings > 0 && <span className="text-amber-600">{text.warnings(bank.check.warnings)}</span>}
+                  </span>
+                )
+              ) : null}
+            </div>
+            {bankIssues.map(i => (
+              <p key={i.code} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {text.sourceNotice[i.code] ?? i.message}</p>
+            ))}
+            {(bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
+              <button key={k} onClick={() => setSelected(i.alias!)} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
+                {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
+                <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="min-w-0 flex-1">
+          {!vowelFile ? (
+            <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
+          ) : (
+            <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white/70 p-4">
+              <p className="mb-2 text-[11px] font-bold text-slate-400">{text.cellHint}</p>
+              {GRID.map(({ row, cells }) => (
+                <div key={row} className="flex items-center gap-1.5">
+                  <button
+                    data-testid={`easy-row-${row}`}
+                    title={text.rowPlay}
+                    onClick={() => (playing === `row:${row}` ? stop() : playRow(row))}
+                    disabled={!prepared}
+                    className="flex h-9 w-12 shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 text-[10px] font-black text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    {playing === `row:${row}` ? <Square size={11} /> : <Play size={11} />} {row}
+                  </button>
+                  {cells.map((entry, k) => {
+                    if (!entry) return <div key={k} className="h-9 flex-1" />;
+                    const issues = issuesByAlias.get(entry.alias) ?? [];
+                    const tone = issues.some(i => i.severity === 'error') ? 'border-rose-400 bg-rose-50' : issues.length > 0 ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white';
+                    const isSel = selected === entry.alias;
+                    return (
+                      <button
+                        key={entry.alias}
+                        data-testid={`easy-cell-${entry.roman}`}
+                        onClick={() => playCell(entry)}
+                        disabled={!prepared}
+                        className={`relative h-9 flex-1 rounded-lg border text-sm font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${tone} ${isSel ? 'ring-2 ring-indigo-400' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
+                      >
+                        {entry.alias}
+                        {settings.overrides[entry.alias] && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="w-full xl:w-72 xl:shrink-0">
+          {selectedEntry && prepared ? (
+            <div data-testid="easy-cell-editor" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-slate-600">{text.cell}</span>
+                <button onClick={() => playCell(selectedEntry)} className="flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-black text-white"><Play size={12} /> {selectedEntry.alias}</button>
+              </div>
+              {selectedEntry.consonant && (
+                <>
+                  <Slider testId="easy-cell-consonant-length" label={text.consonantLength} value={o.consonantScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.consonantScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { consonantScale: v === 1 ? undefined : v })} />
+                  <Slider label={text.consonantStrength} value={o.consonantGainDb ?? 0} min={-12} max={12} step={0.5} display={`${(o.consonantGainDb ?? 0) >= 0 ? '+' : ''}${(o.consonantGainDb ?? 0).toFixed(1)} dB`} onChange={v => setOverride(selectedEntry.alias, { consonantGainDb: v === 0 ? undefined : v })} />
+                  <Slider label={text.transition} value={o.transitionScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.transitionScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { transitionScale: v === 1 ? undefined : v })} />
+                </>
+              )}
+              <Slider label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />
+              <Slider label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button data-testid="easy-cell-reroll" onClick={() => setOverride(selectedEntry.alias, { seed: Math.floor(Math.random() * 1e9) })} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600"><Dices size={12} /> {text.rerollCell}</button>
+                <button onClick={() => setOverride(selectedEntry.alias, null)} disabled={!settings.overrides[selectedEntry.alias]} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600 disabled:opacity-40"><RotateCcw size={12} /> {text.resetCell}</button>
+              </div>
+              {(issuesByAlias.get(selectedEntry.alias) ?? []).map((i, k) => (
+                <p key={k} className={`text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>{text.codes[i.code] ?? i.code}: {i.message}</p>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-300 p-4 text-xs font-bold text-slate-400">{text.cellHint}</div>
+          )}
+          <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level}</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default EasyModeScreen;

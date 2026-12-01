@@ -194,6 +194,21 @@ console.log('recipe: determinism and overrides');
   check(kaA.some((v, i) => v !== kaB[i]) && saA.every((v, i) => v === saB[i]), 're-rolling one cell changes only that cell');
   const longer = renderTandokuEntry(prepared, ka, { ...settings, overrides: { か: { vowelMs: 800 } } });
   check(longer.samples.length > kaA.length + 44100 * 0.25, 'a per-cell vowel length override applies');
+  const consOf = (r: ReturnType<typeof renderTandokuEntry>) => { const c = r.phonemes.find(p => p.kind === 'consonant')!; return r.samples.subarray(c.start, c.end); };
+  const dbOf = (x: Float32Array) => 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / x.length);
+  const sa0 = renderTandokuEntry(prepared, sa, settings);
+  const saLong = renderTandokuEntry(prepared, sa, { ...settings, overrides: { さ: { consonantScale: 1.5 } } });
+  check(Math.abs(consOf(saLong).length / consOf(sa0).length - 1.5) < 0.02, `easy edit: consonant length x1.5 (${consOf(sa0).length} -> ${consOf(saLong).length} samples)`);
+  const saLoud = renderTandokuEntry(prepared, sa, { ...settings, overrides: { さ: { consonantGainDb: 6 } } });
+  check(Math.abs(dbOf(consOf(saLoud)) - dbOf(consOf(sa0)) - 6) < 0.5, `easy edit: consonant +6 dB (${(dbOf(consOf(saLoud)) - dbOf(consOf(sa0))).toFixed(2)} dB)`);
+  const ki = JAPANESE_TANDOKU.find(e => e.alias === 'き')!;
+  const kiBright = renderTandokuEntry(prepared, ki, { ...settings, overrides: { き: { level: 5 } } }).samples;
+  const kiPlain = renderTandokuEntry(prepared, ki, settings).samples;
+  const keBright = renderTandokuEntry(prepared, JAPANESE_TANDOKU.find(e => e.alias === 'け')!, { ...settings, overrides: { き: { level: 5 } } }).samples;
+  const kePlain = renderTandokuEntry(prepared, JAPANESE_TANDOKU.find(e => e.alias === 'け')!, settings).samples;
+  check(kiBright.some((v, i) => v !== kiPlain[i]) && keBright.every((v, i) => v === kePlain[i]), 'easy edit: a per-cell voicing level changes only that cell');
+  const slow = renderTandokuEntry(prepared, sa, { ...settings, overrides: { さ: { transitionScale: 2 } } }).samples;
+  check(slow.some((v, i) => v !== sa0.samples[i]) && slow.length === sa0.samples.length, 'easy edit: transition speed changes the vowel onset, not the timing');
 }
 
 if (failures > 0) {
