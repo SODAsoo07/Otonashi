@@ -1,4 +1,39 @@
 import { DEFAULT_TANDOKU_SETTINGS, type TandokuSettings } from '../../packages/engine-renderer/src/voicebank/build';
+import type { ConsonantSpec } from '../../packages/engine-renderer/src/consonant/types';
+import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
+import type { PhonemeBoundary } from '../../packages/engine-renderer/src/voicebank/sequence';
+
+/**
+ * "Open in advanced": one easy-mode cell's consonant handed to the consonant generator's
+ * structured mode. The edited spec comes back as that cell's `consonant` override.
+ */
+export interface ConsonantEditRequest {
+  /** Changes on every open, so reopening the same cell reloads it. */
+  token: number;
+  alias: string;
+  consonantId: string;
+  vowel: JapaneseVowel;
+  /** The cell's current consonant (override or preset, with its easy edits applied). */
+  spec: ConsonantSpec;
+  /** Easy-mode sources, preselected so the preview sounds like the bank. */
+  noiseSourceId: string | null;
+  voiceSourceId: string | null;
+}
+
+/**
+ * "Edit in studio" (baking): one cell's audio handed to the studio. Whatever rack file is
+ * selected when the user bakes becomes that cell's audio.
+ */
+export interface BakeRequest {
+  alias: string;
+  /** The rack file the cell was exported to. */
+  fileId: string;
+  /** Bank gain the cell was exported at. */
+  gain: number;
+  /** The cell before editing (pre-gain, 44.1 kHz) and its boundaries, to realign after the edit. */
+  original: Float32Array;
+  phonemes: PhonemeBoundary[];
+}
 
 /**
  * The easy-mode recipe: everything needed to re-render the same voicebank. Audio is not stored

@@ -5,6 +5,7 @@ import { detectPitchCurve } from '../pitch.js';
 import { UTAU_SAMPLE_RATE, gainForPeak, resamplePcm } from '../utauPcm.js';
 import { encodeWav16 } from '../wav.js';
 import { analyzeSource, type SourceAnalysis } from './analysis.js';
+import type { BakedEntry } from './bake.js';
 import { checkVoicebank, type VoicebankCheck } from './check.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { otoLine, standaloneCvOto, type OtoEntry } from './oto.js';
@@ -35,10 +36,17 @@ export interface EntryOverride {
   consonantScale?: number;
   /** Easy edit: consonant level offset, dB. */
   consonantGainDb?: number;
-  /** Easy edit: this cell's inanimate-to-voice level (vowel brightness), 0..5. */
+  /** Easy edit: this cell's naturalness strength (자연스러움 강도), 0..5. */
   level?: number;
   /** Easy edit: CV transition length multiplier. */
   transitionScale?: number;
+  /**
+   * The cell is baked: its audio is a file-rack file edited by hand, used as is (see bake.ts).
+   * `gain` is the bank gain it was exported at (divided out so the bank levels it again);
+   * `phonemes` are the rendered boundaries realigned to the edited audio. The caller supplies
+   * the samples (BakedEntry) when rendering.
+   */
+  baked?: { fileId: string; gain: number; phonemes: PhonemeBoundary[] };
 }
 
 /** The consonant spec a cell renders with: override or preset, then the easy-edit length/level. */
@@ -56,7 +64,7 @@ export function cellConsonantSpec(entry: TandokuEntry, override: EntryOverride =
 export interface TandokuSettings {
   /** Voicebank name; kept to ASCII/kana in character.txt (UTAU reads it as Shift_JIS). */
   name: string;
-  /** Inanimate-to-voice amount, 0..5. */
+  /** Naturalness strength (자연스러움 강도), 0..5: how far the source is pushed toward a voice. */
   level: number;
   /** Pitch every vowel is set to, Hz. */
   targetHz: number;
@@ -117,8 +125,12 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   return line;
 }
 
-/** One entry, for instant preview in the grid. Deterministic per (settings.seed or override, alias). */
-export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings): RenderedEntry {
+/**
+ * One entry, for instant preview in the grid. Deterministic per (settings.seed or override, alias).
+ * A baked cell returns its baked audio unchanged.
+ */
+export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings, baked?: BakedEntry): RenderedEntry {
+  if (baked) return { entry, samples: baked.samples.slice(), phonemes: baked.phonemes.map(p => ({ ...p })) };
   const index = JAPANESE_TANDOKU.findIndex(e => e.alias === entry.alias);
   const o = settings.overrides[entry.alias] ?? {};
   const seed = o.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
@@ -149,8 +161,13 @@ export interface TandokuBuildResult {
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-export function buildTandokuVoicebank(prepared: PreparedTandoku, settings: TandokuSettings, entries: TandokuEntry[] = JAPANESE_TANDOKU): TandokuBuildResult {
-  const rendered: RenderedEntry[] = entries.map(entry => renderTandokuEntry(prepared, entry, settings));
+export function buildTandokuVoicebank(
+  prepared: PreparedTandoku,
+  settings: TandokuSettings,
+  entries: TandokuEntry[] = JAPANESE_TANDOKU,
+  baked: Record<string, BakedEntry> = {},
+): TandokuBuildResult {
+  const rendered: RenderedEntry[] = entries.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]));
 
   // One gain for the whole bank, so consonant/vowel and entry-to-entry levels are kept.
   let peak = 0;

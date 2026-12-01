@@ -1,4 +1,5 @@
 export * from './analysis.js';
+export * from './bake.js';
 export * from './build.js';
 export * from './check.js';
 export * from './japanese.js';

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Dices, Download, Loader2, Play, RotateCcw, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Dices, Download, Flame, Loader2, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
 import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
@@ -14,8 +14,10 @@ import {
 } from '../../packages/engine-renderer/src/voicebank/build';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import type { CheckIssue } from '../../packages/engine-renderer/src/voicebank/check';
-import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
-import { EASY_RENDERER_VERSION, type EasyRecipe } from './recipe';
+import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
+import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
+import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyRecipe } from './recipe';
+import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
 interface EasyModeScreenProps {
   audioContext: AudioContext;
@@ -25,18 +27,21 @@ interface EasyModeScreenProps {
   onUploadFiles: (files: File[]) => Promise<void> | void;
   isActive: boolean;
   monitorGainValue?: number;
+  onOpenInAdvanced: (request: Omit<ConsonantEditRequest, 'token'>) => void;
+  /** Exports the cell (at bank loudness) to the rack and opens it in the studio. */
+  onOpenInStudio: (cell: { alias: string; samples: Float32Array; gain: number; phonemes: BakeRequest['phonemes']; original: Float32Array }) => void;
 }
 
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 성화 레벨을 고르고, 들어보고, 일본어 단독음 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 자연스러움 강도를 고르고, 들어보고, 일본어 단독음 음원 ZIP을 받습니다.',
     vowelSource: '모음 소스 (필수)',
     consonantSource: '자음 소스 (선택)',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
-    level: '성화 레벨',
+    level: '자연스러움 강도',
     levelHint: '0은 소재 그대로(피치만 맞춤), 5는 모음 포먼트를 최대로 적용합니다.',
     pitch: '목표 음고',
     name: '음원 이름',
@@ -56,11 +61,17 @@ const TEXT = {
     cellHint: '칸을 누르면 바로 들어볼 수 있습니다.',
     consonantLength: '자음 길이',
     consonantStrength: '자음 세기',
-    vowelLevel: '모음 성화',
+    vowelLevel: '모음 자연스러움',
     followBank: '전체 설정 따름',
     transition: '전이 속도',
     vowelLength: '모음 길이',
     rerollCell: '이 칸 다시 뽑기',
+    openAdvanced: '고급에서 열기',
+    openStudio: '스튜디오에서 편집 (굽기)',
+    bakedNote: '구운 칸입니다. 스튜디오에서 편집한 파형을 그대로 쓰고, 다시 뽑기나 자연스러움 강도 변경에서 빠집니다.',
+    bakedMissing: '구운 파일이 보관함에 없어 다시 렌더한 소리를 쓰고 있습니다.',
+    unbake: '굽기 해제',
+    editedInAdvanced: '고급에서 편집한 자음을 쓰는 중',
     resetCell: '기본값으로',
     versionNotice: '이 레시피는 이전 렌더러 버전으로 만들어져 소리가 달라질 수 있습니다.',
     versionOk: '확인',
@@ -75,13 +86,13 @@ const TEXT = {
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in a sound, pick a voicing level, listen, and get a Japanese standalone-CV voicebank ZIP.',
+    subtitle: 'Drop in a sound, pick a naturalness strength, listen, and get a Japanese standalone-CV voicebank ZIP.',
     vowelSource: 'Vowel source (required)',
     consonantSource: 'Consonant source (optional)',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
-    level: 'Voicing level',
+    level: 'Naturalness strength',
     levelHint: '0 keeps the material (pitch only); 5 applies the vowel formants fully.',
     pitch: 'Target pitch',
     name: 'Voicebank name',
@@ -101,11 +112,17 @@ const TEXT = {
     cellHint: 'Click a cell to hear it right away.',
     consonantLength: 'Consonant length',
     consonantStrength: 'Consonant strength',
-    vowelLevel: 'Vowel voicing',
+    vowelLevel: 'Vowel naturalness',
     followBank: 'Follows the bank setting',
     transition: 'Transition speed',
     vowelLength: 'Vowel length',
     rerollCell: 'Re-roll this cell',
+    openAdvanced: 'Open in advanced',
+    openStudio: 'Edit in studio (bake)',
+    bakedNote: 'Baked: this cell uses the waveform edited in the studio and is skipped by re-rolls and naturalness changes.',
+    bakedMissing: 'The baked file is no longer in the rack, so the rendered sound is used.',
+    unbake: 'Unbake',
+    editedInAdvanced: 'Uses a consonant edited in advanced mode',
     resetCell: 'Reset',
     versionNotice: 'This recipe was made with an earlier renderer; it may sound different now.',
     versionOk: 'OK',
@@ -120,13 +137,13 @@ const TEXT = {
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、声化レベルを選び、聴いて、日本語単独音の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、自然さの強さを選び、聴いて、日本語単独音の音源 ZIP を受け取ります。',
     vowelSource: '母音ソース (必須)',
     consonantSource: '子音ソース (任意)',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
-    level: '声化レベル',
+    level: '自然さの強さ',
     levelHint: '0 は素材そのまま (ピッチのみ合わせる)、5 は母音フォルマントを最大に適用します。',
     pitch: '目標の音高',
     name: '音源名',
@@ -146,11 +163,17 @@ const TEXT = {
     cellHint: 'マスを押すとすぐに試聴できます。',
     consonantLength: '子音の長さ',
     consonantStrength: '子音の強さ',
-    vowelLevel: '母音の声化',
+    vowelLevel: '母音の自然さ',
     followBank: '全体設定に従う',
     transition: 'わたりの速さ',
     vowelLength: '母音の長さ',
     rerollCell: 'このマスを引き直し',
+    openAdvanced: '詳細で開く',
+    openStudio: 'スタジオで編集 (焼き込み)',
+    bakedNote: '焼き込み済みのマスです。スタジオで編集した波形をそのまま使い、引き直しや自然さの変更の対象外です。',
+    bakedMissing: '焼き込んだファイルがラックにないため、再レンダーした音を使っています。',
+    unbake: '焼き込みを解除',
+    editedInAdvanced: '詳細モードで編集した子音を使用中',
     resetCell: '既定値に戻す',
     versionNotice: 'このレシピは以前のレンダラーで作られたため、音が変わる場合があります。',
     versionOk: 'OK',
@@ -198,7 +221,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
   </label>
 );
 
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1 }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const { settings } = recipe;
@@ -256,19 +279,35 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vowelFile, consonantFile, settings.targetHz]);
 
+  /** Baked cells' audio, read from their rack files (mono, 44.1 kHz, bank gain divided out). */
+  const bakedAudio = useMemo(() => {
+    const map: Record<string, BakedEntry> = {};
+    for (const [alias, o] of Object.entries(settings.overrides) as Array<[string, EntryOverride]>) {
+      if (!o.baked) continue;
+      const file = files.find(f => f.id === o.baked!.fileId);
+      if (!file) continue;
+      const mono = monoOf(file.buffer);
+      const at44 = resamplePcm(mono.samples, mono.sampleRate, UTAU_SAMPLE_RATE);
+      const g = o.baked.gain > 0 ? 1 / o.baked.gain : 1;
+      for (let i = 0; i < at44.length; i++) at44[i] *= g;
+      map[alias] = { samples: at44, phonemes: o.baked.phonemes };
+    }
+    return map;
+  }, [files, settings.overrides]);
+
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
   useEffect(() => {
     if (!prepared) return;
     setChecking(true);
     const t = window.setTimeout(() => {
       try {
-        setBank(buildTandokuVoicebank(prepared, settings));
+        setBank(buildTandokuVoicebank(prepared, settings, JAPANESE_TANDOKU, bakedAudio));
       } finally {
         setChecking(false);
       }
     }, 600);
     return () => window.clearTimeout(t);
-  }, [prepared, settings]);
+  }, [prepared, settings, bakedAudio]);
 
   const issuesByAlias = useMemo(() => {
     const map = new Map<string, CheckIssue[]>();
@@ -309,11 +348,18 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   /** A cell at export loudness (the bank-wide gain, or its own peak before the bank is built). */
   const renderCell = useCallback((entry: TandokuEntry) => {
     if (!prepared) return null;
-    const r = renderTandokuEntry(prepared, entry, settings);
+    const r = renderTandokuEntry(prepared, entry, settings, bakedAudio[entry.alias]);
     const gain = bank?.gain ?? gainForPeak(peakOf(r.samples), -1);
     for (let i = 0; i < r.samples.length; i++) r.samples[i] *= gain;
-    return r;
-  }, [prepared, settings, bank]);
+    return { ...r, gain };
+  }, [prepared, settings, bank, bakedAudio]);
+
+  const openInStudio = (entry: TandokuEntry) => {
+    if (!prepared) return;
+    const original = renderTandokuEntry(prepared, entry, settings, bakedAudio[entry.alias]);
+    const exported = renderCell(entry)!;
+    onOpenInStudio({ alias: entry.alias, samples: exported.samples, gain: exported.gain, phonemes: original.phonemes, original: original.samples });
+  };
 
   const playCell = (entry: TandokuEntry) => {
     setSelected(entry.alias);
@@ -341,7 +387,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setExporting(true);
     try {
       await new Promise(r => setTimeout(r, 30));
-      const result = buildTandokuVoicebank(prepared, settings);
+      const result = buildTandokuVoicebank(prepared, settings, JAPANESE_TANDOKU, bakedAudio);
       setBank(result);
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
       const zip = new JSZip();
@@ -522,7 +568,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                         className={`relative h-9 flex-1 rounded-lg border text-sm font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${tone} ${isSel ? 'ring-2 ring-indigo-400' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
                       >
                         {entry.alias}
-                        {settings.overrides[entry.alias] && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
+                        {settings.overrides[entry.alias] && !settings.overrides[entry.alias].baked && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
+                        {settings.overrides[entry.alias]?.baked && <Flame data-testid={`easy-cell-baked-${entry.roman}`} size={11} className="absolute right-1 top-1 text-orange-500" />}
                       </button>
                     );
                   })}
@@ -539,15 +586,41 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 <span className="text-xs font-black text-slate-600">{text.cell}</span>
                 <button onClick={() => playCell(selectedEntry)} className="flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-black text-white"><Play size={12} /> {selectedEntry.alias}</button>
               </div>
-              {selectedEntry.consonant && (
+              {o.baked && (
+                <div data-testid="easy-cell-baked-note" className="space-y-2 rounded-lg border border-orange-200 bg-orange-50 p-2.5">
+                  <p className="flex gap-1.5 text-[10px] font-bold leading-snug text-orange-800"><Flame size={12} className="mt-0.5 shrink-0" /> {bakedAudio[selectedEntry.alias] ? text.bakedNote : text.bakedMissing}</p>
+                  <button data-testid="easy-cell-unbake" onClick={() => setOverride(selectedEntry.alias, { baked: undefined })} className="w-full rounded-md border border-orange-300 bg-white py-1 text-[11px] font-black text-orange-700">{text.unbake}</button>
+                </div>
+              )}
+              <button data-testid="easy-cell-open-studio" onClick={() => openInStudio(selectedEntry)} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-700">
+                <Scissors size={12} /> {text.openStudio}
+              </button>
+              {!o.baked && selectedEntry.consonant && (
                 <>
                   <Slider testId="easy-cell-consonant-length" label={text.consonantLength} value={o.consonantScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.consonantScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { consonantScale: v === 1 ? undefined : v })} />
                   <Slider label={text.consonantStrength} value={o.consonantGainDb ?? 0} min={-12} max={12} step={0.5} display={`${(o.consonantGainDb ?? 0) >= 0 ? '+' : ''}${(o.consonantGainDb ?? 0).toFixed(1)} dB`} onChange={v => setOverride(selectedEntry.alias, { consonantGainDb: v === 0 ? undefined : v })} />
                   <Slider label={text.transition} value={o.transitionScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.transitionScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { transitionScale: v === 1 ? undefined : v })} />
                 </>
               )}
-              <Slider label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />
-              <Slider label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />
+              {!o.baked && <Slider label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />}
+              {!o.baked && <Slider label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />}
+              {!o.baked && selectedEntry.consonant && (
+                <button
+                  data-testid="easy-cell-open-advanced"
+                  onClick={() => onOpenInAdvanced({
+                    alias: selectedEntry.alias,
+                    consonantId: selectedEntry.consonant!,
+                    vowel: selectedEntry.vowel ?? 'a',
+                    spec: cellConsonantSpec(selectedEntry, o)!,
+                    noiseSourceId: recipe.consonantSourceId,
+                    voiceSourceId: recipe.vowelSourceId,
+                  })}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700"
+                >
+                  <Wand2 size={12} /> {text.openAdvanced}
+                </button>
+              )}
+              {o.consonant && <p data-testid="easy-cell-advanced-note" className="text-[10px] font-bold text-indigo-600">{text.editedInAdvanced}</p>}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button data-testid="easy-cell-reroll" onClick={() => setOverride(selectedEntry.alias, { seed: Math.floor(Math.random() * 1e9) })} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600"><Dices size={12} /> {text.rerollCell}</button>
                 <button onClick={() => setOverride(selectedEntry.alias, null)} disabled={!settings.overrides[selectedEntry.alias]} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600 disabled:opacity-40"><RotateCcw size={12} /> {text.resetCell}</button>

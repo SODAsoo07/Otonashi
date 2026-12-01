@@ -9,7 +9,10 @@ import AdvancedTractTab from './components/AdvancedTractTab';
 import ConsonantGeneratorTab from './components/ConsonantGeneratorTab';
 import VocoderTab from './components/VocoderTab';
 import EasyModeScreen from './components/easy/EasyModeScreen';
-import { createDefaultEasyRecipe, sanitizeEasyRecipe, type EasyRecipe } from './components/easy/recipe';
+import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe } from './components/easy/recipe';
+import { alignBakedPhonemes } from './packages/engine-renderer/src/voicebank/bake';
+import { resamplePcm, UTAU_SAMPLE_RATE } from './packages/engine-renderer/src/utauPcm';
+import type { ConsonantSpec } from './packages/engine-renderer/src/consonant/types';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
 import { AudioUtils } from './utils/audioUtils';
@@ -260,6 +263,8 @@ const AppContent: React.FC = () => {
     const [showHelp, setShowHelp] = useState(false);
     const [appMode, setAppModeState] = useState<AppMode>(readAppMode);
     const [easyRecipe, setEasyRecipe] = useState<EasyRecipe>(createDefaultEasyRecipe);
+    const [consonantEditRequest, setConsonantEditRequest] = useState<ConsonantEditRequest | null>(null);
+    const [bakeRequest, setBakeRequest] = useState<BakeRequest | null>(null);
     const setAppMode = useCallback((mode: AppMode) => {
         setAppModeState(mode);
         try { localStorage.setItem(APP_MODE_KEY, mode); } catch { /* storage unavailable */ }
@@ -738,6 +743,40 @@ const AppContent: React.FC = () => {
         return newFile.id;
     };
 
+    /** Adds a file without asking for a name (easy-mode hand-offs); returns its id. */
+    const addToRackNamed = (buffer: AudioBuffer, name: string) => {
+        commitHistory(files, activeFileId);
+        const newFile = { id: Math.random().toString(36).substr(2, 9), name, buffer };
+        setFiles(prev => [...prev, newFile]);
+        setActiveFileId(newFile.id);
+        setFileCounter(prev => prev + 1);
+        return newFile.id;
+    };
+
+    /** Bakes the selected rack file into the easy-mode cell the studio was opened for. */
+    const bakeSelectedFile = () => {
+        const request = bakeRequest;
+        const file = files.find(f => f.id === activeFileId) ?? files.find(f => f.id === request?.fileId);
+        if (!request || !file) return;
+        const mono = new Float32Array(file.buffer.length);
+        for (let c = 0; c < file.buffer.numberOfChannels; c++) {
+            const d = file.buffer.getChannelData(c);
+            for (let i = 0; i < mono.length; i++) mono[i] += d[i] / file.buffer.numberOfChannels;
+        }
+        const edited = resamplePcm(mono, file.buffer.sampleRate, UTAU_SAMPLE_RATE);
+        for (let i = 0; i < edited.length; i++) edited[i] /= request.gain;
+        const phonemes = alignBakedPhonemes(request.original, edited, request.phonemes, UTAU_SAMPLE_RATE);
+        setEasyRecipe(prev => ({
+            ...prev,
+            settings: {
+                ...prev.settings,
+                overrides: { ...prev.settings.overrides, [request.alias]: { ...prev.settings.overrides[request.alias], baked: { fileId: file.id, gain: request.gain, phonemes } } },
+            },
+        }));
+        setBakeRequest(null);
+        setAppMode('easy');
+    };
+
     const sendSimToStudio = (buffer: AudioBuffer, name: string) => {
         const id = addToRack(buffer, name);
         if (!id) return;
@@ -892,16 +931,69 @@ const AppContent: React.FC = () => {
                             recipe={easyRecipe}
                             onRecipeChange={setEasyRecipe}
                             onUploadFiles={uploaded => handleFileUpload(uploaded)}
+                            onOpenInStudio={cell => {
+                                const buffer = audioContext.createBuffer(1, cell.samples.length, UTAU_SAMPLE_RATE);
+                                buffer.copyToChannel(cell.samples, 0);
+                                const fileId = addToRackNamed(buffer, `easy_${cell.alias}`);
+                                setBakeRequest({ alias: cell.alias, fileId, gain: cell.gain, original: cell.original, phonemes: cell.phonemes });
+                                setActiveTab('editor');
+                                setAppMode('advanced');
+                            }}
+                            onOpenInAdvanced={request => {
+                                setConsonantEditRequest({ ...request, token: Date.now() });
+                                setActiveTab('generator');
+                                setAppMode('advanced');
+                            }}
                             isActive={appMode === 'easy'}
                             monitorGainValue={monitorGainValue}
                         />
                     </div>
                     <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'advanced' ? 'flex' : 'none' }}>
+                    {bakeRequest && (
+                        <div data-testid="bake-bar" className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-orange-200 bg-orange-50 px-6 py-2.5">
+                            <span className="text-xs font-black text-orange-800">
+                                {language === 'ko'
+                                    ? `간편 모드의 「${bakeRequest.alias}」 칸을 편집하고 있습니다. 보관함에서 선택한 파일이 이 칸에 구워집니다.`
+                                    : language === 'ja'
+                                        ? `簡単モードの「${bakeRequest.alias}」マスを編集しています。ラックで選択したファイルがこのマスに焼き込まれます。`
+                                        : `Editing easy-mode cell 「${bakeRequest.alias}」. The file selected in the rack is baked into it.`}
+                            </span>
+                            <span className="flex gap-2">
+                                <button onClick={() => { setBakeRequest(null); setAppMode('easy'); }} className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-black text-orange-700">
+                                    {language === 'ko' ? '취소' : language === 'ja' ? 'キャンセル' : 'Cancel'}
+                                </button>
+                                <button data-testid="bake-apply" onClick={bakeSelectedFile} className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-black text-white">
+                                    {language === 'ko' ? '간편 모드로 굽기' : language === 'ja' ? '簡単モードに焼き込む' : 'Bake into easy mode'}
+                                </button>
+                            </span>
+                        </div>
+                    )}
+                    <div className="relative min-h-0 flex-1">
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}>
                         <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={appMode === 'advanced' && activeTab === 'editor'} monitorGainValue={monitorGainValue} />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'generator' ? 'flex' : 'none' }}>
-                        <ConsonantGeneratorTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'generator'} monitorGainValue={monitorGainValue} />
+                        <ConsonantGeneratorTab
+                            audioContext={audioContext}
+                            files={files}
+                            onAddToRack={addToRack}
+                            isActive={appMode === 'advanced' && activeTab === 'generator'}
+                            monitorGainValue={monitorGainValue}
+                            editRequest={consonantEditRequest}
+                            onEditReturn={(spec: ConsonantSpec) => {
+                                const request = consonantEditRequest;
+                                if (request) {
+                                    setEasyRecipe(prev => {
+                                        // The returned spec already includes the cell's length/strength edits.
+                                        const { consonantScale: _s, consonantGainDb: _g, ...rest } = prev.settings.overrides[request.alias] ?? {};
+                                        return { ...prev, settings: { ...prev.settings, overrides: { ...prev.settings.overrides, [request.alias]: { ...rest, consonant: spec } } } };
+                                    });
+                                }
+                                setConsonantEditRequest(null);
+                                setAppMode('easy');
+                            }}
+                            onEditCancel={() => { setConsonantEditRequest(null); setAppMode('easy'); }}
+                        />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'consonant' ? 'flex' : 'none' }}>
                         <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'consonant'} monitorGainValue={monitorGainValue} />
@@ -919,6 +1011,7 @@ const AppContent: React.FC = () => {
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
                         <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} />
+                    </div>
                     </div>
                     </div>
                 </div>

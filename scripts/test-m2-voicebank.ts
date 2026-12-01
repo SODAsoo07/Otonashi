@@ -5,7 +5,9 @@
 import {
   DEFAULT_TANDOKU_SETTINGS,
   JAPANESE_TANDOKU,
+  alignBakedPhonemes,
   analyzeSource,
+  findBakeShift,
   buildTandokuVoicebank,
   checkVoicebank,
   detectFundamentalPitch,
@@ -209,6 +211,31 @@ console.log('recipe: determinism and overrides');
   check(kiBright.some((v, i) => v !== kiPlain[i]) && keBright.every((v, i) => v === kePlain[i]), 'easy edit: a per-cell voicing level changes only that cell');
   const slow = renderTandokuEntry(prepared, sa, { ...settings, overrides: { さ: { transitionScale: 2 } } }).samples;
   check(slow.some((v, i) => v !== sa0.samples[i]) && slow.length === sa0.samples.length, 'easy edit: transition speed changes the vowel onset, not the timing');
+}
+
+console.log('baking');
+{
+  const ka = JAPANESE_TANDOKU.find(e => e.alias === 'か')!;
+  const original = renderTandokuEntry(prepared, ka, settings);
+  // A hand edit: 100 ms of the lead-in trimmed, a fade-out, and 6 dB quieter.
+  const cut = Math.round(0.1 * 44100);
+  const edited = original.samples.slice(cut).map((v, i, arr) => v * 0.5 * Math.min(1, (arr.length - i) / 4410));
+  const shift = findBakeShift(original.samples, edited, 44100);
+  check(Math.abs(shift + cut) <= 221, `the trim is found (${(shift / 44.1).toFixed(1)} ms, expected -100 ms)`);
+  const phonemes = alignBakedPhonemes(original.samples, edited, original.phonemes, 44100);
+  const vowel0 = original.phonemes.find(p => p.kind === 'vowel')!;
+  const vowel1 = phonemes.find(p => p.kind === 'vowel')!;
+  check(Math.abs(vowel1.start - (vowel0.start - cut)) <= 221 && phonemes.every(p => p.end <= edited.length), 'boundaries follow the edit and stay inside the audio');
+
+  const bakedMap = { か: { samples: edited, phonemes } };
+  const bakedSettings: TandokuSettings = { ...settings, level: 0, seed: 77 };
+  const bankBaked = buildTandokuVoicebank(prepared, bakedSettings, JAPANESE_TANDOKU, bakedMap);
+  const kaOut = bankBaked.entries.find(e => e.entry.alias === 'か')!;
+  check(kaOut.samples.length === edited.length && kaOut.samples.every((v, i) => Math.abs(v - edited[i] * bankBaked.gain) < 1e-6),
+    'a baked cell is used as is (only the bank gain applied), even when the level and seed change');
+  check(kaOut.oto.offsetMs < bank.entries.find(e => e.entry.alias === 'か')!.oto.offsetMs - 90, `its oto moves with the trim (offset ${kaOut.oto.offsetMs} ms)`);
+  check(bankBaked.check.errors === 0, `a baked bank still checks clean (${bankBaked.check.errors} errors)`);
+  check(bankBaked.entries.find(e => e.entry.alias === 'き')!.samples.some((v, i) => v !== bank.entries.find(e => e.entry.alias === 'き')!.samples[i]), 'other cells still re-render');
 }
 
 if (failures > 0) {

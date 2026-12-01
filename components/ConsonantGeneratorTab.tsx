@@ -7,6 +7,8 @@ import ParametricEQ from './ParametricEQ';
 import { renderClassicConsonant, type ClassicConsonantParams } from '../packages/engine-renderer/src/web/renderClassicConsonant';
 import { randomSeed } from '../packages/engine-renderer/src/random';
 import StructuredConsonantEditor from './consonant/StructuredConsonantEditor';
+import type { ConsonantEditRequest } from './easy/recipe';
+import type { ConsonantSpec } from '../packages/engine-renderer/src/consonant/types';
 
 interface ConsonantGeneratorTabProps {
     audioContext: AudioContext;
@@ -14,6 +16,9 @@ interface ConsonantGeneratorTabProps {
     onAddToRack: (buffer: AudioBuffer, name: string) => void;
     isActive: boolean;
     monitorGainValue?: number;
+    editRequest?: ConsonantEditRequest | null;
+    onEditReturn?: (spec: ConsonantSpec) => void;
+    onEditCancel?: () => void;
 }
 
 interface FilterState {
@@ -118,7 +123,7 @@ const GENERATOR_TEXT = {
     },
 } as const;
 
-const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0 }) => {
+const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, editRequest, onEditReturn, onEditCancel }) => {
     const { language } = useLanguage();
     const text = GENERATOR_TEXT[language];
     // Envelope Params
@@ -164,6 +169,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     // M1: the segment-based editor is the default; this screen stays as "classic".
     const [mode, setMode] = useState<'structured' | 'classic'>('structured');
     const structuredShown = mode === 'structured';
+    useEffect(() => { if (editRequest) setMode('structured'); }, [editRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
     const [playheadTime, setPlayheadTime] = useState(0);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -377,6 +383,9 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                 isActive={isActive && structuredShown}
                 monitorGainValue={monitorGainValue}
                 onSwitchToClassic={() => setMode('classic')}
+                editRequest={editRequest}
+                onEditReturn={onEditReturn}
+                onEditCancel={onEditCancel}
             />
         </div>
     );
