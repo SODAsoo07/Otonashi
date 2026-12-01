@@ -60,7 +60,7 @@ export interface EasyRecipe {
 }
 
 /** Bump when a change to the M1/M2 renderers alters the sound of an existing recipe. */
-export const EASY_RENDERER_VERSION = 'm5.4';
+export const EASY_RENDERER_VERSION = 'm5.5';
 
 export const createDefaultEasyRecipe = (): EasyRecipe => ({
   schema: 'otonashi-easy-1',

@@ -37,7 +37,10 @@ function synthCv(spec, vowel) {
   let s = 9;
   for (let i = 0; i < out.length; i++) out[i] = (((s = (s * 16807) % 2147483647) / 2147483647) - 0.5) * 2e-4;
   for (let i = 0; i < c.samples.length; i++) out[lead + i] += c.samples[i];
-  for (let i = 0; i < n; i++) out[lead + c.samples.length + i] += v[i] * g * Math.min(1, i / 220);
+  // Real vowels swell in over a few tens of ms, which moves the measured vowel start; the same
+  // 30 ms rise here keeps preset and recording lengths measured alike.
+  const rise = Math.round(SR * 0.03);
+  for (let i = 0; i < n; i++) out[lead + c.samples.length + i] += v[i] * g * (i < rise ? 0.5 - 0.5 * Math.cos((Math.PI * i) / rise) : 1);
   return E.measureCv(out, SR, spec.family);
 }
 

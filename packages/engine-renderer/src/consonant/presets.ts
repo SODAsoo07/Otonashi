@@ -7,8 +7,8 @@ import type { ConsonantSpec, FricationSegment, ResonatorGains } from './types.js
  * with values fitted to recordings. What M1 fixes is which segments each family is made of.
  */
 
-const S_GAINS: ResonatorGains = { a2: null, a3: null, a4: -24, a5: -12, a6: 0, ab: -6 };
-const SH_GAINS: ResonatorGains = { a2: null, a3: 0, a4: -6, a5: -12, a6: -20, ab: null };
+const S_GAINS: ResonatorGains = { a2: null, a3: null, a4: -18, a5: -2, a6: -4, ab: -9 };
+const SH_GAINS: ResonatorGains = { a2: null, a3: -4, a4: 0, a5: -6, a6: -16, ab: null };
 
 const frication = (overrides: Partial<FricationSegment>): FricationSegment => ({
   kind: 'frication',
@@ -61,20 +61,20 @@ export const BASE_JAPANESE_CONSONANTS: ConsonantSpec[] = [
     { kind: 'voicing', durationMs: 15, levelDb: -6, formants: 'vowel', toVowel: false, nasal: false, dip: false },
   ] },
   // Voiceless fricatives.
-  { id: 's', family: 'voiceless-fricative', segments: [frication({ durationMs: 120 })] },
-  { id: 'sh', family: 'voiceless-fricative', segments: [frication({ durationMs: 130, gains: SH_GAINS, highpassHz: 1800 })] },
+  { id: 's', family: 'voiceless-fricative', segments: [frication({ durationMs: 120, highpassHz: 3000 })] },
+  { id: 'sh', family: 'voiceless-fricative', segments: [frication({ durationMs: 130, gains: SH_GAINS, highpassHz: 2200 })] },
   { id: 'h', family: 'voiceless-fricative', segments: [
     { kind: 'aspiration', durationMs: 70, levelDb: -15, riseMs: 15, fallMs: 10 },
   ] },
   { id: 'ç', family: 'voiceless-fricative', segments: [
-    frication({ durationMs: 80, levelDb: -14, gains: { a2: null, a3: -6, a4: 0, a5: -10, a6: null, ab: null }, highpassHz: 2000 }),
+    frication({ durationMs: 80, levelDb: -14, gains: { a2: null, a3: 0, a4: -4, a5: -10, a6: null, ab: null }, highpassHz: 1500 }),
   ] },
   { id: 'ɸ', family: 'voiceless-fricative', segments: [
-    frication({ durationMs: 80, levelDb: -18, gains: { a2: -20, a3: -20, a4: -20, a5: null, a6: null, ab: 0 }, highpassHz: 300 }),
+    frication({ durationMs: 80, levelDb: -18, gains: { a2: -3, a3: -12, a4: null, a5: null, a6: null, ab: 0 }, highpassHz: 200, lowpassHz: 1800 }),
   ] },
   // Voiced fricatives: noise modulated at F0 over a voice bar.
-  { id: 'z', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, voicingDepth: 0.6, voiceBarDb: -22, highpassHz: 3500 })] },
-  { id: 'j', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, gains: SH_GAINS, voicingDepth: 0.6, voiceBarDb: -22, highpassHz: 1800 })] },
+  { id: 'z', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, voicingDepth: 0.8, voiceBarDb: -14, highpassHz: 3000 })] },
+  { id: 'j', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, gains: SH_GAINS, voicingDepth: 0.7, voiceBarDb: -18, highpassHz: 2500 })] },
   // Affricates: closure -> burst -> short frication.
   { id: 'ts', family: 'affricate', segments: [
     { kind: 'closure', durationMs: 35, levelDb: 0, voiceBar: false },
@@ -84,7 +84,7 @@ export const BASE_JAPANESE_CONSONANTS: ConsonantSpec[] = [
   { id: 'ch', family: 'affricate', segments: [
     { kind: 'closure', durationMs: 35, levelDb: 0, voiceBar: false },
     { kind: 'burst', durationMs: 6, levelDb: -10, shape: 'compact', peakHz: 3000, lowpassHz: 0 },
-    frication({ durationMs: 70, levelDb: -10, riseMs: 5, gains: SH_GAINS, highpassHz: 1800 }),
+    frication({ durationMs: 70, levelDb: -10, riseMs: 5, gains: SH_GAINS, highpassHz: 2200 }),
   ] },
   // Sonorants: voiced murmur, flap or glide.
   { id: 'n', family: 'sonorant', segments: [
