@@ -12,6 +12,7 @@ import {
   type TandokuSettings,
 } from '../../packages/engine-renderer/src/voicebank/build';
 import { buildCvvcVoicebank, cvvcReclist, cvvcRequiredAliases } from '../../packages/engine-renderer/src/voicebank/cvvc';
+import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from '../../packages/engine-renderer/src/voicebank/vcv';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
@@ -19,8 +20,16 @@ import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/ba
 import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe } from './recipe';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
-const CVVC_LINE_COUNT = cvvcReclist().length;
-const CVVC_EXTRA_ALIASES = cvvcRequiredAliases().length;
+const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length };
+const ALIAS_COUNT: Record<EasyBankFormat, number> = { tandoku: 71, cvvc: cvvcRequiredAliases().length, vcv: vcvRequiredAliases().length };
+
+/** A recording line of the built bank (CVVC / VCV), at export loudness. */
+interface BankLine {
+  name: string;
+  morae: string;
+  samples: Float32Array;
+  aliases: string[];
+}
 
 interface EasyModeScreenProps {
   audioContext: AudioContext;
@@ -47,10 +56,18 @@ const TEXT = {
     level: '자연스러움 강도',
     levelHint: '0은 소재 그대로(피치만 맞춤), 5는 모음 포먼트를 최대로 적용합니다.',
     format: '형식',
-    formats: { tandoku: '단독음', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
-    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
-      ? `단독음 71개에 VC·VV·끝음 ${extra}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
-      : '한 음에 파일 하나. UTAU와 OpenUtau 어디서나 바로 씁니다.',
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
+      ? `단독음 71개에 VC·VV·끝음 ${aliases}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
+      : format === 'vcv'
+        ? `녹음 줄 ${lines}개를 한 음높이로 이어 부른 뒤 잘라 별칭 ${aliases}개(「a か」 등)를 만듭니다. OpenUtau의 일본어 VCV 포네마이저로 부릅니다.`
+        : '한 음에 파일 하나. UTAU와 OpenUtau 어디서나 바로 씁니다.',
+    lines: '녹음 줄',
+    linesHint: '줄을 누르면 들을 수 있습니다. 소리가 마음에 들지 않는 줄만 다시 뽑을 수 있습니다.',
+    problemOnly: '문제 있는 줄만',
+    rerollLine: '이 줄 다시 뽑기',
+    noProblemLines: '문제 있는 줄이 없습니다.',
+    building: (done: number, total: number) => `줄 ${done}/${total} 만드는 중`,
     pitch: '목표 음고',
     name: '음원 이름',
     reroll: '전체 다시 뽑기',
@@ -103,10 +120,18 @@ const TEXT = {
     level: 'Naturalness strength',
     levelHint: '0 keeps the material (pitch only); 5 applies the vowel formants fully.',
     format: 'Format',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
-    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
-      ? `Adds ${extra} VC / VV / ending aliases (${lines} recording lines) to the 71 CVs, for OpenUtau's Japanese CVVC phonemizer.`
-      : 'One file per mora; works as is in UTAU and OpenUtau.',
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
+      ? `Adds ${aliases} VC / VV / ending aliases (${lines} recording lines) to the 71 CVs, for OpenUtau's Japanese CVVC phonemizer.`
+      : format === 'vcv'
+        ? `Sings ${lines} recording lines at one pitch and cuts them into ${aliases} aliases ("a か" ...), for OpenUtau's Japanese VCV phonemizer.`
+        : 'One file per mora; works as is in UTAU and OpenUtau.',
+    lines: 'Recording lines',
+    linesHint: 'Click a line to hear it. Re-roll only the lines you do not like.',
+    problemOnly: 'Problem lines only',
+    rerollLine: 'Re-roll this line',
+    noProblemLines: 'No line has a problem.',
+    building: (done: number, total: number) => `Building line ${done}/${total}`,
     pitch: 'Target pitch',
     name: 'Voicebank name',
     reroll: 'Re-roll all',
@@ -159,10 +184,18 @@ const TEXT = {
     level: '自然さの強さ',
     levelHint: '0 は素材そのまま (ピッチのみ合わせる)、5 は母音フォルマントを最大に適用します。',
     format: '形式',
-    formats: { tandoku: '単独音', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
-    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
-      ? `単独音 71 個に VC・VV・語尾 ${extra} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
-      : '1 音 1 ファイル。UTAU でも OpenUtau でもそのまま使えます。',
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
+      ? `単独音 71 個に VC・VV・語尾 ${aliases} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
+      : format === 'vcv'
+        ? `録音行 ${lines} 行を一つの音高で続けて歌い、切り分けて ${aliases} 個のエイリアス (「a か」など) を作ります。OpenUtau の日本語 VCV フォネマイザーで歌います。`
+        : '1 音 1 ファイル。UTAU でも OpenUtau でもそのまま使えます。',
+    lines: '録音行',
+    linesHint: '行をクリックすると聴けます。気に入らない行だけ引き直せます。',
+    problemOnly: '問題のある行のみ',
+    rerollLine: 'この行を引き直し',
+    noProblemLines: '問題のある行はありません。',
+    building: (done: number, total: number) => `${done}/${total} 行目を作成中`,
     pitch: '目標の音高',
     name: '音源名',
     reroll: '全体を引き直し',
@@ -246,7 +279,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [prepared, setPrepared] = useState<PreparedTandoku | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   /** The last full build: its 음원 점검 and bank gain (standalone or CVVC, per the recipe's format). */
-  const [bank, setBank] = useState<{ check: VoicebankCheck; gain: number } | null>(null);
+  const [bank, setBank] = useState<{ check: VoicebankCheck; gain: number; lines: BankLine[] } | null>(null);
+  const [progress, setProgress] = useState<[number, number] | null>(null);
+  const [problemOnly, setProblemOnly] = useState(false);
   const format: EasyBankFormat = recipe.format ?? 'tandoku';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -315,23 +350,38 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     return map;
   }, [files, settings.overrides]);
 
-  const buildBank = (p: PreparedTandoku) => format === 'cvvc'
-    ? buildCvvcVoicebank(p, settings, bakedAudio)
-    : buildTandokuVoicebank(p, settings, JAPANESE_TANDOKU, bakedAudio);
+  /**
+   * The whole bank for the current format. VCV renders its lines one by one (a few seconds),
+   * yielding between them, reporting progress and stopping when `signal` is cancelled.
+   */
+  const buildBank = async (p: PreparedTandoku, signal?: { cancelled: boolean }) => {
+    if (format === 'vcv') {
+      const r = await buildVcvVoicebank(p, settings, { signal, onProgress: (done, total) => setProgress([done, total]) });
+      setProgress(null);
+      if (!r) return null;
+      return { ...r, lines: r.lines.map(l => ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) })) };
+    }
+    if (format === 'cvvc') {
+      const r = buildCvvcVoicebank(p, settings, bakedAudio);
+      return { ...r, lines: r.lines.map(l => ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) })) };
+    }
+    return { ...buildTandokuVoicebank(p, settings, JAPANESE_TANDOKU, bakedAudio), lines: [] as BankLine[] };
+  };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
   // (A CVVC build renders 30 more lines, about a second; the standalone one is quick.)
   useEffect(() => {
     if (!prepared) return;
     setChecking(true);
+    const signal = { cancelled: false };
     const t = window.setTimeout(() => {
-      try {
-        setBank(buildBank(prepared));
-      } finally {
+      void buildBank(prepared, signal).then(result => {
+        if (signal.cancelled) return;
+        if (result) setBank(result);
         setChecking(false);
-      }
+      }).catch(() => { if (!signal.cancelled) setChecking(false); });
     }, 600);
-    return () => window.clearTimeout(t);
+    return () => { signal.cancelled = true; window.clearTimeout(t); setProgress(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prepared, settings, bakedAudio, format]);
 
@@ -413,7 +463,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setExporting(true);
     try {
       await new Promise(r => setTimeout(r, 30));
-      const result = buildBank(prepared);
+      const result = await buildBank(prepared);
+      if (!result) return;
       setBank(result);
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
       const zip = new JSZip();
@@ -515,8 +566,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.format}</span>
-            <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
-              {(['tandoku', 'cvvc'] as EasyBankFormat[]).map(f => (
+            <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['tandoku', 'cvvc', 'vcv'] as EasyBankFormat[]).map(f => (
                 <button
                   key={f}
                   data-testid={`easy-format-${f}`}
@@ -533,7 +584,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 </button>
               ))}
             </div>
-            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, CVVC_LINE_COUNT, CVVC_EXTRA_ALIASES)}</p>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, LINE_COUNT[format], ALIAS_COUNT[format])}</p>
           </div>
 
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
@@ -562,7 +613,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <div className="flex items-center justify-between">
               <span className="text-xs font-black text-slate-700">{text.check}</span>
               {checking || analyzing ? (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : text.checking}</span>
+                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : progress ? text.building(progress[0], progress[1]) : text.checking}</span>
               ) : bank ? (
                 bank.check.errors === 0 && bank.check.warnings === 0 ? (
                   <span data-testid="easy-check-summary" className="flex items-center gap-1 text-[11px] font-black text-emerald-600"><CheckCircle2 size={13} /> {text.checkOk}</span>
@@ -626,6 +677,49 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               ))}
             </div>
           )}
+          {vowelFile && format !== 'tandoku' && bank && bank.lines.length > 0 && (() => {
+            const issuesOf = (l: BankLine) => bank.check.issues.filter(i => i.alias === l.name || (i.alias !== undefined && l.aliases.includes(i.alias)));
+            const shown = bank.lines.filter(l => !problemOnly || issuesOf(l).length > 0);
+            return (
+              <div data-testid="easy-lines" className="mt-4 space-y-2 rounded-2xl border border-slate-200 bg-white/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-slate-700">{text.lines} · {bank.lines.length}</span>
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <input type="checkbox" data-testid="easy-lines-problem-only" checked={problemOnly} onChange={e => setProblemOnly(e.target.checked)} />
+                    {text.problemOnly}
+                  </label>
+                </div>
+                <p className="text-[10px] font-bold text-slate-400">{text.linesHint}</p>
+                {shown.length === 0 && <p data-testid="easy-lines-empty" className="text-[11px] font-bold text-emerald-600">{text.noProblemLines}</p>}
+                <div className="max-h-72 space-y-1 overflow-y-auto pr-1 custom-scrollbar">
+                  {shown.map(l => {
+                    const issues = issuesOf(l);
+                    const key = `line:${l.name}`;
+                    return (
+                      <div key={l.name} data-testid={`easy-line-${l.name}`} className="flex items-center gap-2 rounded-lg bg-white px-2 py-1">
+                        <button onClick={() => (playing === key ? stop() : void playSamples(l.samples, key))} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                          {playing === key ? <Square size={11} className="shrink-0 text-indigo-500" /> : <Play size={11} className="shrink-0 text-slate-400" />}
+                          <span className="w-16 shrink-0 font-mono text-[10px] text-slate-400">{l.name}</span>
+                          <span className="truncate text-xs font-bold text-slate-700">{l.morae}</span>
+                        </button>
+                        {issues.length > 0 && (
+                          <span title={issues.map(i => `${i.alias}: ${text.codes[i.code] ?? i.code}`).join('\n')} className={`shrink-0 rounded px-1.5 text-[10px] font-black ${issues.some(i => i.severity === 'error') ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-700'}`}>{issues.length}</span>
+                        )}
+                        <button
+                          data-testid={`easy-line-reroll-${l.name}`}
+                          title={text.rerollLine}
+                          onClick={() => setSettings({ lineSeeds: { ...(settings.lineSeeds ?? {}), [l.name]: Math.floor(Math.random() * 1e9) } })}
+                          className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <Dices size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="w-full xl:w-72 xl:shrink-0">

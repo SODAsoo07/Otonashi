@@ -75,6 +75,8 @@ export interface TandokuSettings {
   /** Vowel loudness the consonant presets are relative to, dBFS (before the bank-wide gain). */
   vowelRmsDb: number;
   overrides: Record<string, EntryOverride>;
+  /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
+  lineSeeds?: Record<string, number>;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
@@ -198,6 +200,10 @@ const BANK_FORMATS = {
   cvvc: {
     label: 'Japanese CVVC (CV + VC / VV / ending aliases)',
     phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer',
+  },
+  vcv: {
+    label: 'Japanese VCV (renzokuon: "- か" / "a か" / "a R" aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer',
   },
 };
 

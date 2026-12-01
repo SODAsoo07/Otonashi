@@ -7,4 +7,5 @@ export * from './japanese.js';
 export * from './oto.js';
 export * from './sequence.js';
 export * from './sjis.js';
+export * from './vcv.js';
 export * from './vowel.js';

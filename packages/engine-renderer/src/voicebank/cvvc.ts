@@ -27,7 +27,7 @@ export type CvvcVowel = 'a' | 'i' | 'u' | 'e' | 'o' | 'n';
 export const CVVC_VOWELS: CvvcVowel[] = ['a', 'i', 'u', 'e', 'o', 'n'];
 
 /** The mora a vowel name stands for as a plain note (VV targets and line separators). */
-const PLAIN: Record<CvvcVowel, string> = { a: 'あ', i: 'い', u: 'う', e: 'え', o: 'お', n: 'ん' };
+export const PLAIN: Record<CvvcVowel, string> = { a: 'あ', i: 'い', u: 'う', e: 'え', o: 'お', n: 'ん' };
 
 /**
  * VC consonant classes, as the phonemizers name them, and the mora each is recorded before.
@@ -109,7 +109,7 @@ export function cvvcLinePhonemes(line: CvvcLine, settings: TandokuSettings): Pho
   return out;
 }
 
-interface MoraSpan {
+export interface MoraSpan {
   entry: TandokuEntry;
   consonantStart: number | null;
   voicedStart: number;
@@ -117,7 +117,7 @@ interface MoraSpan {
 }
 
 /** Groups the renderer's boundaries back into morae (rests dropped). */
-function moraSpans(line: CvvcLine, phonemes: PhonemeBoundary[]): MoraSpan[] {
+export function moraSpans(line: CvvcLine, phonemes: PhonemeBoundary[]): MoraSpan[] {
   const sounding = phonemes.filter(p => p.kind !== 'rest');
   const spans: MoraSpan[] = [];
   let k = 0;
@@ -219,7 +219,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     consonantNoise: prepared.consonantNoise,
     level: settings.level,
     vowelRmsDb: settings.vowelRmsDb,
-    seed: (settings.seed * 7919 + 1000 + index * 977) >>> 0,
+    seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
   });
   return { line, samples: r.samples, phonemes: r.phonemes };
 }
@@ -234,15 +234,25 @@ export interface CvvcBuildResult {
   check: VoicebankCheck;
 }
 
-/** Steady part of each plain vowel's standalone file: what VC/VV vowel parts should match. */
-function vowelReferences(cv: Array<RenderedEntry>): Partial<Record<CvvcVowel, Float32Array>> {
-  const refs: Partial<Record<CvvcVowel, Float32Array>> = {};
+/**
+ * What each vowel sounds like in this bank, for the seam check: the vowel sustained for 1.5 s
+ * (a whole pass of the source loop), scaled by the bank gain. Between strengths 0 and 5 a
+ * found-sound vowel shimmers slowly along its loop; a join anywhere inside that range is not a
+ * seam, so VC/VV/VCV vowel parts are compared with the closest moment of this reference.
+ */
+export function bankVowelReferences(prepared: PreparedTandoku, settings: TandokuSettings, gain: number): Record<CvvcVowel, Float32Array> {
+  const refs = {} as Record<CvvcVowel, Float32Array>;
   for (const v of CVVC_VOWELS) {
-    const r = cv.find(x => x.entry.alias === PLAIN[v]);
-    const voiced = r?.phonemes.find(p => p.kind === 'vowel' || p.kind === 'moraic-nasal');
-    if (!r || !voiced) continue;
-    // The whole steady vowel (after the attack, before the fade-out).
-    refs[v] = r.samples.subarray(voiced.start + Math.round(0.1 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
+    const r = renderPhonemeSequence([
+      { kind: 'rest', ms: 50 },
+      v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, ms: 1500 },
+      { kind: 'rest', ms: 50 },
+    ], { vowelSource: prepared.vowelSource, level: settings.level, vowelRmsDb: settings.vowelRmsDb, seed: settings.seed });
+    const voiced = r.phonemes[1];
+    // Skip the source attack (a vowel after silence starts with it) and the fade-out.
+    const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
+    for (let i = 0; i < part.length; i++) part[i] *= gain;
+    refs[v] = part;
   }
   return refs;
 }
@@ -301,7 +311,7 @@ export function buildCvvcVoicebank(
   for (const alias of cvvcRequiredAliases()) {
     if (!have.has(alias)) issues.push({ severity: 'error', code: 'missing', alias, message: 'CVVC alias is missing from the bank.' });
   }
-  const refs = vowelReferences(cvWithOto);
+  const refs = bankVowelReferences(prepared, settings, gain);
   const seams: SeamSample[] = lines.flatMap(l => l.otos.filter(o => o.kind !== 'end').map(o => ({
     alias: o.oto.alias,
     part: l.samples.subarray(o.vowelFrom, o.vowelTo),

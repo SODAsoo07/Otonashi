@@ -39,8 +39,8 @@ export interface BakeRequest {
  * The easy-mode recipe: everything needed to re-render the same voicebank. Audio is not stored
  * here; sources are file-rack ids, and the project file bundles the rack audio.
  */
-/** What the export holds: standalone CVs, or CVs plus VC / VV / ending aliases (M4). */
-export type EasyBankFormat = 'tandoku' | 'cvvc';
+/** What the export holds: standalone CVs, CVs plus VC / VV / endings (M4), or VCV lines (M5). */
+export type EasyBankFormat = 'tandoku' | 'cvvc' | 'vcv';
 
 export interface EasyRecipe {
   schema: 'otonashi-easy-1';
@@ -73,7 +73,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
   return {
     schema: 'otonashi-easy-1',
     rendererVersion: typeof r.rendererVersion === 'string' ? r.rendererVersion : 'unknown',
-    format: r.format === 'cvvc' ? 'cvvc' : 'tandoku',
+    format: r.format === 'cvvc' || r.format === 'vcv' ? r.format : 'tandoku',
     vowelSourceId: typeof r.vowelSourceId === 'string' ? r.vowelSourceId : null,
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
     settings: { ...DEFAULT_TANDOKU_SETTINGS, ...r.settings, overrides: { ...(r.settings.overrides ?? {}) } },
