@@ -1,3 +1,4 @@
+import { spectrumDistance, spectrumFeatures } from '../consonant/measure.js';
 import type { ConsonantFamily } from '../consonant/types.js';
 import { LEVEL_RATIO_RANGE } from './japanese.js';
 import { otoProblems, type OtoEntry } from './oto.js';
@@ -17,7 +18,9 @@ export type CheckCode =
   | 'level-ratio'
   | 'short-vowel'
   | 'source-not-sustained'
-  | 'source-unpitched';
+  | 'source-unpitched'
+  /** CVVC: a VC/VV alias's vowel does not match the same vowel in the CV files. */
+  | 'seam';
 
 export interface CheckIssue {
   severity: 'error' | 'warning';
@@ -112,4 +115,56 @@ export function checkVoicebank(entries: CheckedEntry[], analysis: SourceAnalysis
     warnings: issues.filter(i => i.severity === 'warning').length,
     issues,
   };
+}
+
+/** One VC/VV alias's vowel part and the CV files' steady stretch of the same vowel. */
+export interface SeamSample {
+  alias: string;
+  part: Float32Array;
+  reference: Float32Array | null;
+  sampleRate: number;
+}
+
+/** Beyond these, the join between a CV note and the following VC (or a VV) is audible. */
+export const SEAM_LEVEL_DB = 3;
+export const SEAM_SPECTRUM = 8;
+
+/**
+ * M4 seam check: where a CV's vowel hands over to a VC alias (or a VV starts a new vowel), the
+ * two recordings of the same vowel should match in loudness and spectrum; a jump in either is
+ * what a listener hears as a seam. A vowel made from a found sound shimmers a little by itself,
+ * and the resampler may join at any moment of it, so the part is compared with the closest
+ * same-length window of the reference vowel, not one fixed window.
+ */
+export function checkSeams(samples: SeamSample[]): CheckIssue[] {
+  const issues: CheckIssue[] = [];
+  const refWindows = new Map<string, ReturnType<typeof spectrumFeatures>[]>();
+  const refIds = new Map<Float32Array, number>();
+  for (const s of samples) {
+    if (!s.reference || s.reference.length < 64 || s.part.length < 64) {
+      issues.push({ severity: 'warning', code: 'seam', alias: s.alias, message: 'Seam not checked: vowel part too short or no reference vowel.' });
+      continue;
+    }
+    const levelDiff = dbRms(s.part) - dbRms(s.reference);
+    if (!refIds.has(s.reference)) refIds.set(s.reference, refIds.size);
+    const width = Math.min(s.part.length, s.reference.length);
+    const key = `${refIds.get(s.reference)}:${width}`;
+    if (!refWindows.has(key)) {
+      const hop = Math.max(1, Math.round(s.sampleRate * 0.02));
+      const windows: ReturnType<typeof spectrumFeatures>[] = [];
+      for (let i = 0; i + width <= s.reference.length; i += hop) windows.push(spectrumFeatures(s.reference.subarray(i, i + width), s.sampleRate));
+      refWindows.set(key, windows);
+    }
+    const part = spectrumFeatures(s.part, s.sampleRate);
+    const distance = Math.min(...refWindows.get(key)!.map(w => spectrumDistance(part, w)));
+    if (Math.abs(levelDiff) > SEAM_LEVEL_DB || distance > SEAM_SPECTRUM) {
+      issues.push({
+        severity: 'warning',
+        code: 'seam',
+        alias: s.alias,
+        message: `Vowel differs from the CV files at the join (${levelDiff >= 0 ? '+' : ''}${levelDiff.toFixed(1)} dB, spectrum distance ${distance.toFixed(1)}).`,
+      });
+    }
+  }
+  return issues;
 }

@@ -14,6 +14,7 @@
     "test:m1": "npm run engine:build --silent && node dist-engine/scripts/test-m1-consonants.js",
     "test:m2": "npm run engine:build --silent && node dist-engine/scripts/test-m2-voicebank.js",
     "test:m3": "npm run engine:build --silent && node dist-engine/scripts/test-m3-fitting.js",
+    "test:m4": "npm run engine:build --silent && node dist-engine/scripts/test-m4-cvvc.js",
     "test:web-render": "node scripts/test-web-render.cjs",
     "build:desktop:win": "npm run build && electron-builder --win --publish never",
     "build:desktop:mac": "npm run build && electron-builder --mac --publish never"

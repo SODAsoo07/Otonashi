@@ -39,8 +39,13 @@ export interface BakeRequest {
  * The easy-mode recipe: everything needed to re-render the same voicebank. Audio is not stored
  * here; sources are file-rack ids, and the project file bundles the rack audio.
  */
+/** What the export holds: standalone CVs, or CVs plus VC / VV / ending aliases (M4). */
+export type EasyBankFormat = 'tandoku' | 'cvvc';
+
 export interface EasyRecipe {
   schema: 'otonashi-easy-1';
+  /** Missing in recipes saved before M4: standalone. */
+  format?: EasyBankFormat;
   /** Renderer the recipe was last rendered with; a mismatch means the sound may differ. */
   rendererVersion: string;
   vowelSourceId: string | null;
@@ -49,11 +54,12 @@ export interface EasyRecipe {
 }
 
 /** Bump when a change to the M1/M2 renderers alters the sound of an existing recipe. */
-export const EASY_RENDERER_VERSION = 'm2.1';
+export const EASY_RENDERER_VERSION = 'm4.1';
 
 export const createDefaultEasyRecipe = (): EasyRecipe => ({
   schema: 'otonashi-easy-1',
   rendererVersion: EASY_RENDERER_VERSION,
+  format: 'tandoku',
   vowelSourceId: null,
   consonantSourceId: null,
   settings: { ...DEFAULT_TANDOKU_SETTINGS, seed: Math.floor(Math.random() * 1e9), overrides: {} },
@@ -67,6 +73,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
   return {
     schema: 'otonashi-easy-1',
     rendererVersion: typeof r.rendererVersion === 'string' ? r.rendererVersion : 'unknown',
+    format: r.format === 'cvvc' ? 'cvvc' : 'tandoku',
     vowelSourceId: typeof r.vowelSourceId === 'string' ? r.vowelSourceId : null,
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
     settings: { ...DEFAULT_TANDOKU_SETTINGS, ...r.settings, overrides: { ...(r.settings.overrides ?? {}) } },

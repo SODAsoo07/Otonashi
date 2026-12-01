@@ -2,6 +2,7 @@ export * from './analysis.js';
 export * from './bake.js';
 export * from './build.js';
 export * from './check.js';
+export * from './cvvc.js';
 export * from './japanese.js';
 export * from './oto.js';
 export * from './sequence.js';

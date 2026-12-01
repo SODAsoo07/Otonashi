@@ -186,30 +186,54 @@ export function buildTandokuVoicebank(
     oto: r.oto,
   })), prepared.analysis);
 
-  const files: VoicebankFile[] = [];
-  for (const r of withOto) {
-    files.push({ path: r.oto.filename, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [r.samples] }) });
-    // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
-    const curve = detectPitchCurve(r.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
-    files.push({ path: `${r.entry.roman}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
-  }
+  const files = voicebankFiles(settings, withOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), withOto.map(r => r.oto), 'tandoku');
+  return { files, entries: withOto, gain, check, analysis: prepared.analysis };
+}
 
+const BANK_FORMATS = {
+  tandoku: {
+    label: 'Japanese standalone CV (tandoku-on)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer',
+  },
+  cvvc: {
+    label: 'Japanese CVVC (CV + VC / VV / ending aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer',
+  },
+};
+
+/**
+ * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
+ * character.yaml (OpenUtau's encoding and phonemizer), readme.
+ */
+export function voicebankFiles(
+  settings: TandokuSettings,
+  wavs: Array<{ stem: string; samples: Float32Array }>,
+  oto: OtoEntry[],
+  format: keyof typeof BANK_FORMATS,
+): VoicebankFile[] {
+  const files: VoicebankFile[] = [];
+  for (const w of wavs) {
+    files.push({ path: `${w.stem}.wav`, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [w.samples] }) });
+    // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
+    const curve = detectPitchCurve(w.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
+    files.push({ path: `${w.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
+  }
+  const meta = BANK_FORMATS[format];
   const safeName = isShiftJisSafe(settings.name) ? settings.name : settings.name.replace(/[^\x20-\x7eぁ-んァ-ヶー]/g, '_');
-  files.push({ path: 'oto.ini', bytes: encodeShiftJis(`${withOto.map(r => otoLine(r.oto)).join('\r\n')}\r\n`) });
+  files.push({ path: 'oto.ini', bytes: encodeShiftJis(`${oto.map(otoLine).join('\r\n')}\r\n`) });
   files.push({ path: 'character.txt', bytes: encodeShiftJis(`name=${safeName}\r\nimage=\r\nauthor=\r\nweb=\r\n`) });
   files.push({ path: 'character.yaml', bytes: utf8([
     `name: ${JSON.stringify(settings.name)}`,
     'text_file_encoding: shift_jis',
     'singer_type: classic',
-    'default_phonemizer: OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer',
+    `default_phonemizer: ${meta.phonemizer}`,
     '',
   ].join('\n')) });
   files.push({ path: 'readme.txt', bytes: utf8([
-    `${settings.name} - Japanese standalone CV (tandoku-on) voicebank made with OTONASHI easy mode.`,
+    `${settings.name} - ${meta.label} voicebank made with OTONASHI easy mode.`,
     `Pitch: ${settings.targetHz.toFixed(1)} Hz. Level: ${settings.level}/5. Seed: ${settings.seed}.`,
     'Files: 44.1 kHz mono 16-bit wav, .frq per wav, oto.ini (Shift_JIS).',
     '',
   ].join('\r\n')) });
-
-  return { files, entries: withOto, gain, check, analysis: prepared.analysis };
+  return files;
 }

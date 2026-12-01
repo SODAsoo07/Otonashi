@@ -9,15 +9,18 @@ import {
   renderTandokuEntry,
   type EntryOverride,
   type PreparedTandoku,
-  type TandokuBuildResult,
   type TandokuSettings,
 } from '../../packages/engine-renderer/src/voicebank/build';
+import { buildCvvcVoicebank, cvvcReclist, cvvcRequiredAliases } from '../../packages/engine-renderer/src/voicebank/cvvc';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
-import type { CheckIssue } from '../../packages/engine-renderer/src/voicebank/check';
+import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
-import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyRecipe } from './recipe';
+import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe } from './recipe';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
+
+const CVVC_LINE_COUNT = cvvcReclist().length;
+const CVVC_EXTRA_ALIASES = cvvcRequiredAliases().length;
 
 interface EasyModeScreenProps {
   audioContext: AudioContext;
@@ -35,7 +38,7 @@ interface EasyModeScreenProps {
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 자연스러움 강도를 고르고, 들어보고, 일본어 단독음 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 자연스러움 강도를 고르고, 들어보고, 일본어 단독음·CVVC 음원 ZIP을 받습니다.',
     vowelSource: '모음 소스 (필수)',
     consonantSource: '자음 소스 (선택)',
     none: '없음 (자음 프리셋 사용)',
@@ -43,6 +46,11 @@ const TEXT = {
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
     level: '자연스러움 강도',
     levelHint: '0은 소재 그대로(피치만 맞춤), 5는 모음 포먼트를 최대로 적용합니다.',
+    format: '형식',
+    formats: { tandoku: '단독음', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
+      ? `단독음 71개에 VC·VV·끝음 ${extra}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
+      : '한 음에 파일 하나. UTAU와 OpenUtau 어디서나 바로 씁니다.',
     pitch: '목표 음고',
     name: '음원 이름',
     reroll: '전체 다시 뽑기',
@@ -80,13 +88,13 @@ const TEXT = {
       'source-unpitched': '모음 소스에서 음높이를 찾지 못해 목표 음고로 옮기지 않았습니다.',
     } as Record<string, string>,
     codes: {
-      clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음',
+      clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음', seam: '이음새',
       'source-not-sustained': '지속 구간 부족', 'source-unpitched': '음높이 없음',
     } as Record<string, string>,
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in a sound, pick a naturalness strength, listen, and get a Japanese standalone-CV voicebank ZIP.',
+    subtitle: 'Drop in a sound, pick a naturalness strength, listen, and get a Japanese standalone-CV or CVVC voicebank ZIP.',
     vowelSource: 'Vowel source (required)',
     consonantSource: 'Consonant source (optional)',
     none: 'None (use consonant presets)',
@@ -94,6 +102,11 @@ const TEXT = {
     drop: 'Drop a sound file here or click to add',
     level: 'Naturalness strength',
     levelHint: '0 keeps the material (pitch only); 5 applies the vowel formants fully.',
+    format: 'Format',
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
+      ? `Adds ${extra} VC / VV / ending aliases (${lines} recording lines) to the 71 CVs, for OpenUtau's Japanese CVVC phonemizer.`
+      : 'One file per mora; works as is in UTAU and OpenUtau.',
     pitch: 'Target pitch',
     name: 'Voicebank name',
     reroll: 'Re-roll all',
@@ -131,13 +144,13 @@ const TEXT = {
       'source-unpitched': 'No pitch was found in the vowel source, so it was not moved to the target pitch.',
     } as Record<string, string>,
     codes: {
-      clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel',
+      clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel', seam: 'Seam',
       'source-not-sustained': 'No steady part', 'source-unpitched': 'No pitch',
     } as Record<string, string>,
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、自然さの強さを選び、聴いて、日本語単独音の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、自然さの強さを選び、聴いて、日本語単独音・CVVC の音源 ZIP を受け取ります。',
     vowelSource: '母音ソース (必須)',
     consonantSource: '子音ソース (任意)',
     none: 'なし (子音プリセットを使用)',
@@ -145,6 +158,11 @@ const TEXT = {
     drop: '音声ファイルをドロップ、またはクリックして追加',
     level: '自然さの強さ',
     levelHint: '0 は素材そのまま (ピッチのみ合わせる)、5 は母音フォルマントを最大に適用します。',
+    format: '形式',
+    formats: { tandoku: '単独音', cvvc: 'CVVC' } as Record<EasyBankFormat, string>,
+    formatHint: (format: EasyBankFormat, lines: number, extra: number) => format === 'cvvc'
+      ? `単独音 71 個に VC・VV・語尾 ${extra} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
+      : '1 音 1 ファイル。UTAU でも OpenUtau でもそのまま使えます。',
     pitch: '目標の音高',
     name: '音源名',
     reroll: '全体を引き直し',
@@ -182,7 +200,7 @@ const TEXT = {
       'source-unpitched': '母音ソースから音高が見つからず、目標の音高に移していません。',
     } as Record<string, string>,
     codes: {
-      clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音',
+      clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音', seam: 'つなぎ目',
       'source-not-sustained': '持続部なし', 'source-unpitched': '音高なし',
     } as Record<string, string>,
   },
@@ -227,7 +245,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const { settings } = recipe;
   const [prepared, setPrepared] = useState<PreparedTandoku | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
-  const [bank, setBank] = useState<TandokuBuildResult | null>(null);
+  /** The last full build: its 음원 점검 and bank gain (standalone or CVVC, per the recipe's format). */
+  const [bank, setBank] = useState<{ check: VoicebankCheck; gain: number } | null>(null);
+  const format: EasyBankFormat = recipe.format ?? 'tandoku';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -295,19 +315,25 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     return map;
   }, [files, settings.overrides]);
 
+  const buildBank = (p: PreparedTandoku) => format === 'cvvc'
+    ? buildCvvcVoicebank(p, settings, bakedAudio)
+    : buildTandokuVoicebank(p, settings, JAPANESE_TANDOKU, bakedAudio);
+
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
+  // (A CVVC build renders 30 more lines, about a second; the standalone one is quick.)
   useEffect(() => {
     if (!prepared) return;
     setChecking(true);
     const t = window.setTimeout(() => {
       try {
-        setBank(buildTandokuVoicebank(prepared, settings, JAPANESE_TANDOKU, bakedAudio));
+        setBank(buildBank(prepared));
       } finally {
         setChecking(false);
       }
     }, 600);
     return () => window.clearTimeout(t);
-  }, [prepared, settings, bakedAudio]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prepared, settings, bakedAudio, format]);
 
   const issuesByAlias = useMemo(() => {
     const map = new Map<string, CheckIssue[]>();
@@ -387,18 +413,18 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setExporting(true);
     try {
       await new Promise(r => setTimeout(r, 30));
-      const result = buildTandokuVoicebank(prepared, settings, JAPANESE_TANDOKU, bakedAudio);
+      const result = buildBank(prepared);
       setBank(result);
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
       const zip = new JSZip();
-      const folder = zip.folder(settings.name || 'otonashi-tandoku')!;
+      const folder = zip.folder(settings.name || `otonashi-${format}`)!;
       for (const f of result.files) folder.file(f.path, f.bytes);
       folder.file('otonashi-easy-recipe.json', JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2));
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${settings.name || 'otonashi-tandoku'}.zip`;
+      a.download = `${settings.name || `otonashi-${format}`}.zip`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -486,6 +512,29 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               {files.filter(f => f.id !== recipe.vowelSourceId).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
           </label>
+
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+            <span className="text-[11px] font-black text-slate-500">{text.format}</span>
+            <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['tandoku', 'cvvc'] as EasyBankFormat[]).map(f => (
+                <button
+                  key={f}
+                  data-testid={`easy-format-${f}`}
+                  aria-pressed={format === f}
+                  onClick={() => onRecipeChange({
+                    ...recipe,
+                    format: f,
+                    // The default name follows the format; a name the user typed stays.
+                    settings: settings.name === `otonashi-${format}` ? { ...settings, name: `otonashi-${f}` } : settings,
+                  })}
+                  className={`rounded-md py-1.5 text-xs font-black ${format === f ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                >
+                  {text.formats[f]}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, CVVC_LINE_COUNT, CVVC_EXTRA_ALIASES)}</p>
+          </div>
 
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
             <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
