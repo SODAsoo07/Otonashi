@@ -270,7 +270,8 @@ const AppContent: React.FC = () => {
         try { localStorage.setItem(APP_MODE_KEY, mode); } catch { /* storage unavailable */ }
     }, []);
     const [fileCounter, setFileCounter] = useState(1);
-    const [isRackOpen, setIsRackOpen] = useState(true);
+    // On a phone the open rack (256 px) would leave the screen a sliver; start it folded there.
+    const [isRackOpen, setIsRackOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768);
     const [tabHistories, setTabHistories] = useState<Record<TabId, TabHistory>>(createEmptyTabHistories);
     const [pendingRecoveryTs, setPendingRecoveryTs] = useState<number | null>(null);
     const [isRecovering, setIsRecovering] = useState(false);
@@ -810,17 +811,17 @@ const AppContent: React.FC = () => {
 
     return (
         <div className="h-screen w-full dynamic-bg text-[#1f1e1d] flex flex-col font-sans overflow-hidden select-none">
-            <header style={{ height: 'var(--header-h)' }} className="border-b border-slate-300 bg-white flex items-center justify-between px-6 shrink-0 z-20 shadow-sm">
-                <div className="flex items-center gap-3">
+            <header style={{ height: 'var(--header-h)' }} className="border-b border-slate-300 bg-white flex items-center justify-between gap-3 px-3 sm:px-6 shrink-0 z-20 shadow-sm overflow-x-auto">
+                <div className="flex shrink-0 items-center gap-3">
                     <div className="dynamic-primary p-1.5 rounded-lg text-white shadow-lg">
                         <Activity size={20} />
                     </div>
                     <div className="flex flex-col">
                         <h1 className="font-black text-xl tracking-tighter leading-none dynamic-primary-text">OTONASHI</h1>
-                        <span className="text-[10px] text-slate-400 font-black uppercase tracking-tight">{text.subtitle}</span>
+                        <span className="hidden sm:inline text-[10px] text-slate-400 font-black uppercase tracking-tight">{text.subtitle}</span>
                     </div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex shrink-0 items-center gap-3">
                 <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200" role="tablist">
                     {(['easy', 'advanced'] as const).map(mode => (
                         <button
@@ -829,7 +830,7 @@ const AppContent: React.FC = () => {
                             role="tab"
                             aria-selected={appMode === mode}
                             onClick={() => { ensureAudioContext(); setAppMode(mode); }}
-                            className={`px-4 py-1.5 rounded-lg text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
+                            className={`whitespace-nowrap px-4 py-1.5 rounded-lg text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
                         >
                             {mode === 'easy'
                                 ? (language === 'ko' ? '간편' : language === 'ja' ? '簡単' : 'Easy')
