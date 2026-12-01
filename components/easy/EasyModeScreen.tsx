@@ -5,6 +5,10 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
   buildTandokuVoicebank,
+  consonantLengthFactor,
+  consonantLevelDb,
+  consonantLoudnessMatchDb,
+  withBankConsonant,
   prepareTandoku,
   renderTandokuEntry,
   type EntryOverride,
@@ -77,6 +81,18 @@ const TEXT = {
     building: (done: number, total: number) => `줄 ${done}/${total} 만드는 중`,
     pitch: '목표 음고',
     name: '음원 이름',
+    sourcePitch: '원본 음고',
+    sourcePitchAuto: (hz: number | null) => hz ? `자동 (감지: ${hz.toFixed(0)} Hz)` : '자동 (감지 못함)',
+    sourcePitchHint: '음고를 찾지 못했거나 잘못 찾았을 때, 소리의 음을 직접 고르면 그 음에서 목표 음고로 옮깁니다.',
+    flattenPitch: '음 흔들림 펴기',
+    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
+      ? '원본 음고를 직접 골랐을 때는 흔들림을 펴지 않습니다.'
+      : before === null ? '음높이를 따라갈 수 없는 소리라 펴지 않습니다.'
+        : applied ? `소리 자체의 음 흔들림 ${before.toFixed(0)} → ${(after ?? before).toFixed(0)} cents`
+          : `음 흔들림이 작아(${before.toFixed(0)} cents) 그대로 둡니다.`,
+    bankConsonantLength: '자음 길이 (전체)',
+    bankConsonantGain: '자음 세기 (전체)',
+    consonantHint: (match: number | null) => `자음 소리 크기는 소재가 실제로 들리는 크기에 자동으로 맞춥니다${match !== null ? ` (지금 ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}. 강도가 낮을수록 자음을 조금 더 길게(0에서 1.4배) 만듭니다. 두 슬라이더는 그 위에 더합니다.`,
     reroll: '전체 다시 뽑기',
     export: 'ZIP 내보내기',
     exporting: '만드는 중...',
@@ -109,7 +125,7 @@ const TEXT = {
     versionOk: '확인',
     sourceNotice: {
       'source-not-sustained': '모음 소스에 지속되는 구간이 짧아 아주 짧은 구간을 반복해 모음을 만듭니다.',
-      'source-unpitched': '모음 소스에서 음높이를 찾지 못해 목표 음고로 옮기지 않았습니다.',
+      'source-unpitched': '모음 소스에서 음높이를 찾지 못해 목표 음고로 옮기지 않았습니다. "원본 음고"에서 소리의 음을 직접 고를 수 있습니다.',
     } as Record<string, string>,
     codes: {
       clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음', seam: '이음새',
@@ -147,6 +163,18 @@ const TEXT = {
     building: (done: number, total: number) => `Building line ${done}/${total}`,
     pitch: 'Target pitch',
     name: 'Voicebank name',
+    sourcePitch: 'Source pitch',
+    sourcePitchAuto: (hz: number | null) => hz ? `Auto (detected: ${hz.toFixed(0)} Hz)` : 'Auto (not found)',
+    sourcePitchHint: "When the source's pitch is not found or found wrong, pick its note and it is moved from there to the target pitch.",
+    flattenPitch: 'Even out pitch wobble',
+    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
+      ? 'Not applied while the source pitch is set by hand.'
+      : before === null ? 'The pitch of this sound cannot be followed, so it is left as is.'
+        : applied ? `The sound's own pitch wobble ${before.toFixed(0)} -> ${(after ?? before).toFixed(0)} cents`
+          : `Pitch is already steady (${before.toFixed(0)} cents), left as is.`,
+    bankConsonantLength: 'Consonant length (all)',
+    bankConsonantGain: 'Consonant strength (all)',
+    consonantHint: (match: number | null) => `Consonant loudness follows how loud the material actually sounds${match !== null ? ` (now ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}. Lower strengths lengthen consonants a little (x1.4 at 0). The sliders add on top.`,
     reroll: 'Re-roll all',
     export: 'Export ZIP',
     exporting: 'Building...',
@@ -179,7 +207,7 @@ const TEXT = {
     versionOk: 'OK',
     sourceNotice: {
       'source-not-sustained': 'The vowel source has little steady sound, so vowels loop a very short stretch.',
-      'source-unpitched': 'No pitch was found in the vowel source, so it was not moved to the target pitch.',
+      'source-unpitched': 'No pitch was found in the vowel source, so it was not moved to the target pitch. You can pick its note under "Source pitch".',
     } as Record<string, string>,
     codes: {
       clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel', seam: 'Seam',
@@ -217,6 +245,18 @@ const TEXT = {
     building: (done: number, total: number) => `${done}/${total} 行目を作成中`,
     pitch: '目標の音高',
     name: '音源名',
+    sourcePitch: '元の音高',
+    sourcePitchAuto: (hz: number | null) => hz ? `自動 (検出: ${hz.toFixed(0)} Hz)` : '自動 (検出できず)',
+    sourcePitchHint: '音高が見つからない・誤って検出されたときは、音の高さを直接選ぶとそこから目標の音高へ移します。',
+    flattenPitch: '音の揺れをならす',
+    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
+      ? '元の音高を直接選んだときは揺れをならしません。'
+      : before === null ? '音高を追えない音なので、そのままにします。'
+        : applied ? `音そのものの音高の揺れ ${before.toFixed(0)} → ${(after ?? before).toFixed(0)} cents`
+          : `揺れが小さい (${before.toFixed(0)} cents) のでそのままにします。`,
+    bankConsonantLength: '子音の長さ (全体)',
+    bankConsonantGain: '子音の強さ (全体)',
+    consonantHint: (match: number | null) => `子音の音量は素材の聞こえる大きさに自動で合わせます${match !== null ? ` (現在 ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}。強さが低いほど子音を少し長くします (0 で 1.4 倍)。スライダーはその上に加えます。`,
     reroll: '全体を引き直し',
     export: 'ZIP 書き出し',
     exporting: '作成中...',
@@ -249,7 +289,7 @@ const TEXT = {
     versionOk: 'OK',
     sourceNotice: {
       'source-not-sustained': '母音ソースに持続する部分が少なく、ごく短い区間を繰り返して母音を作ります。',
-      'source-unpitched': '母音ソースから音高が見つからず、目標の音高に移していません。',
+      'source-unpitched': '母音ソースから音高が見つからず、目標の音高に移していません。「元の音高」で音の高さを直接選べます。',
     } as Record<string, string>,
     codes: {
       clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音', seam: 'つなぎ目',
@@ -261,6 +301,12 @@ const TEXT = {
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const PITCH_OPTIONS = Array.from({ length: 25 }, (_, k) => {
   const midi = 48 + k; // C3..C5
+  return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
+});
+
+/** Notes a source can be labelled with by hand: A1 (55 Hz) to C7. */
+const SOURCE_PITCH_OPTIONS = Array.from({ length: 64 }, (_, k) => {
+  const midi = 33 + k;
   return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
 });
 
@@ -352,7 +398,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     }, 30);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vowelFile, consonantFile, settings.targetHz]);
+  }, [vowelFile, consonantFile, settings.targetHz, settings.sourceHz, settings.flattenPitch]);
 
   /** Baked cells' audio, read from their rack files (mono, 44.1 kHz, bank gain divided out). */
   const bakedAudio = useMemo(() => {
@@ -652,6 +698,48 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </label>
           </div>
 
+          <label className="block space-y-1">
+            <span className="text-[11px] font-black text-slate-500">{text.sourcePitch}</span>
+            <select
+              data-testid="easy-source-pitch"
+              value={settings.sourceHz ?? ''}
+              onChange={e => setSettings({ sourceHz: e.target.value ? Number(e.target.value) : null })}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800"
+            >
+              <option value="">{text.sourcePitchAuto(prepared?.detectedF0 ?? null)}</option>
+              {SOURCE_PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
+            </select>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.sourcePitchHint}</p>
+          </label>
+          <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-white p-3">
+            <input
+              type="checkbox"
+              data-testid="easy-flatten-pitch"
+              checked={settings.flattenPitch !== false}
+              onChange={e => setSettings({ flattenPitch: e.target.checked })}
+              className="mt-0.5"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-[11px] font-black text-slate-600">{text.flattenPitch}</span>
+              {prepared && settings.flattenPitch !== false && (
+                <span data-testid="easy-flatten-info" className="block text-[10px] font-bold leading-snug text-slate-400">
+                  {text.flattenInfo(
+                    prepared.vowelSource.pitchFlatten?.spreadBefore ?? null,
+                    prepared.vowelSource.pitchFlatten?.spreadAfter ?? null,
+                    prepared.vowelSource.pitchFlatten?.applied ?? false,
+                    Boolean(settings.sourceHz),
+                  )}
+                </span>
+              )}
+            </span>
+          </label>
+
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
+            <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
+            <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
+          </div>
+
           <button data-testid="easy-reroll" onClick={() => setSettings({ seed: Math.floor(Math.random() * 1e9) })} disabled={!prepared} className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40">
             <Dices size={14} /> {text.reroll}
           </button>
@@ -797,14 +885,21 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               {!o.baked && selectedEntry.consonant && (
                 <button
                   data-testid="easy-cell-open-advanced"
-                  onClick={() => onOpenInAdvanced({
-                    alias: selectedEntry.alias,
-                    consonantId: selectedEntry.consonant!,
-                    vowel: selectedEntry.vowel ?? 'a',
-                    spec: cellConsonantSpec(selectedEntry, o)!,
-                    noiseSourceId: recipe.consonantSourceId,
-                    voiceSourceId: recipe.vowelSourceId,
-                  })}
+                  onClick={() => {
+                    const cellLevel = o.level ?? settings.level;
+                    const bankLengthFactor = consonantLengthFactor(settings, cellLevel);
+                    const bankLevelDb = prepared ? consonantLevelDb(prepared, settings, cellLevel) : 0;
+                    onOpenInAdvanced({
+                      alias: selectedEntry.alias,
+                      consonantId: selectedEntry.consonant!,
+                      vowel: selectedEntry.vowel ?? 'a',
+                      spec: withBankConsonant(cellConsonantSpec(selectedEntry, o)!, bankLengthFactor, bankLevelDb),
+                      noiseSourceId: recipe.consonantSourceId,
+                      voiceSourceId: recipe.vowelSourceId,
+                      bankLengthFactor,
+                      bankLevelDb,
+                    });
+                  }}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700"
                 >
                   <Wand2 size={12} /> {text.openAdvanced}

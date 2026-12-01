@@ -3,7 +3,10 @@ import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import type { BakedEntry } from './bake.js';
 import {
   cellConsonantSpec,
+  consonantLengthFactor,
+  consonantLevelDb,
   renderTandokuEntry,
+  scaleConsonantBody,
   voicebankFiles,
   type PreparedTandoku,
   type RenderedEntry,
@@ -101,7 +104,10 @@ export function cvvcLinePhonemes(line: CvvcLine, settings: TandokuSettings): Pho
   const vowelMs = Math.max(300, Math.round(settings.vowelMs * 0.8));
   const out: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
   for (const m of line.morae) {
-    if (m.consonant) out.push({ kind: 'consonant', id: m.consonant, spec: cellConsonantSpec(m, settings.overrides[m.alias]) });
+    if (m.consonant) {
+      const spec = cellConsonantSpec(m, settings.overrides[m.alias]);
+      out.push({ kind: 'consonant', id: m.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, settings.level)) });
+    }
     out.push(m.vowel ? { kind: 'vowel', vowel: m.vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
   }
   // A long tail: the ending aliases reach into the silence after the last vowel.
@@ -217,9 +223,11 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
   const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
     vowelSource: prepared.vowelSource,
     consonantNoise: prepared.consonantNoise,
+    materialNoise: prepared.materialNoise,
     level: settings.level,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
+    consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
     seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
   });
   return { line, samples: r.samples, phonemes: r.phonemes };

@@ -2,6 +2,7 @@ import { Resonator, glottalSource } from '../consonant/render.js';
 import type { VowelFormants } from '../consonant/types.js';
 import { pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
 import type { SourceAnalysis } from './analysis.js';
+import { flattenPitch, type FlattenResult } from './texture.js';
 
 /**
  * The vowel material prepared once per voicebank: the source's steady stretch, pitched to the
@@ -17,18 +18,33 @@ export interface PreparedVowelSource {
   tail: Float32Array;
   /** Pitch the loop sits at: the target (unpitched sources are left as they are and labelled with it). */
   f0: number;
+  /** What pitch flattening did to the steady part (see flattenPitch); undefined when not tried. */
+  pitchFlatten?: FlattenResult;
 }
 
-export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalysis, targetHz: number): PreparedVowelSource {
+export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalysis, targetHz: number, options: { flattenPitch?: boolean } = {}): PreparedVowelSource {
   const sr = analysis.sampleRate;
   const ratio = analysis.f0 ? Math.max(0.25, Math.min(4, targetHz / analysis.f0)) : 1;
   const shift = (x: Float32Array) => (Math.abs(ratio - 1) < 0.01 ? x.slice() : pitchShiftLengthPreservingPcm(x, sr, ratio));
+  // The steady part and everything after the attack; their remaining pitch wobble is evened out
+  // when asked (the attack keeps its own pitch movement).
+  let loop = shift(samples.subarray(analysis.stableStart, analysis.stableEnd));
+  let tail = shift(samples.subarray(analysis.stableStart, analysis.end));
+  let pitchFlatten: FlattenResult | undefined;
+  if (options.flattenPitch && analysis.f0) {
+    pitchFlatten = flattenPitch(tail, sr, targetHz);
+    if (pitchFlatten.applied) {
+      tail = pitchFlatten.samples;
+      loop = flattenPitch(loop, sr, targetHz).samples;
+    }
+  }
   return {
     sampleRate: sr,
-    loop: flattenEnvelope(shift(samples.subarray(analysis.stableStart, analysis.stableEnd)), sr),
+    loop: flattenEnvelope(loop, sr),
     attack: shift(samples.subarray(analysis.start, analysis.stableStart)),
-    tail: flattenEnvelope(shift(samples.subarray(analysis.stableStart, analysis.end)), sr),
+    tail: flattenEnvelope(tail, sr),
     f0: targetHz,
+    pitchFlatten,
   };
 }
 

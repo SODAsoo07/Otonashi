@@ -18,6 +18,12 @@ export interface ConsonantEditRequest {
   /** Easy-mode sources, preselected so the preview sounds like the bank. */
   noiseSourceId: string | null;
   voiceSourceId: string | null;
+  /**
+   * The bank's consonant length and level, already applied to `spec` so the editor shows what
+   * the bank renders; taken back out of the returned spec (see withoutBankConsonant).
+   */
+  bankLengthFactor: number;
+  bankLevelDb: number;
 }
 
 /**
@@ -54,7 +60,7 @@ export interface EasyRecipe {
 }
 
 /** Bump when a change to the M1/M2 renderers alters the sound of an existing recipe. */
-export const EASY_RENDERER_VERSION = 'm5.2';
+export const EASY_RENDERER_VERSION = 'm5.4';
 
 export const createDefaultEasyRecipe = (): EasyRecipe => ({
   schema: 'otonashi-easy-1',

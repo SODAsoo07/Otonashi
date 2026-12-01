@@ -1,13 +1,13 @@
 /**
  * M1 gate: every consonant family can be expressed by the segment model, and each segment
- * carries the acoustic cue it exists for. Values are structural checks, not fitted targets (M3).
+ * carries the acoustic cue it exists for. Values are structural checks on the starting presets
+ * (BASE_JAPANESE_CONSONANTS), not on presets fitted to recordings (M3), which may differ.
  */
 import {
-  JAPANESE_CONSONANTS,
+  BASE_JAPANESE_CONSONANTS,
   KOREAN_CODAS,
   KOREAN_ONSETS,
   JAPANESE_VOWEL_FORMANTS,
-  findConsonantPreset,
   renderConsonant,
   type ConsonantFamily,
   type ConsonantRenderContext,
@@ -32,7 +32,7 @@ const ctx = (vowel: JapaneseVowel = 'a', seed = 7): ConsonantRenderContext => ({
   sampleRate: SR, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: F0, vowelRmsDb: -14, seed,
 });
 const preset = (id: string): ConsonantSpec => {
-  const spec = findConsonantPreset(id);
+  const spec = BASE_JAPANESE_CONSONANTS.find(s => s.id === id);
   if (!spec) throw new Error(`missing preset ${id}`);
   return spec;
 };
@@ -121,7 +121,7 @@ const fmt = (v: number) => v.toFixed(0);
 console.log('every preset renders');
 {
   const families = new Set<ConsonantFamily>();
-  for (const spec of JAPANESE_CONSONANTS) {
+  for (const spec of BASE_JAPANESE_CONSONANTS) {
     families.add(spec.family);
     const r = renderConsonant(spec, ctx());
     const again = renderConsonant(spec, ctx());
@@ -133,7 +133,7 @@ console.log('every preset renders');
       `${spec.id}: ${spec.segments.map(s => s.kind).join(' > ')} (${r.samples.length} samples, peak ${peak.toFixed(2)}, deterministic)`);
   }
   check(families.size === 6, `presets cover all six families (${[...families].join(', ')})`);
-  check(['k', 't', 'p', 'g', 'd', 'b', 's', 'sh', 'h', 'ç', 'ɸ', 'z', 'j', 'ts', 'ch', 'n', 'm', 'N', 'r', 'y', 'w'].every(id => findConsonantPreset(id)),
+  check(['k', 't', 'p', 'g', 'd', 'b', 's', 'sh', 'h', 'ç', 'ɸ', 'z', 'j', 'ts', 'ch', 'n', 'm', 'N', 'r', 'y', 'w'].every(id => BASE_JAPANESE_CONSONANTS.some(s => s.id === id)),
     'the plan\'s Japanese consonant list is complete');
 }
 

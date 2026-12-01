@@ -16,6 +16,9 @@
     "test:m3": "npm run engine:build --silent && node dist-engine/scripts/test-m3-fitting.js",
     "test:m4": "npm run engine:build --silent && node dist-engine/scripts/test-m4-cvvc.js",
     "test:m5": "npm run engine:build --silent && node dist-engine/scripts/test-m5-vcv.js",
+    "presets:bake": "npm run engine:build --silent && node scripts/bake-preset-pack.mjs",
+    "presets:fit": "npm run engine:build --silent && node scripts/fit-from-voicebanks.mjs",
+    "presets:compare": "npm run engine:build --silent && node scripts/compare-to-voicebanks.mjs",
     "test:web-render": "node scripts/test-web-render.cjs",
     "build:desktop:win": "npm run build && electron-builder --win --publish never",
     "build:desktop:mac": "npm run build && electron-builder --mac --publish never"

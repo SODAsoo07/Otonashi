@@ -14,6 +14,11 @@ import {
   encodeShiftJis,
   prepareTandoku,
   renderTandokuEntry,
+  consonantLengthFactor,
+  consonantLoudnessMatchDb,
+  findConsonantPreset,
+  withBankConsonant,
+  withoutBankConsonant,
   spectrumDistance,
   spectrumFeatures,
   type MonoSource,
@@ -349,6 +354,118 @@ console.log('vowel length: loop or stretch');
 
   const bankStretch = buildTandokuVoicebank(pt, stretchSettings);
   check(bankStretch.check.errors === 0, `a stretch-mode bank checks clean (${bankStretch.check.errors} errors)`);
+}
+
+console.log('consonant length, level and source pitch');
+{
+  const lengthOf = (st: TandokuSettings, alias: string, kind: string) => {
+    const p = prepareTandoku(cup, undefined, st);
+    const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === alias)!, st);
+    const c = r.phonemes.find(x => x.kind === 'consonant')!;
+    return { ms: ((c.end - c.start) / 44100) * 1000, r, c, p, kind };
+  };
+  const sa0 = lengthOf({ ...settings, level: 0 }, 'さ', 'frication').ms;
+  const sa5 = lengthOf({ ...settings, level: 5 }, 'さ', 'frication').ms;
+  const saLong = lengthOf({ ...settings, level: 5, consonantLength: 1.5 }, 'さ', 'frication').ms;
+  check(Math.abs(sa5 - 120) < 1.5 && Math.abs(sa0 - 168) < 1.5, `さ's frication: ${sa5.toFixed(0)} ms at strength 5, ${sa0.toFixed(0)} ms at 0 (x1.4)`);
+  check(Math.abs(saLong - 180) < 1.5, `consonant length x1.5 at strength 5: ${saLong.toFixed(0)} ms`);
+  const ka0 = lengthOf({ ...settings, level: 0 }, 'か', 'aspiration').ms;
+  check(Math.abs(ka0 - (40 + 10 + 35 * 1.4)) < 1.5, `か at strength 0: closure and burst keep their length, aspiration grows (${ka0.toFixed(0)} ms)`);
+
+  // Level match: a low, tonal cup sounds quieter than a voice of the same RMS, so its consonants come down.
+  const s0 = { ...settings, level: 0 };
+  const p0 = prepareTandoku(cup, undefined, s0);
+  const match0 = consonantLoudnessMatchDb(p0, s0, 0);
+  const match5 = consonantLoudnessMatchDb(p0, { ...settings, level: 5 }, 5);
+  check(match0 < -2 && match0 > -10 && Math.abs(match5) < 2, `consonants matched to the cup: ${match0.toFixed(1)} dB at strength 0, ${match5.toFixed(1)} dB at 5`);
+  const fricDb = (st: TandokuSettings) => {
+    const p = prepareTandoku(cup, undefined, st);
+    const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === 'さ')!, st);
+    const c = r.phonemes.find(x => x.kind === 'consonant')!;
+    const x = r.samples.subarray(c.start, c.end);
+    return 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / x.length);
+  };
+  const plain = fricDb(s0);
+  const louder = fricDb({ ...s0, consonantGainDb: 6 });
+  check(Math.abs(louder - plain - 6) < 0.3, `consonant strength +6 dB raises さ by ${(louder - plain).toFixed(2)} dB`);
+
+  // Source pitch set by hand: an unpitched hiss gets pitched, and a known source can be re-labelled.
+  const hiss = new Float32Array(Math.round(SR * 1.2));
+  let seed = 11;
+  let lp = 0;
+  for (let i = Math.round(SR * 0.1); i < hiss.length; i++) {
+    lp = lp * 0.9 + 0.1 * (((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1);
+    hiss[i] = lp * 0.8;
+  }
+  const hissSource: MonoSource = { samples: hiss, sampleRate: SR };
+  const auto = prepareTandoku(hissSource, undefined, settings);
+  const autoBank = buildTandokuVoicebank(auto, settings);
+  check(auto.detectedF0 === null && autoBank.check.issues.some(i => i.code === 'source-unpitched'), 'an unpitched hiss: no pitch found, and 음원 점검 says so');
+  const manual = prepareTandoku(hissSource, undefined, { ...settings, sourceHz: 196 });
+  const manualBank = buildTandokuVoicebank(manual, { ...settings, sourceHz: 196 });
+  check(manual.detectedF0 === null && manual.analysis.f0 === 196 && !manualBank.check.issues.some(i => i.code === 'source-unpitched'), 'with the pitch set by hand (G3) the warning goes away and the detected value is still reported');
+  const relabel = { ...settings, level: 0, sourceHz: 110 };
+  const pr = prepareTandoku(cup, undefined, relabel);
+  const ra = renderTandokuEntry(pr, JAPANESE_TANDOKU.find(e => e.alias === 'あ')!, relabel);
+  const va = ra.phonemes.find(x => x.kind === 'vowel')!;
+  const mid = Math.round((va.start + va.end) / 2);
+  const fa = detectFundamentalPitch(ra.samples.subarray(mid - 2205, mid + 2205), 44100);
+  const expected = 220 * (settings.targetHz / 110);
+  check(pr.detectedF0 !== null && Math.abs(pr.detectedF0 - 220) < 8 && fa !== null && Math.abs(fa - expected) / expected < 0.04,
+    `a 220 Hz cup told it is at 110 Hz is shifted as if it were (${fa?.toFixed(0)} Hz, expected ${expected.toFixed(0)})`);
+}
+
+console.log('material texture in consonants, pitch wobble, advanced hand-off');
+{
+  // Consonant noise takes the material's colour: a dark cup gives a darker は than a bright buzz.
+  const buzz = new Float32Array(Math.round(SR * 1.4));
+  let bs = 7;
+  for (let i = Math.round(SR * 0.2); i < buzz.length; i++) {
+    const t = (i - Math.round(SR * 0.2)) / SR;
+    let v = 0;
+    for (let k = 1; k < 40; k++) v += Math.sin(2 * Math.PI * 220 * k * t) / Math.sqrt(k);
+    v += (((bs = (bs * 16807) % 2147483647) / 2147483647) - 0.5) * 2;
+    buzz[i] = 0.05 * v;
+  }
+  const haCentroid = (src: MonoSource) => {
+    const st = { ...settings, level: 3 };
+    const p = prepareTandoku(src, undefined, st);
+    const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === 'は')!, st);
+    const c = r.phonemes.find(x => x.kind === 'consonant')!;
+    return { hz: spectrumFeatures(r.samples.subarray(c.start, c.end), 44100).centroidHz, p };
+  };
+  const dark = haCentroid(cup);
+  const bright = haCentroid({ samples: buzz, sampleRate: SR });
+  check(dark.p.materialNoise !== undefined && bright.hz > dark.hz * 1.4, `は takes the material's colour: centroid ${dark.hz.toFixed(0)} Hz on the cup, ${bright.hz.toFixed(0)} Hz on a bright buzz`);
+  check(prepareTandoku(cup, cup, settings).materialNoise === undefined, 'with a consonant source, that source is used instead');
+
+  // Pitch wobble: a 220 Hz tone with a +-50 cent, 5 Hz vibrato is evened out; a steady one is not touched.
+  const vib = new Float32Array(Math.round(SR * 1.4));
+  let ph = 0;
+  for (let i = Math.round(SR * 0.2); i < vib.length; i++) {
+    const t = (i - Math.round(SR * 0.2)) / SR;
+    ph += (2 * Math.PI * 220 * Math.pow(2, (50 * Math.sin(2 * Math.PI * 5 * t)) / 1200)) / SR;
+    vib[i] = 0.3 * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph));
+  }
+  const pv = prepareTandoku({ samples: vib, sampleRate: SR }, undefined, settings).vowelSource.pitchFlatten!;
+  check(pv.applied && pv.spreadBefore! > 70 && pv.spreadAfter! < 20, `vibrato evened out: ${pv.spreadBefore!.toFixed(0)} -> ${pv.spreadAfter!.toFixed(0)} cents`);
+  const pc = prepareTandoku(cup, undefined, settings).vowelSource.pitchFlatten!;
+  check(!pc.applied, `a steady cup is left alone (${pc.spreadBefore?.toFixed(0)} cents)`);
+  check(prepareTandoku({ samples: vib, sampleRate: SR }, undefined, { ...settings, flattenPitch: false }).vowelSource.pitchFlatten === undefined
+    && prepareTandoku({ samples: vib, sampleRate: SR }, undefined, { ...settings, sourceHz: 220 }).vowelSource.pitchFlatten === undefined,
+    'not tried when switched off or when the source pitch is set by hand');
+
+  // Advanced hand-off: the editor gets the bank's length and level, and they come back out exactly.
+  const st = { ...settings, level: 0, consonantLength: 1.3, consonantGainDb: 4 };
+  const k = findConsonantPreset('k')!;
+  const factor = consonantLengthFactor(st, 0);
+  const shown = withBankConsonant(k, factor, -2.5);
+  const back = withoutBankConsonant(shown, factor, -2.5);
+  const asp = (x: typeof k) => x.segments.find(sg => sg.kind === 'aspiration')!;
+  check(Math.abs(asp(shown).durationMs - 35 * factor) < 0.2 && Math.abs(asp(shown).levelDb - (asp(k).levelDb - 2.5)) < 0.05,
+    `the editor shows か as the bank renders it (aspiration ${asp(shown).durationMs} ms, ${asp(shown).levelDb} dB)`);
+  check(back.segments.every((sg, i) => Math.abs(sg.durationMs - k.segments[i].durationMs) < 0.2 && Math.abs(sg.levelDb - k.segments[i].levelDb) < 0.11),
+    'returning it unchanged gives back the cell\'s own spec');
 }
 
 if (failures > 0) {

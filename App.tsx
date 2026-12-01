@@ -13,6 +13,7 @@ import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type Con
 import { alignBakedPhonemes } from './packages/engine-renderer/src/voicebank/bake';
 import { resamplePcm, UTAU_SAMPLE_RATE } from './packages/engine-renderer/src/utauPcm';
 import type { ConsonantSpec } from './packages/engine-renderer/src/consonant/types';
+import { withoutBankConsonant } from './packages/engine-renderer/src/voicebank/build';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
 import { AudioUtils } from './utils/audioUtils';
@@ -985,9 +986,11 @@ const AppContent: React.FC = () => {
                                 const request = consonantEditRequest;
                                 if (request) {
                                     setEasyRecipe(prev => {
-                                        // The returned spec already includes the cell's length/strength edits.
+                                        // The returned spec already includes the cell's length/strength edits; the
+                                        // bank's own length and level were shown too and come back out here.
                                         const { consonantScale: _s, consonantGainDb: _g, ...rest } = prev.settings.overrides[request.alias] ?? {};
-                                        return { ...prev, settings: { ...prev.settings, overrides: { ...prev.settings.overrides, [request.alias]: { ...rest, consonant: spec } } } };
+                                        const own = withoutBankConsonant(spec, request.bankLengthFactor, request.bankLevelDb);
+                                        return { ...prev, settings: { ...prev.settings, overrides: { ...prev.settings.overrides, [request.alias]: { ...rest, consonant: own } } } };
                                     });
                                 }
                                 setConsonantEditRequest(null);

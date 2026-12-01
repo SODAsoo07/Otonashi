@@ -2,6 +2,7 @@ import { findConsonantPreset } from '../consonant/presets.js';
 import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
+import { rotatedNoise } from './texture.js';
 import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
@@ -26,11 +27,15 @@ export interface SequenceContext {
   vowelSource: PreparedVowelSource;
   /** Optional found sound used as consonant noise (burst / frication / aspiration). */
   consonantNoise?: Float32Array;
+  /** Without one: noise coloured like the vowel source (see materialTintedNoise), started per seed. */
+  materialNoise?: Float32Array;
   /** Inanimate-to-voice amount 0..5 (see renderVowel). */
   level: number;
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
+  /** Added to every consonant's preset levels, dB (match to the source + user offset); default 0. */
+  consonantLevelDb?: number;
   /** How vowels reach their length (see VowelMode); default 'loop'. */
   vowelMode?: VowelMode;
   /** Multiplies CV transition lengths (easy-mode "transition speed"; 1 = preset). */
@@ -84,8 +89,8 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       if (!spec) throw new Error(`no consonant preset for "${ph.id}"`);
       const vowel = next?.kind === 'vowel' ? next.vowel : 'a';
       const r = renderConsonant(spec, {
-        sampleRate: sr, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb, seed,
-      }, { noise: ctx.consonantNoise, voice });
+        sampleRate: sr, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb + (ctx.consonantLevelDb ?? 0), seed,
+      }, { noise: ctx.consonantNoise ?? (ctx.materialNoise ? rotatedNoise(ctx.materialNoise, seed) : undefined), voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx);
       pieces.push({ samples: r.samples, overlap: 0, label: ph.id, kind: 'consonant' });
       return;

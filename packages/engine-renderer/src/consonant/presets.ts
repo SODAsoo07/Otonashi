@@ -1,3 +1,4 @@
+import { FITTED_CONSONANTS } from './presets-fitted.js';
 import type { ConsonantSpec, FricationSegment, ResonatorGains } from './types.js';
 
 /**
@@ -25,7 +26,8 @@ const frication = (overrides: Partial<FricationSegment>): FricationSegment => ({
   ...overrides,
 });
 
-export const JAPANESE_CONSONANTS: ConsonantSpec[] = [
+/** The structural starting values (M1), before any fitted presets replace them. */
+export const BASE_JAPANESE_CONSONANTS: ConsonantSpec[] = [
   // Voiceless stops: closure -> burst -> aspiration (VOT).
   { id: 'k', family: 'voiceless-stop', segments: [
     { kind: 'closure', durationMs: 40, levelDb: 0, voiceBar: false },
@@ -104,6 +106,14 @@ export const JAPANESE_CONSONANTS: ConsonantSpec[] = [
     { kind: 'voicing', durationMs: 60, levelDb: -4, formants: [350, 750, 2300], toVowel: true, nasal: false, dip: false },
   ] },
 ];
+
+/** Ids whose preset came from fitted recordings (presets-fitted.ts) rather than the starting values. */
+export const FITTED_CONSONANT_IDS: ReadonlySet<string> = new Set(
+  FITTED_CONSONANTS.filter(f => BASE_JAPANESE_CONSONANTS.some(b => b.id === f.id)).map(f => f.id),
+);
+
+/** The presets in use: fitted ones where baked in, the starting values elsewhere. */
+export const JAPANESE_CONSONANTS: ConsonantSpec[] = BASE_JAPANESE_CONSONANTS.map(base => FITTED_CONSONANTS.find(f => f.id === base.id) ?? base);
 
 export function findConsonantPreset(id: string): ConsonantSpec | undefined {
   return JAPANESE_CONSONANTS.find(spec => spec.id === id);

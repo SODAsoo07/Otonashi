@@ -3,7 +3,9 @@ import { Download, FlaskConical, Play, Upload } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
+  JAPANESE_CONSONANTS,
   MEASURE_BANDS,
+  findConsonantPreset,
   fitConsonant,
   measureCv,
   sanitizePresetPack,
@@ -88,6 +90,13 @@ const TEXT = {
     packBad: '프리셋 팩 파일이 아닙니다.',
     packLoaded: (n: number) => `자음 ${n}개를 불러왔습니다.`,
     failed: '측정에 실패했습니다. 앞뒤 무음과 모음이 있는 단독음 녹음인지 확인해 주세요.',
+    fitAll: '보관함 녹음으로 모든 자음 맞추기',
+    fitAllHint: '파일 이름(か.wav, ka.wav …)으로 자음을 알아내 자음마다 한 번에 맞춥니다. 본인 단독음 음원 폴더를 통째로 넣고 누르면 됩니다.',
+    fitAllRunning: (done: number, total: number) => `자음 ${done}/${total} 맞추는 중...`,
+    fitAllDone: (n: number) => `${n}개 자음을 맞춰 적용했습니다. "프리셋 팩 내보내기"로 저장한 JSON은 npm run presets:bake로 기본값에 넣을 수 있습니다.`,
+    fitAllNone: '파일 이름에서 자음을 알아낼 수 있는 녹음이 없습니다.',
+    skipped: (ids: string) => `녹음이 없어 건너뜀: ${ids}`,
+    failedIds: (ids: string) => `측정 실패: ${ids}`,
   },
   en: {
     title: 'Fit from recordings',
@@ -112,6 +121,13 @@ const TEXT = {
     packBad: 'Not a preset pack file.',
     packLoaded: (n: number) => `Loaded ${n} consonant(s).`,
     failed: 'Measuring failed. Use a standalone recording with silence around it and a vowel.',
+    fitAll: 'Fit every consonant from the rack',
+    fitAllHint: 'Consonants are read from file names (か.wav, ka.wav ...) and each is fitted from all of its recordings. Add a whole standalone voicebank folder and press this.',
+    fitAllRunning: (done: number, total: number) => `Fitting consonant ${done}/${total}...`,
+    fitAllDone: (n: number) => `Fitted and applied ${n} consonant(s). Save them with "Export preset pack"; npm run presets:bake puts the JSON into the defaults.`,
+    fitAllNone: 'No recording in the rack has a file name that names a mora.',
+    skipped: (ids: string) => `Skipped (no recordings): ${ids}`,
+    failedIds: (ids: string) => `Could not measure: ${ids}`,
   },
   ja: {
     title: '録音から合わせる',
@@ -136,6 +152,13 @@ const TEXT = {
     packBad: 'プリセットパックのファイルではありません。',
     packLoaded: (n: number) => `子音を${n}個読み込みました。`,
     failed: '測定に失敗しました。前後に無音があり、母音を含む単独音の録音か確認してください。',
+    fitAll: 'ラックの録音で全子音を合わせる',
+    fitAllHint: 'ファイル名 (か.wav, ka.wav …) から子音を読み取り、子音ごとにまとめて合わせます。単独音音源のフォルダを丸ごと入れて押してください。',
+    fitAllRunning: (done: number, total: number) => `子音 ${done}/${total} を合わせています...`,
+    fitAllDone: (n: number) => `${n} 個の子音を合わせて適用しました。「プリセットパックを書き出す」で保存した JSON は npm run presets:bake で既定値に入れられます。`,
+    fitAllNone: 'ファイル名から子音が分かる録音がラックにありません。',
+    skipped: (ids: string) => `録音がないため省略: ${ids}`,
+    failedIds: (ids: string) => `測定失敗: ${ids}`,
   },
 };
 
@@ -165,6 +188,48 @@ const ConsonantFitPanel: React.FC<ConsonantFitPanelProps> = ({ audioContext, fil
   const [message, setMessage] = useState<string | null>(null);
   const [result, setResult] = useState<{ fit: FitResult; refs: Measured[] } | null>(null);
   const [shown, setShown] = useState(0);
+  const [allProgress, setAllProgress] = useState<[number, number] | null>(null);
+  const [allResult, setAllResult] = useState<{ rows: Array<{ id: string; refs: number; before: number; after: number }>; skipped: string[]; failed: string[] } | null>(null);
+
+  /**
+   * Every consonant at once: recordings are grouped by the consonant their file name names,
+   * each group fitted from the current spec (edit or preset), and all results applied together.
+   */
+  const runAll = async () => {
+    setBusy(true);
+    setMessage(null);
+    setAllResult(null);
+    const ids = JAPANESE_CONSONANTS.map(c => c.id).filter(id => id !== 'N');
+    const rows: Array<{ id: string; refs: number; before: number; after: number }> = [];
+    const skipped: string[] = [];
+    const failed: string[] = [];
+    const fitted: ConsonantSpec[] = [];
+    for (let k = 0; k < ids.length; k++) {
+      setAllProgress([k + 1, ids.length]);
+      await new Promise(r => window.setTimeout(r, 0));
+      const id = ids[k];
+      const template = edits[id] ?? findConsonantPreset(id)!;
+      const refFiles = files.filter(f => detected[f.id]?.consonant === id);
+      if (!refFiles.length) { skipped.push(id); continue; }
+      try {
+        const refs = refFiles.map(f => ({
+          measurement: measureCv(monoOf(f.buffer), f.buffer.sampleRate, template.family),
+          vowel: (detected[f.id]!.vowel ?? 'a') as JapaneseVowel,
+        }));
+        const fit = fitConsonant(template, refs, { seed: 1 });
+        fitted.push(fit.spec);
+        rows.push({ id, refs: refs.length, before: fit.initialCost, after: fit.cost });
+      } catch (e) {
+        console.error(e);
+        failed.push(id);
+      }
+    }
+    setAllProgress(null);
+    if (fitted.length) onImport(fitted);
+    setAllResult({ rows, skipped, failed });
+    setMessage(fitted.length ? text.fitAllDone(fitted.length) : text.fitAllNone);
+    setBusy(false);
+  };
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
@@ -304,7 +369,25 @@ const ConsonantFitPanel: React.FC<ConsonantFitPanelProps> = ({ audioContext, fil
       <button data-testid="consonant-fit-run" onClick={run} disabled={busy || files.length === 0} className="w-full rounded-xl bg-teal-600 py-2 text-xs font-black text-white hover:bg-teal-700 disabled:opacity-50">
         {busy ? text.running : text.run}
       </button>
+      <div className="space-y-1 border-t border-teal-100 pt-2">
+        <button data-testid="consonant-fit-all" onClick={() => void runAll()} disabled={busy || files.length === 0} className="w-full rounded-xl border border-teal-300 bg-white py-2 text-xs font-black text-teal-700 hover:bg-teal-50 disabled:opacity-50">
+          {allProgress ? text.fitAllRunning(allProgress[0], allProgress[1]) : text.fitAll}
+        </button>
+        <p className="text-[10px] font-bold leading-snug text-teal-900/60">{text.fitAllHint}</p>
+      </div>
       {message && <p data-testid="consonant-fit-message" className="text-[11px] font-bold text-teal-800">{message}</p>}
+      {allResult && allResult.rows.length > 0 && (
+        <div data-testid="consonant-fit-all-result" className="space-y-1 rounded-xl border border-teal-100 bg-white p-3">
+          {allResult.rows.map(r => (
+            <div key={r.id} className="flex justify-between font-mono text-[11px] text-slate-700">
+              <span>{r.id} <span className="text-slate-400">x{r.refs}</span></span>
+              <span>{r.before.toFixed(1)} → {r.after.toFixed(1)}</span>
+            </div>
+          ))}
+          {allResult.skipped.length > 0 && <p className="text-[10px] font-bold text-slate-400">{text.skipped(allResult.skipped.join(', '))}</p>}
+          {allResult.failed.length > 0 && <p className="text-[10px] font-bold text-rose-500">{text.failedIds(allResult.failed.join(', '))}</p>}
+        </div>
+      )}
 
       {result && comparison && ref && (
         <div data-testid="consonant-fit-result" className="space-y-2 rounded-xl border border-teal-100 bg-white p-3">
