@@ -219,6 +219,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     consonantNoise: prepared.consonantNoise,
     level: settings.level,
     vowelRmsDb: settings.vowelRmsDb,
+    vowelMode: settings.vowelMode,
     seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
   });
   return { line, samples: r.samples, phonemes: r.phonemes };
@@ -247,7 +248,7 @@ export function bankVowelReferences(prepared: PreparedTandoku, settings: Tandoku
       { kind: 'rest', ms: 50 },
       v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, ms: 1500 },
       { kind: 'rest', ms: 50 },
-    ], { vowelSource: prepared.vowelSource, level: settings.level, vowelRmsDb: settings.vowelRmsDb, seed: settings.seed });
+    ], { vowelSource: prepared.vowelSource, level: settings.level, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, seed: settings.seed });
     const voiced = r.phonemes[1];
     // Skip the source attack (a vowel after silence starts with it) and the fade-out.
     const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
