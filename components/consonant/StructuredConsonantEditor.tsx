@@ -18,6 +18,7 @@ import {
 } from '../../packages/engine-renderer/src/consonant';
 import { randomSeed } from '../../packages/engine-renderer/src/random';
 import type { ConsonantEditRequest } from '../easy/recipe';
+import ConsonantFitPanel from './ConsonantFitPanel';
 
 interface StructuredConsonantEditorProps {
   audioContext: AudioContext;
@@ -550,6 +551,18 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
                 <Save size={16} /> {text.save}
               </button>
             </div>
+
+            <ConsonantFitPanel
+              audioContext={audioContext}
+              files={files}
+              consonantId={consonantId}
+              spec={spec}
+              edits={edits}
+              monitorGainValue={monitorGainValue}
+              onApply={fitted => setEdits(prev => ({ ...prev, [consonantId]: clone(fitted) }))}
+              onImport={specs => setEdits(prev => ({ ...prev, ...Object.fromEntries(specs.filter(x => findConsonantPreset(x.id)).map(x => [x.id, clone(x)])) }))}
+              onBeforePlay={stop}
+            />
           </div>
 
           <div className="flex w-full flex-col gap-3 xl:w-80 xl:shrink-0">
