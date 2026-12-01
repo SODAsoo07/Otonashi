@@ -89,6 +89,14 @@ export interface VowelRenderOptions {
   /** F2 (and a little F1) start here and glide to the vowel over `transitionMs` (CV transitions). */
   locusF2?: number;
   transitionMs?: number;
+  /** F1-F3 start at this vowel and glide to `formants` over `transitionMs` (VV transitions, M4). */
+  fromFormants?: VowelFormants;
+  /** F2 glides toward this locus (F1 drops a little) over the last `endTransitionMs` (VC transitions, M4). */
+  endLocusF2?: number;
+  endTransitionMs?: number;
+  /** Edge fades; defaults 5 ms in (0 with the source attack) and 30 ms out. */
+  fadeInMs?: number;
+  fadeOutMs?: number;
   /** Start with the source's own attack instead of a short fade-in (vowels without a consonant). */
   withAttack: boolean;
   /** Loop start offset, so different entries don't all repeat the same cycle. */
@@ -121,7 +129,9 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const bws = [f.b1 * 1.5, f.b2 * 1.5, f.b3 * 1.5, f.b4 * 1.5];
     const targets = [f.f1, f.f2, f.f3, f.f4];
     const rs = targets.map((hz, k) => new Resonator(sr, hz, bws[k], 'dc'));
-    const transition = o.locusF2 !== undefined ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+    const transition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+    const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
+    const endFrom = length - endTransition;
     // Excitation: the loop plus envelope-following pulses, the pulses growing with the level.
     const pulses = glottalSource(length, source.f0, sr);
     const env = new Float32Array(length);
@@ -137,8 +147,21 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
       if (transition > 0 && i <= transition && i % 16 === 0) {
         const p = i / transition;
         const ease = p * p * (3 - 2 * p);
-        rs[1].set(o.locusF2! + (f.f2 - o.locusF2!) * ease, bws[1]);
-        rs[0].set(f.f1 * (0.75 + 0.25 * ease), bws[0]);
+        if (o.fromFormants) {
+          const from = o.fromFormants;
+          rs[0].set(from.f1 + (f.f1 - from.f1) * ease, bws[0]);
+          rs[1].set(from.f2 + (f.f2 - from.f2) * ease, bws[1]);
+          rs[2].set(from.f3 + (f.f3 - from.f3) * ease, bws[2]);
+        } else {
+          rs[1].set(o.locusF2! + (f.f2 - o.locusF2!) * ease, bws[1]);
+          rs[0].set(f.f1 * (0.75 + 0.25 * ease), bws[0]);
+        }
+      }
+      if (endTransition > 0 && i >= endFrom && i % 16 === 0) {
+        const p = (i - endFrom) / endTransition;
+        const ease = p * p * (3 - 2 * p);
+        rs[1].set(f.f2 + (o.endLocusF2! - f.f2) * ease, bws[1]);
+        rs[0].set(f.f1 * (1 - 0.25 * ease), bws[0]);
       }
       let v = excitation[i];
       for (let r = 0; r < 4; r++) v = rs[r].process(v);
@@ -148,11 +171,18 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const match = level(dry) / level(wet);
     out = new Float32Array(length);
     for (let i = 0; i < length; i++) out[i] = dry[i] * (1 - wetAmount) + wet[i] * match * wetAmount;
+    // Between 0 and 5 the dry loop and the pulse path beat against each other (an inharmonic
+    // source's partials drift against the pulses' harmonics), so the mix swells and dips by up
+    // to ~10 dB every half second. Level it out after any attack, which keeps its own shape.
+    if (wetAmount < 1) {
+      const from = Math.min(length, attack.length);
+      out.set(flattenEnvelope(out.subarray(from), sr), from);
+    }
   }
 
   // Edges: short fade-in (unless the source attack is used) and a 30 ms fade-out.
-  const fadeIn = o.withAttack ? 0 : Math.round(sr * 0.005);
-  const fadeOut = Math.min(Math.round(sr * 0.03), Math.floor(length / 2));
+  const fadeIn = o.withAttack ? 0 : Math.min(Math.floor(length / 2), Math.round(sr * (o.fadeInMs ?? 5) / 1000));
+  const fadeOut = Math.min(Math.round(sr * (o.fadeOutMs ?? 30) / 1000), Math.floor(length / 2));
   for (let i = 0; i < fadeIn; i++) out[i] *= i / fadeIn;
   for (let i = 0; i < fadeOut; i++) out[length - 1 - i] *= i / fadeOut;
 

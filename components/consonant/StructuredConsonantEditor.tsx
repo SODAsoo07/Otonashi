@@ -17,6 +17,8 @@ import {
   type VowelLinkedHz,
 } from '../../packages/engine-renderer/src/consonant';
 import { randomSeed } from '../../packages/engine-renderer/src/random';
+import type { ConsonantEditRequest } from '../easy/recipe';
+import ConsonantFitPanel from './ConsonantFitPanel';
 
 interface StructuredConsonantEditorProps {
   audioContext: AudioContext;
@@ -25,6 +27,10 @@ interface StructuredConsonantEditorProps {
   isActive: boolean;
   monitorGainValue?: number;
   onSwitchToClassic: () => void;
+  /** An easy-mode cell being edited here (see ConsonantEditRequest). */
+  editRequest?: ConsonantEditRequest | null;
+  onEditReturn?: (spec: ConsonantSpec) => void;
+  onEditCancel?: () => void;
 }
 
 const VOWEL_RMS_DB = -14;
@@ -78,6 +84,9 @@ const TEXT = {
     nasal: '비음',
     dip: '탄음 (가운데 감쇠)',
     edited: '수정됨',
+    editingCell: (alias: string, id: string) => `간편 모드의 「${alias}」 칸 자음(${id})을 편집하고 있습니다.`,
+    editReturn: '간편 모드로 돌려보내기',
+    editCancel: '취소',
   },
   en: {
     title: 'Consonant Generator',
@@ -117,6 +126,9 @@ const TEXT = {
     nasal: 'Nasal',
     dip: 'Flap (dip in the middle)',
     edited: 'edited',
+    editingCell: (alias: string, id: string) => `Editing the consonant (${id}) of easy-mode cell 「${alias}」.`,
+    editReturn: 'Send back to easy mode',
+    editCancel: 'Cancel',
   },
   ja: {
     title: '子音生成',
@@ -156,6 +168,9 @@ const TEXT = {
     nasal: '鼻音',
     dip: 'はじき音 (中央で減衰)',
     edited: '編集済み',
+    editingCell: (alias: string, id: string) => `簡単モードの「${alias}」マスの子音 (${id}) を編集しています。`,
+    editReturn: '簡単モードに戻す',
+    editCancel: 'キャンセル',
   },
 } as const;
 
@@ -183,7 +198,7 @@ const Toggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean)
   </label>
 );
 
-const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, onSwitchToClassic }) => {
+const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, onSwitchToClassic, editRequest, onEditReturn, onEditCancel }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const [consonantId, setConsonantId] = useState('k');
@@ -196,6 +211,16 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const [isPlaying, setIsPlaying] = useState(false);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // An easy-mode cell opened here: load its consonant, vowel and the bank's sources.
+  useEffect(() => {
+    if (!editRequest) return;
+    setConsonantId(editRequest.consonantId);
+    setVowel(editRequest.vowel);
+    setEdits(prev => ({ ...prev, [editRequest.consonantId]: clone(editRequest.spec) }));
+    setNoiseFileId(editRequest.noiseSourceId ?? '');
+    setVoiceFileId(editRequest.voiceSourceId ?? '');
+  }, [editRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const spec = edits[consonantId] ?? findConsonantPreset(consonantId)!;
   const isEdited = Boolean(edits[consonantId]);
@@ -439,6 +464,21 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
             <button data-testid="consonant-mode-classic" onClick={() => { stop(); onSwitchToClassic(); }} className="rounded-md px-3 py-1.5 text-xs font-black text-slate-500 hover:text-slate-800">{text.classic}</button>
           </div>
         </div>
+        {editRequest && (
+          <div data-testid="structured-edit-request" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5">
+            <span className="text-xs font-black text-indigo-800">{text.editingCell(editRequest.alias, editRequest.consonantId)}</span>
+            <span className="flex gap-2">
+              <button onClick={() => { stop(); onEditCancel?.(); }} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-black text-indigo-700">{text.editCancel}</button>
+              <button
+                data-testid="structured-edit-return"
+                onClick={() => { stop(); onEditReturn?.(edits[editRequest.consonantId] ?? findConsonantPreset(editRequest.consonantId)!); }}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-black text-white"
+              >
+                {text.editReturn}
+              </button>
+            </span>
+          </div>
+        )}
         <p className="text-[11px] font-bold leading-snug text-slate-500">{text.hint}</p>
 
         <div className="flex flex-col gap-5 xl:flex-row">
@@ -511,6 +551,18 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
                 <Save size={16} /> {text.save}
               </button>
             </div>
+
+            <ConsonantFitPanel
+              audioContext={audioContext}
+              files={files}
+              consonantId={consonantId}
+              spec={spec}
+              edits={edits}
+              monitorGainValue={monitorGainValue}
+              onApply={fitted => setEdits(prev => ({ ...prev, [consonantId]: clone(fitted) }))}
+              onImport={specs => setEdits(prev => ({ ...prev, ...Object.fromEntries(specs.filter(x => findConsonantPreset(x.id)).map(x => [x.id, clone(x)])) }))}
+              onBeforePlay={stop}
+            />
           </div>
 
           <div className="flex w-full flex-col gap-3 xl:w-80 xl:shrink-0">

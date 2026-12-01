@@ -5,6 +5,7 @@ import { detectPitchCurve } from '../pitch.js';
 import { UTAU_SAMPLE_RATE, gainForPeak, resamplePcm } from '../utauPcm.js';
 import { encodeWav16 } from '../wav.js';
 import { analyzeSource, type SourceAnalysis } from './analysis.js';
+import type { BakedEntry } from './bake.js';
 import { checkVoicebank, type VoicebankCheck } from './check.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { otoLine, standaloneCvOto, type OtoEntry } from './oto.js';
@@ -22,17 +23,48 @@ export interface MonoSource {
   sampleRate: number;
 }
 
+/**
+ * Per-cell changes on top of the bank settings (the recipe's third layer). Only what the user
+ * changed is stored; removing a field returns that cell to the default.
+ */
 export interface EntryOverride {
   seed?: number;
+  /** A full consonant spec (e.g. edited in the advanced consonant generator). */
   consonant?: ConsonantSpec;
   vowelMs?: number;
+  /** Easy edit: consonant length multiplier (all segments). */
+  consonantScale?: number;
+  /** Easy edit: consonant level offset, dB. */
+  consonantGainDb?: number;
+  /** Easy edit: this cell's naturalness strength (자연스러움 강도), 0..5. */
+  level?: number;
+  /** Easy edit: CV transition length multiplier. */
+  transitionScale?: number;
+  /**
+   * The cell is baked: its audio is a file-rack file edited by hand, used as is (see bake.ts).
+   * `gain` is the bank gain it was exported at (divided out so the bank levels it again);
+   * `phonemes` are the rendered boundaries realigned to the edited audio. The caller supplies
+   * the samples (BakedEntry) when rendering.
+   */
+  baked?: { fileId: string; gain: number; phonemes: PhonemeBoundary[] };
+}
+
+/** The consonant spec a cell renders with: override or preset, then the easy-edit length/level. */
+export function cellConsonantSpec(entry: TandokuEntry, override: EntryOverride = {}): ConsonantSpec | undefined {
+  if (!entry.consonant) return undefined;
+  const base = override.consonant ?? findConsonantPreset(entry.consonant);
+  if (!base) return undefined;
+  const scale = override.consonantScale ?? 1;
+  const gain = override.consonantGainDb ?? 0;
+  if (scale === 1 && gain === 0) return base;
+  return { ...base, segments: base.segments.map(s => ({ ...s, durationMs: s.durationMs * scale, levelDb: s.levelDb + gain })) };
 }
 
 /** The recipe: everything needed to re-render the same bank. JSON-serializable apart from audio. */
 export interface TandokuSettings {
   /** Voicebank name; kept to ASCII/kana in character.txt (UTAU reads it as Shift_JIS). */
   name: string;
-  /** Inanimate-to-voice amount, 0..5. */
+  /** Naturalness strength (자연스러움 강도), 0..5: how far the source is pushed toward a voice. */
   level: number;
   /** Pitch every vowel is set to, Hz. */
   targetHz: number;
@@ -43,6 +75,8 @@ export interface TandokuSettings {
   /** Vowel loudness the consonant presets are relative to, dBFS (before the bank-wide gain). */
   vowelRmsDb: number;
   overrides: Record<string, EntryOverride>;
+  /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
+  lineSeeds?: Record<string, number>;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
@@ -87,22 +121,28 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   const o = settings.overrides[entry.alias] ?? {};
   const vowelMs = o.vowelMs ?? settings.vowelMs;
   const line: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
-  if (entry.consonant) line.push({ kind: 'consonant', id: entry.consonant, spec: o.consonant });
+  if (entry.consonant) line.push({ kind: 'consonant', id: entry.consonant, spec: cellConsonantSpec(entry, o) });
   line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
   return line;
 }
 
-/** One entry, for instant preview in the grid. Deterministic per (settings.seed or override, alias). */
-export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings): RenderedEntry {
+/**
+ * One entry, for instant preview in the grid. Deterministic per (settings.seed or override, alias).
+ * A baked cell returns its baked audio unchanged.
+ */
+export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings, baked?: BakedEntry): RenderedEntry {
+  if (baked) return { entry, samples: baked.samples.slice(), phonemes: baked.phonemes.map(p => ({ ...p })) };
   const index = JAPANESE_TANDOKU.findIndex(e => e.alias === entry.alias);
-  const seed = settings.overrides[entry.alias]?.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
+  const o = settings.overrides[entry.alias] ?? {};
+  const seed = o.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
   const r = renderPhonemeSequence(tandokuLine(entry, settings), {
     vowelSource: prepared.vowelSource,
     consonantNoise: prepared.consonantNoise,
-    level: settings.level,
+    level: o.level ?? settings.level,
     vowelRmsDb: settings.vowelRmsDb,
     seed,
+    transitionScale: o.transitionScale,
   });
   return { entry, samples: r.samples, phonemes: r.phonemes };
 }
@@ -123,8 +163,13 @@ export interface TandokuBuildResult {
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-export function buildTandokuVoicebank(prepared: PreparedTandoku, settings: TandokuSettings, entries: TandokuEntry[] = JAPANESE_TANDOKU): TandokuBuildResult {
-  const rendered: RenderedEntry[] = entries.map(entry => renderTandokuEntry(prepared, entry, settings));
+export function buildTandokuVoicebank(
+  prepared: PreparedTandoku,
+  settings: TandokuSettings,
+  entries: TandokuEntry[] = JAPANESE_TANDOKU,
+  baked: Record<string, BakedEntry> = {},
+): TandokuBuildResult {
+  const rendered: RenderedEntry[] = entries.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]));
 
   // One gain for the whole bank, so consonant/vowel and entry-to-entry levels are kept.
   let peak = 0;
@@ -139,34 +184,62 @@ export function buildTandokuVoicebank(prepared: PreparedTandoku, settings: Tando
     samples: r.samples,
     sampleRate: UTAU_SAMPLE_RATE,
     phonemes: r.phonemes,
-    family: r.entry.consonant ? (settings.overrides[r.entry.alias]?.consonant ?? findConsonantPreset(r.entry.consonant))?.family ?? null : null,
+    family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
   })), prepared.analysis);
 
-  const files: VoicebankFile[] = [];
-  for (const r of withOto) {
-    files.push({ path: r.oto.filename, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [r.samples] }) });
-    // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
-    const curve = detectPitchCurve(r.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
-    files.push({ path: `${r.entry.roman}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
-  }
+  const files = voicebankFiles(settings, withOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), withOto.map(r => r.oto), 'tandoku');
+  return { files, entries: withOto, gain, check, analysis: prepared.analysis };
+}
 
+const BANK_FORMATS = {
+  tandoku: {
+    label: 'Japanese standalone CV (tandoku-on)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer',
+  },
+  cvvc: {
+    label: 'Japanese CVVC (CV + VC / VV / ending aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer',
+  },
+  vcv: {
+    label: 'Japanese VCV (renzokuon: "- か" / "a か" / "a R" aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer',
+  },
+};
+
+/**
+ * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
+ * character.yaml (OpenUtau's encoding and phonemizer), readme.
+ */
+export function voicebankFiles(
+  settings: TandokuSettings,
+  wavs: Array<{ stem: string; samples: Float32Array }>,
+  oto: OtoEntry[],
+  format: keyof typeof BANK_FORMATS,
+): VoicebankFile[] {
+  const files: VoicebankFile[] = [];
+  for (const w of wavs) {
+    files.push({ path: `${w.stem}.wav`, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [w.samples] }) });
+    // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
+    const curve = detectPitchCurve(w.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
+    files.push({ path: `${w.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
+  }
+  const meta = BANK_FORMATS[format];
   const safeName = isShiftJisSafe(settings.name) ? settings.name : settings.name.replace(/[^\x20-\x7eぁ-んァ-ヶー]/g, '_');
-  files.push({ path: 'oto.ini', bytes: encodeShiftJis(`${withOto.map(r => otoLine(r.oto)).join('\r\n')}\r\n`) });
+  files.push({ path: 'oto.ini', bytes: encodeShiftJis(`${oto.map(otoLine).join('\r\n')}\r\n`) });
   files.push({ path: 'character.txt', bytes: encodeShiftJis(`name=${safeName}\r\nimage=\r\nauthor=\r\nweb=\r\n`) });
   files.push({ path: 'character.yaml', bytes: utf8([
     `name: ${JSON.stringify(settings.name)}`,
     'text_file_encoding: shift_jis',
     'singer_type: classic',
-    'default_phonemizer: OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer',
+    `default_phonemizer: ${meta.phonemizer}`,
     '',
   ].join('\n')) });
   files.push({ path: 'readme.txt', bytes: utf8([
-    `${settings.name} - Japanese standalone CV (tandoku-on) voicebank made with OTONASHI easy mode.`,
+    `${settings.name} - ${meta.label} voicebank made with OTONASHI easy mode.`,
     `Pitch: ${settings.targetHz.toFixed(1)} Hz. Level: ${settings.level}/5. Seed: ${settings.seed}.`,
     'Files: 44.1 kHz mono 16-bit wav, .frq per wav, oto.ini (Shift_JIS).',
     '',
   ].join('\r\n')) });
-
-  return { files, entries: withOto, gain, check, analysis: prepared.analysis };
+  return files;
 }

@@ -1,4 +1,5 @@
 export * from './biquad.js';
+export * from './fft.js';
 export * from './consonant/index.js';
 export * from './voicebank/index.js';
 export * from './frq.js';

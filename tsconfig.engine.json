@@ -16,7 +16,10 @@
     "packages/engine-renderer/src/**/*.ts",
     "scripts/test-m0-foundation.ts",
     "scripts/test-m1-consonants.ts",
-    "scripts/test-m2-voicebank.ts"
+    "scripts/test-m2-voicebank.ts",
+    "scripts/test-m3-fitting.ts",
+    "scripts/test-m4-cvvc.ts",
+    "scripts/test-m5-vcv.ts"
   ],
   "exclude": [
     "packages/engine-renderer/src/web/**"

@@ -31,6 +31,8 @@ export interface SequenceContext {
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
+  /** Multiplies CV transition lengths (easy-mode "transition speed"; 1 = preset). */
+  transitionScale?: number;
 }
 
 export interface SequenceResult {
@@ -50,6 +52,16 @@ export function consonantLocus(id: string, vowel: JapaneseVowel): { f2: number; 
 }
 
 const OVERLAP_MS = 5;
+/** Vowel-to-vowel (and vowel-to-ん) crossfade, with a formant glide in the second vowel (M4). */
+export const VV_OVERLAP_MS = 40;
+const VV_GLIDE_MS = 70;
+/** VC transition: the vowel's last stretch moves toward the consonant's place (M4). */
+const VC_TRANSITION_MS = 40;
+
+/** Formants of the moraic nasal's murmur, for gliding out of / into it. */
+const NASAL_FORMANTS = { ...JAPANESE_VOWEL_FORMANTS.u, f1: 250, f2: 1300, f3: 2500 };
+
+const voicedKind = (ph: Phoneme | undefined) => ph?.kind === 'vowel' || ph?.kind === 'moraic-nasal';
 
 export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): SequenceResult {
   const sr = ctx.vowelSource.sampleRate;
@@ -76,28 +88,44 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       pieces.push({ samples: r.samples, overlap: 0, label: ph.id, kind: 'consonant' });
       return;
     }
+    const afterVoiced = voicedKind(prev);
     if (ph.kind === 'moraic-nasal') {
       const spec = findConsonantPreset('N')!;
-      const scaled: ConsonantSpec = { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: ph.ms })) };
+      const total = ph.ms + (afterVoiced ? VV_OVERLAP_MS : 0);
+      const scaled: ConsonantSpec = { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: total })) };
       const r = renderConsonant(scaled, {
         sampleRate: sr, vowel: JAPANESE_VOWEL_FORMANTS.u, f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb, seed,
       }, { voice });
-      pieces.push({ samples: r.samples, overlap: 0, label: 'N', kind: 'moraic-nasal' });
+      if (afterVoiced) crossfadeIn(r.samples, ms(VV_OVERLAP_MS));
+      if (voicedKind(next)) crossfadeOut(r.samples, ms(VV_OVERLAP_MS));
+      pieces.push({ samples: r.samples, overlap: afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: 'N', kind: 'moraic-nasal' });
       return;
     }
     const afterConsonant = prev?.kind === 'consonant';
     const locus = afterConsonant ? consonantLocus(prev.id, ph.vowel) : null;
+    // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
+    // closure cuts the vowel short; another vowel or ん crossfades into it (VV).
+    const nextConsonant = next?.kind === 'consonant' ? next : null;
+    const endLocus = nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
+    const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
+    const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
+    const fromFormants = prev?.kind === 'vowel' ? JAPANESE_VOWEL_FORMANTS[prev.vowel] : prev?.kind === 'moraic-nasal' ? NASAL_FORMANTS : undefined;
     const samples = renderVowel(ctx.vowelSource, {
-      durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : 0),
+      durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0),
       formants: JAPANESE_VOWEL_FORMANTS[ph.vowel],
       level: ctx.level,
       locusF2: locus?.f2,
-      transitionMs: locus?.ms,
-      withAttack: !afterConsonant,
+      fromFormants,
+      transitionMs: locus ? locus.ms * (ctx.transitionScale ?? 1) : fromFormants ? VV_GLIDE_MS * (ctx.transitionScale ?? 1) : undefined,
+      endLocusF2: endLocus?.f2,
+      endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
+      withAttack: !afterConsonant && !afterVoiced,
+      fadeInMs: afterVoiced ? VV_OVERLAP_MS : undefined,
+      fadeOutMs: voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
     });
-    pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
+    pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });
 
   // Lay pieces end to end; a vowel after a consonant starts `overlap` early and is summed in.
@@ -113,6 +141,16 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     cursor = at + p.samples.length;
   }
   return { samples: out, sampleRate: sr, phonemes };
+}
+
+/** Linear fade over the first / last `n` samples, for crossfading overlapped pieces. */
+function crossfadeIn(x: Float32Array, n: number): void {
+  const m = Math.min(n, x.length);
+  for (let i = 0; i < m; i++) x[i] *= i / m;
+}
+function crossfadeOut(x: Float32Array, n: number): void {
+  const m = Math.min(n, x.length);
+  for (let i = 0; i < m; i++) x[x.length - 1 - i] *= i / m;
 }
 
 /**
