@@ -1,6 +1,6 @@
 import { Resonator, glottalSource } from '../consonant/render.js';
 import type { VowelFormants } from '../consonant/types.js';
-import { pitchShiftLengthPreservingPcm } from '../pitchShift.js';
+import { pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
 import type { SourceAnalysis } from './analysis.js';
 
 /**
@@ -13,6 +13,8 @@ export interface PreparedVowelSource {
   loop: Float32Array;
   /** Pitched attack (onset to steady stretch), used for vowels sung without a consonant. */
   attack: Float32Array;
+  /** Everything after the attack (steady stretch and decay), pitched and evened out: what "stretch" mode stretches. */
+  tail: Float32Array;
   /** Pitch the loop sits at: the target (unpitched sources are left as they are and labelled with it). */
   f0: number;
 }
@@ -25,6 +27,7 @@ export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalys
     sampleRate: sr,
     loop: flattenEnvelope(shift(samples.subarray(analysis.stableStart, analysis.stableEnd)), sr),
     attack: shift(samples.subarray(analysis.start, analysis.stableStart)),
+    tail: flattenEnvelope(shift(samples.subarray(analysis.stableStart, analysis.end)), sr),
     f0: targetHz,
   };
 }
@@ -86,6 +89,28 @@ export const MATERIAL_SHARE = 0.45;
 /** Minimum formant amount right next to a consonant, so CV / VC transitions are heard at strength 0. */
 export const TRANSITION_WET = 0.85;
 
+/**
+ * How a vowel gets longer than the source: 'loop' repeats the source's steady stretch;
+ * 'stretch' time-stretches everything after the attack (WSOLA, pitch kept) to the vowel's
+ * length, so a short sound plays through once instead of repeating a few tens of ms.
+ */
+export type VowelMode = 'loop' | 'stretch';
+
+/** Shorter than two WSOLA grains there is nothing to stretch; such sources loop instead. */
+const MIN_STRETCH_MS = 80;
+
+/** The vowel body (after any attack) of `length` samples, by loop or by stretch. */
+export function vowelBody(source: PreparedVowelSource, length: number, mode: VowelMode, loopOffset: number): Float32Array {
+  const sr = source.sampleRate;
+  if (mode === 'stretch' && source.tail.length >= (MIN_STRETCH_MS / 1000) * sr && length > 0) {
+    const stretched = wsolaStretch(source.tail, sr, length / source.tail.length);
+    const out = new Float32Array(length);
+    out.set(stretched.subarray(0, Math.min(length, stretched.length)));
+    return out;
+  }
+  return extendLoop(source.loop, length, sr, loopOffset);
+}
+
 export interface VowelRenderOptions {
   durationMs: number;
   formants: VowelFormants;
@@ -99,6 +124,8 @@ export interface VowelRenderOptions {
   /** F2 glides toward this locus (F1 drops a little) over the last `endTransitionMs` (VC transitions, M4). */
   endLocusF2?: number;
   endTransitionMs?: number;
+  /** Loop the steady stretch (default) or stretch the whole sound after the attack. */
+  mode?: VowelMode;
   /** Edge fades; defaults 5 ms in (0 with the source attack) and 30 ms out. */
   fadeInMs?: number;
   fadeOutMs?: number;
@@ -122,7 +149,7 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   const sr = source.sampleRate;
   const length = Math.max(1, Math.round((o.durationMs / 1000) * sr));
   const attack = o.withAttack ? source.attack : new Float32Array(0);
-  const body = extendLoop(source.loop, Math.max(0, length - attack.length), sr, o.loopOffset);
+  const body = vowelBody(source, Math.max(0, length - attack.length), o.mode ?? 'loop', o.loopOffset);
   const dry = new Float32Array(length);
   dry.set(attack.subarray(0, Math.min(attack.length, length)));
   dry.set(body.subarray(0, length - Math.min(attack.length, length)), Math.min(attack.length, length));

@@ -13,6 +13,7 @@ import {
 } from '../../packages/engine-renderer/src/voicebank/build';
 import { buildCvvcVoicebank, cvvcReclist, cvvcRequiredAliases } from '../../packages/engine-renderer/src/voicebank/cvvc';
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from '../../packages/engine-renderer/src/voicebank/vcv';
+import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vowel';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
@@ -57,6 +58,12 @@ const TEXT = {
     levelHint: '0은 소재 그대로(피치만 맞추고, 자음이 들리도록 자음 바로 뒤에만 짧게 포먼트를 입힘), 5는 모음 포먼트를 소재 위에 최대로 입힙니다.',
     format: '형식',
     formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
+    vowelMode: '모음 늘리는 방식',
+    vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
+    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
+      ? `소리의 안정된 구간${loopMs !== null ? `(${loopMs} ms)` : ''}을 반복해 모음을 늘립니다. 구간이 짧으면 반복이 빠르게 들립니다.`
+      : `어택 뒤 소리 전체${tailMs !== null ? `(${tailMs} ms)` : ''}를 음높이는 그대로 모음 길이만큼 늘립니다. 짧은 효과음에 어울립니다.`,
+    shortLoop: '반복 구간이 짧아 반복이 빠르게 들릴 수 있습니다. "통째로 늘리기"를 써 보세요.',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
       ? `단독음 71개에 VC·VV·끝음 ${aliases}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
       : format === 'vcv'
@@ -121,6 +128,12 @@ const TEXT = {
     levelHint: '0 keeps the material (pitch only, with a short formant transition right after each consonant so it is heard); 5 shapes the material with the vowel formants fully.',
     format: 'Format',
     formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
+    vowelMode: 'Vowel length from',
+    vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
+    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
+      ? `Repeats the sound's steady stretch${loopMs !== null ? ` (${loopMs} ms)` : ''}. A short stretch repeats audibly fast.`
+      : `Stretches everything after the attack${tailMs !== null ? ` (${tailMs} ms)` : ''} to the vowel's length, pitch kept. Suits short effects.`,
+    shortLoop: 'The steady stretch is short, so the loop may repeat audibly fast. Try "Stretch whole sound".',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
       ? `Adds ${aliases} VC / VV / ending aliases (${lines} recording lines) to the 71 CVs, for OpenUtau's Japanese CVVC phonemizer.`
       : format === 'vcv'
@@ -185,6 +198,12 @@ const TEXT = {
     levelHint: '0 は素材そのまま (ピッチのみ合わせ、子音が聞こえるよう子音の直後だけ短くフォルマントをかける)、5 は素材に母音フォルマントを最大にかけます。',
     format: '形式',
     formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
+    vowelMode: '母音の伸ばし方',
+    vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
+    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
+      ? `音の安定した区間${loopMs !== null ? ` (${loopMs} ms)` : ''}を繰り返して母音を伸ばします。区間が短いと繰り返しが速く聞こえます。`
+      : `アタック後の音全体${tailMs !== null ? ` (${tailMs} ms)` : ''}を音高はそのまま母音の長さまで伸ばします。短い効果音に向いています。`,
+    shortLoop: '繰り返し区間が短く、ループが速く聞こえることがあります。「丸ごと伸ばす」を試してください。',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
       ? `単独音 71 個に VC・VV・語尾 ${aliases} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
       : format === 'vcv'
@@ -283,6 +302,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [problemOnly, setProblemOnly] = useState(false);
   const format: EasyBankFormat = recipe.format ?? 'tandoku';
+  const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -585,6 +605,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               ))}
             </div>
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, LINE_COUNT[format], ALIAS_COUNT[format])}</p>
+          </div>
+
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+            <span className="text-[11px] font-black text-slate-500">{text.vowelMode}</span>
+            <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['loop', 'stretch'] as VowelMode[]).map(m => (
+                <button
+                  key={m}
+                  data-testid={`easy-vowel-mode-${m}`}
+                  aria-pressed={vowelMode === m}
+                  onClick={() => setSettings({ vowelMode: m })}
+                  className={`rounded-md py-1.5 text-xs font-black ${vowelMode === m ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                >
+                  {text.vowelModes[m]}
+                </button>
+              ))}
+            </div>
+            <p data-testid="easy-vowel-mode-hint" className="text-[10px] font-bold leading-snug text-slate-400">
+              {text.vowelModeHint(
+                vowelMode,
+                prepared ? Math.round((prepared.vowelSource.loop.length / prepared.vowelSource.sampleRate) * 1000) : null,
+                prepared ? Math.round((prepared.vowelSource.tail.length / prepared.vowelSource.sampleRate) * 1000) : null,
+              )}
+            </p>
+            {vowelMode === 'loop' && prepared && prepared.vowelSource.loop.length < prepared.vowelSource.sampleRate * 0.15 && (
+              <p data-testid="easy-short-loop" className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {text.shortLoop}</p>
+            )}
           </div>
 
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">

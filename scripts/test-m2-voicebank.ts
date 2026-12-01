@@ -281,6 +281,74 @@ console.log('both ends of the naturalness strength');
   const f0 = s5.targetHz;
   const material = peak(steady, 5.4 * f0) - (peak(steady, 5 * f0) + peak(steady, 6 * f0)) / 2;
   check(material > -25, `strength 5: the material's own partial is ${material.toFixed(1)} dB against the harmonics (texture kept)`);
+
+  // Voiced consonants at strength 0: their excitation is material plus pulses, so a nasal,
+  // flap or glide stands apart from the raw-material vowel that follows it.
+  const s0 = { ...settings, level: 0 };
+  const p0 = prepareTandoku(cup, undefined, s0);
+  for (const alias of ['な', 'ま', 'ら', 'や', 'わ']) {
+    const r = renderTandokuEntry(p0, JAPANESE_TANDOKU.find(e => e.alias === alias)!, s0);
+    const c = r.phonemes.find(x => x.kind === 'consonant')!;
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    const contrast = spectrumDistance(
+      spectrumFeatures(r.samples.subarray(c.start, c.end), 44100),
+      spectrumFeatures(r.samples.subarray(v.start + Math.round(0.15 * 44100), v.start + Math.round(0.35 * 44100)), 44100),
+    );
+    check(contrast > 18, `strength 0: ${alias}'s consonant stands apart from its vowel (spectrum distance ${contrast.toFixed(1)})`);
+  }
+}
+
+console.log('vowel length: loop or stretch');
+{
+  // A short tick: 15 ms click into a 180 ms ring whose brightness falls, so a loop of its
+  // steady part repeats fast while stretching plays the whole ring once.
+  const n = Math.round(SR * 0.5);
+  const x = new Float32Array(n);
+  const start = Math.round(SR * 0.1);
+  for (let i = start; i < start + Math.round(SR * 0.2); i++) {
+    const t = (i - start) / SR;
+    x[i] = 0.4 * Math.exp(-t * 4) * (Math.sin(2 * Math.PI * 330 * t) + Math.exp(-t * 15) * 0.6 * Math.sin(2 * Math.PI * 990 * 1.003 * t));
+    if (t < 0.015) x[i] += 0.3 * Math.sin(i * 1.7) * (1 - t / 0.015);
+  }
+  const tick: MonoSource = { samples: x, sampleRate: SR };
+  const loopSettings: TandokuSettings = { ...settings, level: 0 };
+  const stretchSettings: TandokuSettings = { ...settings, level: 0, vowelMode: 'stretch' };
+  const pt = prepareTandoku(tick, undefined, loopSettings);
+  const loopMs = (pt.vowelSource.loop.length / 44100) * 1000;
+  const tailMs = (pt.vowelSource.tail.length / 44100) * 1000;
+  check(tailMs >= loopMs, `the stretchable tail (${tailMs.toFixed(0)} ms) is at least the loop (${loopMs.toFixed(0)} ms)`);
+
+  const a = JAPANESE_TANDOKU.find(e => e.alias === 'あ')!;
+  const looped = renderTandokuEntry(pt, a, loopSettings);
+  const stretched = renderTandokuEntry(pt, a, stretchSettings);
+  const defaulted = renderTandokuEntry(pt, a, { ...loopSettings, vowelMode: undefined });
+  check(defaulted.samples.length === looped.samples.length && defaulted.samples.every((v, i) => v === looped.samples[i]), 'no vowelMode renders exactly as loop (old recipes unchanged)');
+  check(stretched.samples.length === looped.samples.length, 'stretch keeps the entry length');
+
+  // Self-similarity at the loop period: a loop repeats itself there, a stretch does not.
+  const vowelOf = (r: typeof looped) => {
+    const v = r.phonemes.find(p => p.kind === 'vowel')!;
+    return r.samples.subarray(v.start + pt.vowelSource.attack.length, v.end - Math.round(0.04 * 44100));
+  };
+  const repeatAt = (x: Float32Array, lag: number) => {
+    let num = 0;
+    let e1 = 0;
+    let e2 = 0;
+    for (let i = 0; i + lag < x.length; i++) { num += x[i] * x[i + lag]; e1 += x[i] * x[i]; e2 += x[i + lag] * x[i + lag]; }
+    return num / Math.sqrt(e1 * e2 + 1e-20);
+  };
+  const lag = pt.vowelSource.loop.length - Math.min(Math.round(44100 * 0.03), Math.floor(pt.vowelSource.loop.length / 3));
+  const rLoop = repeatAt(vowelOf(looped), lag);
+  const rStretch = repeatAt(vowelOf(stretched), lag);
+  check(rLoop > 0.9 && rStretch < rLoop - 0.1, `loop repeats every ${((lag / 44100) * 1000).toFixed(0)} ms (similarity ${rLoop.toFixed(2)}); stretch does not (${rStretch.toFixed(2)})`);
+
+  // Stretching keeps the pitch.
+  const sv = vowelOf(stretched);
+  const f = detectFundamentalPitch(sv.subarray(Math.floor(sv.length / 2) - 2205, Math.floor(sv.length / 2) + 2205), 44100);
+  check(f !== null && Math.abs(f - settings.targetHz) / settings.targetHz < 0.03, `stretched vowel stays at the target pitch (${f?.toFixed(1)} Hz)`);
+
+  const bankStretch = buildTandokuVoicebank(pt, stretchSettings);
+  check(bankStretch.check.errors === 0, `a stretch-mode bank checks clean (${bankStretch.check.errors} errors)`);
 }
 
 if (failures > 0) {

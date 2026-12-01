@@ -11,7 +11,7 @@ import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { otoLine, standaloneCvOto, type OtoEntry } from './oto.js';
 import { renderPhonemeSequence, type Phoneme, type PhonemeBoundary } from './sequence.js';
 import { encodeShiftJis, isShiftJisSafe } from './sjis.js';
-import { prepareVowelSource, type PreparedVowelSource } from './vowel.js';
+import { prepareVowelSource, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
  * Easy mode, end to end (M2 pipeline steps 1-8): sources in, a standalone-CV UTAU voicebank out
@@ -75,6 +75,8 @@ export interface TandokuSettings {
   /** Vowel loudness the consonant presets are relative to, dBFS (before the bank-wide gain). */
   vowelRmsDb: number;
   overrides: Record<string, EntryOverride>;
+  /** Loop the source's steady stretch (default) or stretch the whole sound after its attack. */
+  vowelMode?: VowelMode;
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
 }
@@ -141,6 +143,7 @@ export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntr
     consonantNoise: prepared.consonantNoise,
     level: o.level ?? settings.level,
     vowelRmsDb: settings.vowelRmsDb,
+    vowelMode: settings.vowelMode,
     seed,
     transitionScale: o.transitionScale,
   });

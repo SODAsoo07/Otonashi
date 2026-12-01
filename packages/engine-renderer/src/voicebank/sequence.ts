@@ -1,8 +1,8 @@
 import { findConsonantPreset } from '../consonant/presets.js';
-import { renderConsonant } from '../consonant/render.js';
+import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
-import { extendLoop, renderVowel, type PreparedVowelSource } from './vowel.js';
+import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
  * Phoneme-sequence renderer (M2): one recording-list line in, continuous audio and phoneme
@@ -31,6 +31,8 @@ export interface SequenceContext {
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
+  /** How vowels reach their length (see VowelMode); default 'loop'. */
+  vowelMode?: VowelMode;
   /** Multiplies CV transition lengths (easy-mode "transition speed"; 1 = preset). */
   transitionScale?: number;
 }
@@ -66,7 +68,7 @@ const voicedKind = (ph: Phoneme | undefined) => ph?.kind === 'vowel' || ph?.kind
 export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): SequenceResult {
   const sr = ctx.vowelSource.sampleRate;
   const ms = (x: number) => Math.round((x / 1000) * sr);
-  const voice = extendLoop(ctx.vowelSource.loop, sr * 2, sr);
+  const voice = voicedExcitation(ctx.vowelSource, sr * 2);
   const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind'] }> = [];
 
   line.forEach((ph, index) => {
@@ -124,6 +126,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       fadeOutMs: voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
+      mode: ctx.vowelMode,
     });
     pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });
@@ -141,6 +144,27 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     cursor = at + p.samples.length;
   }
   return { samples: out, sampleRate: sr, phonemes };
+}
+
+/**
+ * Excitation for voiced consonant segments (nasal murmur, flap, glides, voice bars): the
+ * material loop plus glottal pulses at the same loudness, MATERIAL_SHARE of it material, as in
+ * the vowel's formant path. The loop alone gave the resonators too little to shape (a ringing
+ * cup has a handful of partials), so at strength 0, where the vowel is that same raw loop,
+ * な, ま, ら, や and わ melted into their vowel.
+ */
+export function voicedExcitation(source: PreparedVowelSource, length: number): Float32Array {
+  const sr = source.sampleRate;
+  const loop = extendLoop(source.loop, length, sr);
+  const pulses = glottalSource(length, source.f0, sr);
+  const rms = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / Math.max(1, x.length));
+  const loopRms = rms(loop);
+  const pulseRms = rms(pulses);
+  if (loopRms < 1e-9 || pulseRms < 1e-9) return loop;
+  const g = loopRms / pulseRms;
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i++) out[i] = loop[i] * MATERIAL_SHARE + pulses[i] * g * (1 - MATERIAL_SHARE);
+  return out;
 }
 
 /** Linear fade over the first / last `n` samples, for crossfading overlapped pieces. */
