@@ -54,7 +54,7 @@ const TEXT = {
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
     level: '자연스러움 강도',
-    levelHint: '0은 소재 그대로(피치만 맞춤), 5는 모음 포먼트를 최대로 적용합니다.',
+    levelHint: '0은 소재 그대로(피치만 맞추고, 자음이 들리도록 자음 바로 뒤에만 짧게 포먼트를 입힘), 5는 모음 포먼트를 소재 위에 최대로 입힙니다.',
     format: '형식',
     formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
@@ -118,7 +118,7 @@ const TEXT = {
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
     level: 'Naturalness strength',
-    levelHint: '0 keeps the material (pitch only); 5 applies the vowel formants fully.',
+    levelHint: '0 keeps the material (pitch only, with a short formant transition right after each consonant so it is heard); 5 shapes the material with the vowel formants fully.',
     format: 'Format',
     formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
@@ -182,7 +182,7 @@ const TEXT = {
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
     level: '自然さの強さ',
-    levelHint: '0 は素材そのまま (ピッチのみ合わせる)、5 は母音フォルマントを最大に適用します。',
+    levelHint: '0 は素材そのまま (ピッチのみ合わせ、子音が聞こえるよう子音の直後だけ短くフォルマントをかける)、5 は素材に母音フォルマントを最大にかけます。',
     format: '形式',
     formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'

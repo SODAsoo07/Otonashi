@@ -81,6 +81,11 @@ export function extendLoop(loop: Float32Array, length: number, sampleRate: numbe
   return out;
 }
 
+/** Share of the source loop that always stays in the formant path's excitation (texture at strength 5). */
+export const MATERIAL_SHARE = 0.45;
+/** Minimum formant amount right next to a consonant, so CV / VC transitions are heard at strength 0. */
+export const TRANSITION_WET = 0.85;
+
 export interface VowelRenderOptions {
   durationMs: number;
   formants: VowelFormants;
@@ -123,8 +128,26 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   dry.set(body.subarray(0, length - Math.min(attack.length, length)), Math.min(attack.length, length));
 
   const wetAmount = Math.max(0, Math.min(1, o.level / 5));
+  // Consonant cues need formants even when the vowel keeps the raw material: next to a
+  // consonant (the CV onset, the VC end) the formant path is brought up to at least
+  // TRANSITION_WET and eases back to the bank's amount over the transition plus 40 ms.
+  const startBoost = o.locusF2 !== undefined ? Math.round((((o.transitionMs ?? 40) + 40) / 1000) * sr) : 0;
+  const endBoost = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 40) / 1000) * sr)) : 0;
+  const boostTo = Math.max(wetAmount, TRANSITION_WET);
+  const wetAt = (i: number): number => {
+    let w = wetAmount;
+    if (startBoost > 0 && i < startBoost) {
+      const p = i / startBoost;
+      w = Math.max(w, boostTo - (boostTo - wetAmount) * p * p * (3 - 2 * p));
+    }
+    if (endBoost > 0 && i >= length - endBoost) {
+      const p = (length - 1 - i) / endBoost;
+      w = Math.max(w, boostTo - (boostTo - wetAmount) * p * p * (3 - 2 * p));
+    }
+    return w;
+  };
   let out = dry;
-  if (wetAmount > 0) {
+  if (wetAmount > 0 || startBoost > 0 || endBoost > 0) {
     const f = o.formants;
     const bws = [f.b1 * 1.5, f.b2 * 1.5, f.b3 * 1.5, f.b4 * 1.5];
     const targets = [f.f1, f.f2, f.f3, f.f4];
@@ -133,6 +156,8 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
     const endFrom = length - endTransition;
     // Excitation: the loop plus envelope-following pulses, the pulses growing with the level.
+    // The loop never drops below MATERIAL_SHARE of it, so even at 5 the formants shape the
+    // material itself (its partials, noise and grain), not a synthetic voice beside it.
     const pulses = glottalSource(length, source.f0, sr);
     const env = new Float32Array(length);
     let e = 0;
@@ -141,7 +166,10 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const rmsOf = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
     const shaped = pulses.map((v, i) => v * env[i]);
     const pulseGain = rmsOf(dry) / rmsOf(shaped);
-    const excitation = dry.map((v, i) => v * (1 - wetAmount) + pulseGain * shaped[i] * wetAmount);
+    const excitation = dry.map((v, i) => {
+      const pulseShare = (1 - MATERIAL_SHARE) * wetAt(i);
+      return v * (1 - pulseShare) + pulseGain * shaped[i] * pulseShare;
+    });
     const wet = new Float32Array(length);
     for (let i = 0; i < length; i++) {
       if (transition > 0 && i <= transition && i % 16 === 0) {
@@ -170,11 +198,14 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const level = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
     const match = level(dry) / level(wet);
     out = new Float32Array(length);
-    for (let i = 0; i < length; i++) out[i] = dry[i] * (1 - wetAmount) + wet[i] * match * wetAmount;
-    // Between 0 and 5 the dry loop and the pulse path beat against each other (an inharmonic
-    // source's partials drift against the pulses' harmonics), so the mix swells and dips by up
-    // to ~10 dB every half second. Level it out after any attack, which keeps its own shape.
-    if (wetAmount < 1) {
+    for (let i = 0; i < length; i++) {
+      const w = wetAt(i);
+      out[i] = dry[i] * (1 - w) + wet[i] * match * w;
+    }
+    // The loop and the pulses beat against each other (an inharmonic source's partials drift
+    // against the pulses' harmonics), so the mix swells and dips by up to ~10 dB every half
+    // second. Level it out after any attack, which keeps its own shape.
+    {
       const from = Math.min(length, attack.length);
       out.set(flattenEnvelope(out.subarray(from), sr), from);
     }

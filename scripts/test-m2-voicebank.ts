@@ -14,6 +14,8 @@ import {
   encodeShiftJis,
   prepareTandoku,
   renderTandokuEntry,
+  spectrumDistance,
+  spectrumFeatures,
   type MonoSource,
   type TandokuSettings,
 } from '../packages/engine-renderer/src/index.js';
@@ -236,6 +238,49 @@ console.log('baking');
   check(kaOut.oto.offsetMs < bank.entries.find(e => e.entry.alias === 'か')!.oto.offsetMs - 90, `its oto moves with the trim (offset ${kaOut.oto.offsetMs} ms)`);
   check(bankBaked.check.errors === 0, `a baked bank still checks clean (${bankBaked.check.errors} errors)`);
   check(bankBaked.entries.find(e => e.entry.alias === 'き')!.samples.some((v, i) => v !== bank.entries.find(e => e.entry.alias === 'き')!.samples[i]), 'other cells still re-render');
+}
+
+console.log('both ends of the naturalness strength');
+{
+  // Strength 0 keeps the material's vowel but must still tell consonants apart: the synthetic
+  // burst and the CV formant transition stay. Measured over consonant + first 60 ms of vowel.
+  const aliases = ['か', 'た', 'ぱ', 'さ', 'は', 'な', 'ま', 'ら', 'が', 'だ', 'ば', 'ざ'];
+  const onsetDistances = (level: number) => {
+    const s = { ...settings, level };
+    const p = prepareTandoku(cup, undefined, s);
+    const feats = aliases.map(a => {
+      const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === a)!, s);
+      const c = r.phonemes.find(x => x.kind === 'consonant')!;
+      const v = r.phonemes.find(x => x.kind === 'vowel')!;
+      return spectrumFeatures(r.samples.subarray(c.start, v.start + Math.round(0.06 * 44100)), 44100);
+    });
+    const d: Array<[string, number]> = [];
+    for (let i = 0; i < aliases.length; i++) for (let j = i + 1; j < aliases.length; j++) d.push([aliases[i] + aliases[j], spectrumDistance(feats[i], feats[j])]);
+    return d.sort((a, b) => a[1] - b[1]);
+  };
+  const d0 = onsetDistances(0);
+  check(d0[0][1] > 4, `strength 0: the most alike consonant pair is still apart (${d0[0][0]} ${d0[0][1].toFixed(1)}; な/ま ${d0.find(x => x[0] === 'なま')![1].toFixed(1)})`);
+
+  // Strength 5 applies the vowel formants to the material, not beside it: the cup's own
+  // inharmonic partial (5.4 x F0) is still there between the harmonics.
+  const dft = (x: Float32Array, hz: number) => {
+    let re = 0;
+    let im = 0;
+    for (let i = 0; i < x.length; i++) {
+      const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (x.length - 1));
+      re += x[i] * w * Math.cos((2 * Math.PI * hz * i) / 44100);
+      im -= x[i] * w * Math.sin((2 * Math.PI * hz * i) / 44100);
+    }
+    return 10 * Math.log10(re * re + im * im + 1e-20);
+  };
+  const peak = (x: Float32Array, hz: number) => Math.max(...Array.from({ length: 13 }, (_, k) => dft(x, hz + k - 6)));
+  const s5 = { ...settings, level: 5 };
+  const r5 = renderTandokuEntry(prepareTandoku(cup, undefined, s5), JAPANESE_TANDOKU.find(e => e.alias === 'あ')!, s5);
+  const v5 = r5.phonemes.find(x => x.kind === 'vowel')!;
+  const steady = r5.samples.subarray(v5.start + Math.round(0.15 * 44100), v5.start + Math.round(0.45 * 44100));
+  const f0 = s5.targetHz;
+  const material = peak(steady, 5.4 * f0) - (peak(steady, 5 * f0) + peak(steady, 6 * f0)) / 2;
+  check(material > -25, `strength 5: the material's own partial is ${material.toFixed(1)} dB against the harmonics (texture kept)`);
 }
 
 if (failures > 0) {

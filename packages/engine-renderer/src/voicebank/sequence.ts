@@ -155,10 +155,13 @@ function crossfadeOut(x: Float32Array, n: number): void {
 
 /**
  * Below level 5, stop/affricate bursts take on the vowel source's own attack (a tap, a click),
- * so consonants keep the found sound's texture: level 0 = the source attack, 5 = synthetic burst.
+ * so consonants keep the found sound's texture: level 0 = half source attack, half synthetic
+ * burst (which carries k / t / p); level 5 = synthetic burst.
  */
 function blendSourceAttackIntoBurst(samples: Float32Array, segments: Array<{ kind: string; startSample: number; endSample: number }>, ctx: SequenceContext): void {
-  const amount = 1 - Math.max(0, Math.min(1, ctx.level / 5));
+  // At most half: the synthetic burst carries the place of articulation (k / t / p), so it
+  // never disappears entirely, even when the strength asks for the material as it is.
+  const amount = 0.5 * (1 - Math.max(0, Math.min(1, ctx.level / 5)));
   const attack = ctx.vowelSource.attack;
   if (amount <= 0 || attack.length < 8) return;
   for (const seg of segments) {
