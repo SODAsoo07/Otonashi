@@ -18,6 +18,7 @@ const HELP_TEXT = {
         items: [
           '파형 선택, 잘라내기, 페이드, 오토메이션, 파라메트릭 EQ를 한곳에서 처리합니다.',
           '복사한 오디오를 Mix 또는 Imprint로 현재 파일에 재적용할 수 있습니다.',
+          '오른쪽 패널의 피치 탭에서 파일을 목표 음고로 튜닝하고(여러 파일 일괄 가능), FRQ 탭에서 UTAU .frq를 저장합니다.',
           'Formant 패드와 Singer’s Formant로 모음감과 발성 위치를 미세 조정합니다.',
         ],
       },
@@ -36,10 +37,11 @@ const HELP_TEXT = {
         ],
       },
       simulator: {
-        title: '성도 시뮬레이터',
+        title: '성도',
         items: [
+          '오른쪽 위에서 시뮬레이터 화면과 자음·모음 생성 화면을 전환합니다. 두 화면은 같은 성도 상태를 공유합니다.',
           '성도 파라미터와 타임라인 키프레임으로 발음 모션을 직접 설계합니다.',
-          'AI 발음 분석, 피치 추출, 스펙트로그램 표시, 스튜디오/보코더 전송을 지원합니다.',
+          '포먼트 분석, 피치 추출, 스펙트로그램 표시, 스튜디오/보코더 전송을 지원합니다.',
           '노이즈 소스와 글로털 소스를 분리 제어해 호흡감과 공명 특성을 조정할 수 있습니다.',
         ],
       },
@@ -81,6 +83,7 @@ const HELP_TEXT = {
         items: [
           'Edit waveform regions with trim, cut, fades, automation, and parametric EQ.',
           'Reuse copied audio with Mix or Imprint to layer texture onto the active file.',
+          'In the side panel, the Pitch tab tunes files to a target pitch (one or many at once) and the FRQ tab saves UTAU .frq files.',
           'Use the formant pad and Singer’s Formant controls for vowel color and placement.',
         ],
       },
@@ -99,10 +102,11 @@ const HELP_TEXT = {
         ],
       },
       simulator: {
-        title: 'Tract Simulator',
+        title: 'Vocal Tract',
         items: [
+          'Switch between the Simulator and Consonant & Vowel views at the top right. Both views share the same tract state.',
           'Design articulation with tract parameters and timeline keyframes.',
-          'Supports AI articulation analysis, pitch extraction, spectrogram display, and send-to-Studio/Vocoder.',
+          'Supports formant analysis, pitch extraction, spectrogram display, and send-to-Studio/Vocoder.',
           'Control glottis and breath sources separately for resonance and airflow detail.',
         ],
       },
@@ -144,6 +148,7 @@ const HELP_TEXT = {
         items: [
           '波形の範囲選択、カット、フェード、オートメーション、パラメトリック EQ をまとめて扱います。',
           'コピーした音声を Mix / Imprint で現在のファイルに再適用できます。',
+          '右パネルのピッチタブでファイルを目標の音高にチューニングし(複数一括も可)、FRQ タブで UTAU .frq を保存します。',
           'フォルマントパッドと Singer’s Formant で母音感や発声位置を細かく調整できます。',
         ],
       },
@@ -162,10 +167,11 @@ const HELP_TEXT = {
         ],
       },
       simulator: {
-        title: '声道シミュレーター',
+        title: '声道',
         items: [
+          '右上でシミュレーター画面と子音・母音生成画面を切り替えます。両画面は同じ声道の状態を共有します。',
           '声道パラメータとタイムラインのキーフレームで発音モーションを設計します。',
-          'AI 発音解析、ピッチ抽出、スペクトログラム表示、スタジオ/ボコーダー送信に対応します。',
+          'フォルマント分析、ピッチ抽出、スペクトログラム表示、スタジオ/ボコーダー送信に対応します。',
           '声門ソースと息成分を分けて制御し、共鳴と空気感を細かく調整できます。',
         ],
       },

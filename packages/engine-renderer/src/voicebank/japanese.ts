@@ -1,0 +1,59 @@
+import type { ConsonantFamily } from '../consonant/types.js';
+import type { JapaneseVowel } from '../consonant/vowels.js';
+
+/**
+ * Japanese standalone (単独音) CV list: one mora per file, with the allophones that change the
+ * consonant (し=sh, ち=ch, つ=ts, ひ=ç, ふ=ɸ, じ・ぢ=j, づ=z). Same moras as the sidecar's ja-cv export.
+ */
+export interface TandokuEntry {
+  /** oto.ini alias (hiragana). */
+  alias: string;
+  /** File stem, romaji. */
+  roman: string;
+  consonant: string | null;
+  vowel: JapaneseVowel | null;
+  /** 50-sound grid row, for row playback in the UI ('a', 'ka', ... 'n'). */
+  row: string;
+}
+
+type Row = [row: string, consonants: Array<string | null>, aliases: string[], romans: string[]];
+
+const VOWELS: JapaneseVowel[] = ['a', 'i', 'u', 'e', 'o'];
+
+const ROWS: Row[] = [
+  ['a', [null, null, null, null, null], ['あ', 'い', 'う', 'え', 'お'], ['a', 'i', 'u', 'e', 'o']],
+  ['ka', ['k', 'k', 'k', 'k', 'k'], ['か', 'き', 'く', 'け', 'こ'], ['ka', 'ki', 'ku', 'ke', 'ko']],
+  ['sa', ['s', 'sh', 's', 's', 's'], ['さ', 'し', 'す', 'せ', 'そ'], ['sa', 'shi', 'su', 'se', 'so']],
+  ['ta', ['t', 'ch', 'ts', 't', 't'], ['た', 'ち', 'つ', 'て', 'と'], ['ta', 'chi', 'tsu', 'te', 'to']],
+  ['na', ['n', 'n', 'n', 'n', 'n'], ['な', 'に', 'ぬ', 'ね', 'の'], ['na', 'ni', 'nu', 'ne', 'no']],
+  ['ha', ['h', 'ç', 'ɸ', 'h', 'h'], ['は', 'ひ', 'ふ', 'へ', 'ほ'], ['ha', 'hi', 'fu', 'he', 'ho']],
+  ['ma', ['m', 'm', 'm', 'm', 'm'], ['ま', 'み', 'む', 'め', 'も'], ['ma', 'mi', 'mu', 'me', 'mo']],
+  ['ra', ['r', 'r', 'r', 'r', 'r'], ['ら', 'り', 'る', 'れ', 'ろ'], ['ra', 'ri', 'ru', 're', 'ro']],
+  ['ga', ['g', 'g', 'g', 'g', 'g'], ['が', 'ぎ', 'ぐ', 'げ', 'ご'], ['ga', 'gi', 'gu', 'ge', 'go']],
+  ['za', ['z', 'j', 'z', 'z', 'z'], ['ざ', 'じ', 'ず', 'ぜ', 'ぞ'], ['za', 'ji', 'zu', 'ze', 'zo']],
+  ['da', ['d', 'j', 'z', 'd', 'd'], ['だ', 'ぢ', 'づ', 'で', 'ど'], ['da', 'di', 'du', 'de', 'do']],
+  ['ba', ['b', 'b', 'b', 'b', 'b'], ['ば', 'び', 'ぶ', 'べ', 'ぼ'], ['ba', 'bi', 'bu', 'be', 'bo']],
+  ['pa', ['p', 'p', 'p', 'p', 'p'], ['ぱ', 'ぴ', 'ぷ', 'ぺ', 'ぽ'], ['pa', 'pi', 'pu', 'pe', 'po']],
+];
+
+export const JAPANESE_TANDOKU: TandokuEntry[] = [
+  ...ROWS.flatMap(([row, consonants, aliases, romans]) =>
+    VOWELS.map((vowel, k) => ({ alias: aliases[k], roman: romans[k], consonant: consonants[k], vowel, row }))),
+  { alias: 'や', roman: 'ya', consonant: 'y', vowel: 'a', row: 'ya' },
+  { alias: 'ゆ', roman: 'yu', consonant: 'y', vowel: 'u', row: 'ya' },
+  { alias: 'よ', roman: 'yo', consonant: 'y', vowel: 'o', row: 'ya' },
+  { alias: 'わ', roman: 'wa', consonant: 'w', vowel: 'a', row: 'wa' },
+  // Modern を is pronounced o.
+  { alias: 'を', roman: 'wo', consonant: null, vowel: 'o', row: 'wa' },
+  { alias: 'ん', roman: 'nn', consonant: null, vowel: null, row: 'n' },
+];
+
+/** Consonant-to-vowel RMS ratio (dB) a healthy entry stays within, by family (excluding closures). */
+export const LEVEL_RATIO_RANGE: Record<ConsonantFamily, [number, number]> = {
+  'voiceless-stop': [-30, 3],
+  'voiced-stop': [-30, 3],
+  'voiceless-fricative': [-28, 0],
+  'voiced-fricative': [-24, 0],
+  affricate: [-26, 2],
+  sonorant: [-16, 2],
+};

@@ -4,6 +4,13 @@ import { Settings2, AudioLines, Activity, Wand2, Mic2, Wind, Waves, Download, Up
 import { useLanguage } from '../contexts/LanguageContext';
 import { AudioFile, AdvTrack, LarynxParams, LiveTractState, EQBand } from '../types';
 import { AudioUtils } from '../utils/audioUtils';
+import { renderTract, type TractConsonantSegment, type TractFrame, type TractRenderParams, type TractRenderSources, type TractSourceSpec, type TractSpecConsonant } from '../packages/engine-renderer/src/web/tractRender';
+import { KOREAN_CODAS, KOREAN_ONSETS } from '../packages/engine-renderer/src/consonant/presets-ko';
+import { toEqBandParams } from '../packages/engine-renderer/src/web/types';
+import { generateNoise } from '../packages/engine-renderer/src/noise';
+import { createPrng, type Prng } from '../packages/engine-renderer/src/oscillator';
+import { randomSeed } from '../packages/engine-renderer/src/random';
+import { sampleKeyframeTrack } from '../packages/engine-renderer/src/keyframes';
 import ParametricEQ from './ParametricEQ';
 import FormantAnalyzer from './FormantAnalyzer';
 import TractVisualizer from './TractVisualizer';
@@ -30,7 +37,9 @@ const ADVANCED_TRACT_TEXT = {
         eq: 'EQ',
         vowelPresets: '모음 프리셋',
         semiVowel: '반모음',
-        aiAnalyzer: 'AI 발음 분석',
+        aiAnalyzer: '포먼트 분석',
+        viewSim: '시뮬레이터',
+        viewVowel: '자음·모음 생성',
         pitchAnalysis: '피치 분석',
         analyzeFilePlaceholder: '분석할 파일 선택',
         sensitivity: '민감도',
@@ -69,7 +78,9 @@ const ADVANCED_TRACT_TEXT = {
         eq: 'EQ',
         vowelPresets: 'Vowel Presets',
         semiVowel: 'Semi-vowel',
-        aiAnalyzer: 'AI Pronunciation Analyzer',
+        aiAnalyzer: 'Formant Analyzer',
+        viewSim: 'Simulator',
+        viewVowel: 'Consonant & Vowel',
         pitchAnalysis: 'Pitch Analysis',
         analyzeFilePlaceholder: 'Select a file to analyze',
         sensitivity: 'Sensitivity',
@@ -108,7 +119,9 @@ const ADVANCED_TRACT_TEXT = {
         eq: 'EQ',
         vowelPresets: '母音プリセット',
         semiVowel: '半母音',
-        aiAnalyzer: 'AI 発音分析',
+        aiAnalyzer: 'フォルマント分析',
+        viewSim: 'シミュレーター',
+        viewVowel: '子音・母音生成',
         pitchAnalysis: 'ピッチ分析',
         analyzeFilePlaceholder: '解析するファイルを選択',
         sensitivity: '感度',
@@ -301,40 +314,10 @@ const normalizeSynthBlend = (blend: Partial<SynthBlend> | null | undefined): Syn
     };
 };
 
-const createNoiseBuffer = (ctx: AudioContext | OfflineAudioContext, length: number, preset: NoisePreset): AudioBuffer => {
+/** Live-preview noise; a fresh seed each time unless one is given. Offline renders go through renderTract. */
+const createNoiseBuffer = (ctx: AudioContext | OfflineAudioContext, length: number, preset: NoisePreset, prng: Prng = createPrng(randomSeed())): AudioBuffer => {
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-
-    if (preset === 'pink') {
-        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-        for (let i = 0; i < length; i++) {
-            const white = Math.random() * 2 - 1;
-            b0 = 0.99886 * b0 + white * 0.0555179;
-            b1 = 0.99332 * b1 + white * 0.0750759;
-            b2 = 0.96900 * b2 + white * 0.1538520;
-            b3 = 0.86650 * b3 + white * 0.3104856;
-            b4 = 0.55000 * b4 + white * 0.5329522;
-            b5 = -0.7616 * b5 - white * 0.0168980;
-            const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
-            b6 = white * 0.115926;
-            data[i] = Math.max(-1, Math.min(1, pink * 0.11));
-        }
-        return buffer;
-    }
-
-    if (preset === 'brown') {
-        let last = 0;
-        for (let i = 0; i < length; i++) {
-            const white = Math.random() * 2 - 1;
-            last = (last + 0.02 * white) / 1.02;
-            data[i] = Math.max(-1, Math.min(1, last * 3.5));
-        }
-        return buffer;
-    }
-
-    for (let i = 0; i < length; i++) {
-        data[i] = Math.random() * 2 - 1;
-    }
+    buffer.copyToChannel(generateNoise(length, preset, prng), 0);
     return buffer;
 };
 
@@ -370,15 +353,6 @@ const createDefaultAdvTracks = (
         { id: 'consonant', name: labels.consonant, group: 'edit', color: '#38bdf8', points: [{ t: 0, v: 0 }], min: 0, max: consonantLabels.length - 1, interpolation: 'linear' },
         { id: 'coda', name: labels.coda, group: 'edit', color: '#0ea5e9', points: [{ t: 0, v: 0 }], min: 0, max: VOWEL_CODA_LIST.length - 1, interpolation: 'linear' },
     ];
-};
-
-// Cubic Interpolation (Catmull-Rom Spline)
-const cubicHermite = (p0: number, p1: number, p2: number, p3: number, t: number) => {
-    const a = 2 * p0 - 5 * p1 + 4 * p2 - p3;
-    const b = -p0 + 3 * p1 - 3 * p2 + p3;
-    const c = p2 - p0;
-    const d = 2 * p1;
-    return 0.5 * (a * t * t * t + b * t * t + c * t + d);
 };
 
 const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab }) => {
@@ -432,7 +406,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     const [showGhost, setShowGhost] = useState(true);
     const spectrogramCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const tractStateInputRef = useRef<HTMLInputElement | null>(null);
-    const isVowelPage = preferredSidebarTab === 'vowel';
+    // The former 'Tract Sim' and 'Tract C/V' tabs are now two views of this one tab.
+    const [isVowelPage, setIsVowelPage] = useState(preferredSidebarTab === 'vowel');
 
     const [eqBands, setEqBands] = useState<EQBand[]>([
         { id: 1, type: 'highpass', freq: 80, gain: 0, q: 0.7, on: true },
@@ -465,6 +440,11 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
 
     const [advTracks, setAdvTracks] = useState<AdvTrack[]>(() => createDefaultAdvTracks(language));
 
+    const getValueAtTime = useCallback((trackId: string, t: number, tracks: AdvTrack[] = advTracks) => {
+        const track = tracks.find(tr => tr.id === trackId);
+        return track ? sampleKeyframeTrack(track, t) : 0;
+    }, [advTracks]);
+
     useEffect(() => {
         setAdvTracks(prev => {
             const consonantMax = Math.max(0, vowelConsonantLabels.length - 1);
@@ -496,6 +476,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     const liveAudioRef = useRef<any>(null);
     const animRef = useRef<number | null>(null);
     const lastRenderedRef = useRef<AudioBuffer | null>(null);
+    // One noise seed per session: the debounced preview, playback and saved file share the same noise.
+    const [tractSeed] = useState(randomSeed);
     const simStartTimeRef = useRef(0);
     const simPauseOffsetRef = useRef(0);
     const simPlaySourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -532,7 +514,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         setAdvTracks(newTracks);
         setGhostTracks(newTracks);
         setShowGhost(true);
-        commitChange('AI 발음 분석 적용');
+        commitChange('포먼트 분석 적용');
     };
 
     const handlePitchExtraction = () => {
@@ -758,37 +740,6 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             return next;
         });
     }, [syncPitchTrackIfDefault]);
-
-    const getValueAtTime = useCallback((trackId: string, t: number, tracks: AdvTrack[] = advTracks) => {
-        const track = tracks.find(tr => tr.id === trackId);
-        if (!track) return 0;
-        const pts = track.points;
-        if (pts.length === 0) return track.min;
-        if (t <= pts[0].t) return pts[0].v;
-        if (t >= pts[pts.length - 1].t) return pts[pts.length - 1].v;
-
-        if (track.interpolation === 'curve') {
-            let i = 0;
-            while (i < pts.length - 1 && pts[i + 1].t < t) i++;
-            const p0 = i > 0 ? pts[i - 1] : pts[i];
-            const p1 = pts[i];
-            const p2 = pts[i + 1];
-            const p3 = i < pts.length - 2 ? pts[i + 2] : pts[i + 1];
-            const range = p2.t - p1.t;
-            if (range === 0) return p1.v;
-            const tLocal = (t - p1.t) / range;
-            return Math.max(track.min, Math.min(track.max, cubicHermite(p0.v, p1.v, p2.v, p3.v, tLocal)));
-        }
-        else {
-            for (let i = 0; i < pts.length - 1; i++) {
-                if (t >= pts[i].t && t <= pts[i + 1].t) {
-                    const ratio = (t - pts[i].t) / (pts[i + 1].t - pts[i].t);
-                    return pts[i].v + (pts[i + 1].v - pts[i].v) * ratio;
-                }
-            }
-        }
-        return pts[0].v;
-    }, [advTracks]);
 
     const blendTract = useCallback((base: LiveTractState, overlay: ConsonantTractOverlay, weight: number): LiveTractState => {
         if (!overlay || weight <= 0) return base;
@@ -1098,106 +1049,42 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
     }, [startLivePreview, stopLivePreview, updateLiveAudio, manualPitch, manualGender, commitChange]);
 
-    const renderAdvancedAudio = useCallback(async () => {
+    /** Samples the timeline into the serializable render params (curves, segments) plus the audio it needs. */
+    const buildTractRenderInput = useCallback((): { params: TractRenderParams; sources: TractRenderSources } | null => {
         if (!audioContext) return null;
-        const sr = audioContext.sampleRate;
-        const len = Math.max(1, Math.floor(sr * advDuration));
-        const offline = new OfflineAudioContext(1, len, sr);
         const getV = (id: string, t: number) => getValueAtTime(id, t);
+        const sources: TractRenderSources = { consonantBuffers: customConsonantNoiseBuffers };
 
-        let sNode: AudioNode;
-        const sourceNodes: AudioScheduledSourceNode[] = [];
-        const pitchOscillators: OscillatorNode[] = [];
+        let source: TractSourceSpec;
         if (tractSourceType === 'file' && tractSourceFileId) {
             const f = files.find(f => f.id === tractSourceFileId);
             if (f?.buffer) {
-                const b = offline.createBufferSource(); b.buffer = f.buffer; b.loop = larynxParams.loopOn; sNode = b;
-                sourceNodes.push(b);
+                source = { kind: 'file', loop: larynxParams.loopOn };
+                sources.sourceBuffer = f.buffer;
             } else {
-                const osc = offline.createOscillator(); osc.type = 'sawtooth'; sNode = osc;
-                sourceNodes.push(osc);
-                pitchOscillators.push(osc);
+                source = { kind: 'sawtooth' };
             }
         } else {
-            const blend = getBlendForWaveform(synthWaveform, synthBlend);
-            const blendBus = offline.createGain();
-            blendBus.gain.value = 1;
-            const blendNoiseBuffer = createNoiseBuffer(offline, Math.max(1, Math.floor(sr * advDuration)), larynxParams.noisePreset);
-            (Object.keys(blend) as BlendWave[]).forEach(w => {
-                const weight = blend[w];
-                if (weight <= 0.0001) return;
-                const wg = offline.createGain();
-                wg.gain.value = weight;
-                if (w === 'noise') {
-                    const noiseSrc = offline.createBufferSource();
-                    noiseSrc.buffer = blendNoiseBuffer;
-                    noiseSrc.loop = true;
-                    noiseSrc.connect(wg);
-                    sourceNodes.push(noiseSrc);
-                } else {
-                    const osc = offline.createOscillator();
-                    osc.type = w;
-                    osc.connect(wg);
-                    sourceNodes.push(osc);
-                    pitchOscillators.push(osc);
-                }
-                wg.connect(blendBus);
-            });
-            sNode = blendBus;
+            source = { kind: 'blend', blend: getBlendForWaveform(synthWaveform, synthBlend) };
         }
 
-        if (pitchOscillators.length > 0) {
-            const pitchTrack = advTracks.find(t => t.id === 'pitch');
-            if (pitchTrack && pitchTrack.points.length > 0) {
-                const pitchSteps = 100;
-                for (let i = 0; i <= pitchSteps; i++) {
-                    const t = i / pitchSteps;
-                    const val = getValueAtTime('pitch', t);
-                    pitchOscillators.forEach(osc => osc.frequency.linearRampToValueAtTime(val, t * advDuration));
-                }
-            }
-        }
+        const pitchTrack = advTracks.find(t => t.id === 'pitch');
+        const pitchCurve = pitchTrack && pitchTrack.points.length > 0
+            ? Array.from({ length: 101 }, (_, i) => getValueAtTime('pitch', i / 100))
+            : null;
 
-        let nNode: AudioBufferSourceNode;
+        let noiseFile: TractRenderParams['noiseFile'] = null;
         if (larynxParams.noiseSourceType === 'file' && larynxParams.noiseSourceFileId) {
             const f = files.find(f => f.id === larynxParams.noiseSourceFileId);
             if (f?.buffer) {
-                nNode = offline.createBufferSource(); nNode.buffer = f.buffer; nNode.loop = larynxParams.loopOn;
-            } else {
-                const buffer = createNoiseBuffer(offline, Math.max(1, Math.floor(sr * advDuration)), larynxParams.noisePreset);
-                nNode = offline.createBufferSource(); nNode.buffer = buffer; nNode.loop = true;
+                noiseFile = { loop: larynxParams.loopOn };
+                sources.noiseBuffer = f.buffer;
             }
-        } else {
-            const buffer = createNoiseBuffer(offline, Math.max(1, Math.floor(sr * advDuration)), larynxParams.noisePreset);
-            nNode = offline.createBufferSource(); nNode.buffer = buffer; nNode.loop = true;
         }
 
-        const nG = offline.createGain();
-        const mG = offline.createGain();
-        const fG = offline.createGain();
-
-        const steps = 60;
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const time = t * advDuration;
-            // Scale the automation value by 0.25 to prevent clipping from filter resonance
-            mG.gain.linearRampToValueAtTime(getValueAtTime('gain', t) * 0.25, time);
-        }
-
-        const startFade = Math.max(0, advDuration - fadeOutDuration);
-        fG.gain.setValueAtTime(1, 0);
-        fG.gain.setValueAtTime(1, startFade);
-        fG.gain.linearRampToValueAtTime(0, advDuration);
-
-        const f1 = offline.createBiquadFilter(), f2 = offline.createBiquadFilter(), f3 = offline.createBiquadFilter(), nasF = offline.createBiquadFilter();
-        f1.type = 'peaking'; f1.Q.value = 4; f1.gain.value = 12 * simIntensity;
-        f2.type = 'peaking'; f2.Q.value = 4; f2.gain.value = 12 * simIntensity;
-        f3.type = 'peaking'; f3.Q.value = 4; f3.gain.value = 10 * simIntensity;
-        nasF.type = 'lowpass';
-
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            const time = t * advDuration;
+        const breathScale = (larynxParams.breathOn ? larynxParams.breathGain : 0) * BREATH_INTENSITY_SCALE;
+        const frames: TractFrame[] = Array.from({ length: 61 }, (_, i) => {
+            const t = i / 60;
             const baseTract: LiveTractState = {
                 x: getV('tongueX', t),
                 y: getV('tongueY', t),
@@ -1210,118 +1097,68 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                 const { overlay, strength } = resolveConsonantOverlay(t);
                 return overlay && strength > 0.001 ? blendTract(baseTract, overlay, strength) : baseTract;
             })() : baseTract;
+            return { tract, gender: getV('gender', t), breath: getV('breath', t) * breathScale, gain: getValueAtTime('gain', t) };
+        });
 
-            const gFactor = getV('gender', t);
-            const lF = 1.0 - (tract.lipLen * 0.3), lipF = 0.5 + (tract.lips * 0.5);
-            f1.frequency.linearRampToValueAtTime(Math.max(50, (200 + (1 - tract.y) * 600 - tract.throat * 50)) * lF * lipF * gFactor, time);
-            f2.frequency.linearRampToValueAtTime((800 + tract.x * 1400) * lF * lipF * gFactor, time);
-            f3.frequency.linearRampToValueAtTime((2000 + tract.lips * 1500) * lF * gFactor, time);
-            nasF.frequency.linearRampToValueAtTime(Math.max(400, 10000 - tract.nasal * 9000) * gFactor, time);
-            const breathV = getV('breath', t) * (larynxParams.breathOn ? larynxParams.breathGain : 0) * BREATH_INTENSITY_SCALE;
-            nG.gain.linearRampToValueAtTime(breathV, time);
-        }
-
-        const buildConsonantSegments = (trackId: 'consonant' | 'coda', labels: readonly string[], paramsMap: Record<string, ConsonantNoiseParams>) => {
+        const consonantSegments: TractConsonantSegment[] = [];
+        const specConsonants: TractSpecConsonant[] = [];
+        const addSegments = (trackId: 'consonant' | 'coda', labels: readonly string[], paramsMap: Record<string, ConsonantNoiseParams>) => {
             const track = advTracks.find(t => t.id === trackId);
-            if (!track || track.points.length < 2) return [];
+            if (!track || track.points.length < 2) return;
             const points = [...track.points].sort((a, b) => a.t - b.t);
-            const segments: Array<{ start: number; end: number; params: ConsonantNoiseParams; name: string; sourceBuffer?: AudioBuffer }> = [];
             for (let i = 0; i < points.length - 1; i++) {
                 const startT = Math.max(0, Math.min(1, points[i].t));
                 const endT = Math.max(0, Math.min(1, points[i + 1].t));
                 if (endT <= startT) continue;
-                const idx = Math.max(0, Math.min(Math.round(points[i].v), labels.length - 1));
-                const name = labels[idx];
+                const name = labels[Math.max(0, Math.min(Math.round(points[i].v), labels.length - 1))];
                 if (!name || name === '(none)') continue;
-                segments.push({
-                    start: startT * advDuration,
-                    end: endT * advDuration,
-                    params: paramsMap[name] || DEFAULT_CONSONANT_NOISE,
-                    name,
-                    sourceBuffer: trackId === 'consonant' ? customConsonantNoiseBuffers[name] : undefined,
+                const start = startT * advDuration;
+                const end = endT * advDuration;
+                const mid = advDuration > 0 ? Math.max(0, Math.min(1, ((start + end) * 0.5) / advDuration)) : 0;
+                // Built-in Korean consonants use the segment renderer (M1); custom ones keep their noise file.
+                const spec = trackId === 'consonant' ? KOREAN_ONSETS[name] : KOREAN_CODAS[name];
+                if (spec && !(trackId === 'consonant' && customConsonantNoiseBuffers[name])) {
+                    specConsonants.push({ start, end, role: trackId === 'consonant' ? 'onset' : 'coda', spec, gain: getValueAtTime('consonantGain', mid) });
+                    continue;
+                }
+                const params = paramsMap[name] || DEFAULT_CONSONANT_NOISE;
+                consonantSegments.push({
+                    start, end, freq: params.freq, bw: params.bw, attack: params.attack, release: params.release,
+                    gain: params.gain * getValueAtTime('consonantGain', mid),
+                    sourceName: trackId === 'consonant' ? name : undefined,
                 });
             }
-            return segments;
         };
+        addSegments('consonant', vowelConsonantLabels, CONSONANT_NOISE_PARAMS);
+        addSegments('coda', VOWEL_CODA_LIST, CODA_NOISE_PARAMS);
 
-        const consonantSegments = buildConsonantSegments('consonant', vowelConsonantLabels, CONSONANT_NOISE_PARAMS);
-        const codaSegments = buildConsonantSegments('coda', VOWEL_CODA_LIST, CODA_NOISE_PARAMS);
-        const hasConsonantSegments = consonantSegments.length > 0 || codaSegments.length > 0;
+        return {
+            params: {
+                sampleRate: audioContext.sampleRate,
+                durationSec: advDuration,
+                source,
+                noiseColor: larynxParams.noisePreset,
+                noiseFile,
+                frames,
+                pitchCurve,
+                intensity: simIntensity,
+                fadeOutSec: fadeOutDuration,
+                consonantSegments,
+                specConsonants,
+                eqBands: toEqBandParams(eqBands),
+                seed: tractSeed,
+            },
+            sources,
+        };
+    }, [audioContext, advDuration, advTracks, tractSourceType, tractSourceFileId, files, larynxParams, fadeOutDuration, synthWaveform, synthBlend, eqBands, getValueAtTime, simIntensity, consonantBoostOn, resolveConsonantOverlay, blendTract, customConsonantNoiseBuffers, vowelConsonantLabels, tractSeed]);
 
-        if (hasConsonantSegments) {
-            const scheduleSegment = (
-                seg: { start: number; end: number; params: ConsonantNoiseParams; sourceBuffer?: AudioBuffer },
-                gainFactor: number
-            ) => {
-                const segLen = Math.max(0.0005, seg.end - seg.start);
-                const attack = Math.min(seg.params.attack, segLen * 0.4);
-                const release = Math.min(seg.params.release, segLen * 0.4);
-                const sustainEnd = Math.max(seg.start + attack, seg.end - release);
-                const targetGain = Math.max(0, seg.params.gain * gainFactor);
-
-                const bpf = offline.createBiquadFilter();
-                bpf.type = 'bandpass';
-                bpf.frequency.setValueAtTime(seg.params.freq, seg.start);
-                bpf.Q.value = Math.max(0.001, seg.params.freq / Math.max(1, seg.params.bw));
-
-                const g = offline.createGain();
-                g.gain.setValueAtTime(0, 0);
-                g.gain.setValueAtTime(0, seg.start);
-                g.gain.linearRampToValueAtTime(targetGain, seg.start + attack);
-                g.gain.setValueAtTime(targetGain, sustainEnd);
-                g.gain.linearRampToValueAtTime(0, seg.end);
-
-                const src = offline.createBufferSource();
-                if (seg.sourceBuffer) {
-                    src.buffer = seg.sourceBuffer;
-                    src.loop = true;
-                } else {
-                    const segNoiseLength = Math.max(1, Math.floor(sr * Math.max(0.3, segLen + 0.05)));
-                    src.buffer = createNoiseBuffer(offline, segNoiseLength, 'white');
-                    src.loop = true;
-                }
-
-                src.connect(bpf);
-                bpf.connect(g);
-                g.connect(mG);
-                src.start(seg.start);
-                src.stop(Math.min(advDuration, seg.end + 0.03));
-            };
-
-            const getConsonantGainAt = (timeSec: number) => {
-                const tNorm = advDuration > 0 ? Math.max(0, Math.min(1, timeSec / advDuration)) : 0;
-                return getValueAtTime('consonantGain', tNorm);
-            };
-            consonantSegments.forEach(seg => scheduleSegment(seg, getConsonantGainAt((seg.start + seg.end) * 0.5)));
-            codaSegments.forEach(seg => scheduleSegment(seg, getConsonantGainAt((seg.start + seg.end) * 0.5)));
-        }
-
-        sNode.connect(mG);
-        nNode.connect(nG); nG.connect(f1);
-        mG.connect(fG);
-        fG.connect(f1); f1.connect(f2); f2.connect(f3); f3.connect(nasF);
-
-        let lastNode: AudioNode = nasF;
-        eqBands.forEach(b => {
-            if (b.on) {
-                const eq = offline.createBiquadFilter(); eq.type = b.type; eq.frequency.value = b.freq; eq.gain.value = b.gain; eq.Q.value = b.q;
-                lastNode.connect(eq); lastNode = eq;
-            }
-        });
-
-        lastNode.connect(offline.destination);
-        if (sourceNodes.length > 0) {
-            sourceNodes.forEach(node => node.start(0));
-        } else if ((sNode as any).start) {
-            (sNode as any).start(0);
-        }
-        nNode.start(0);
-
-        const renderedBuffer = await offline.startRendering();
-
+    const renderAdvancedAudio = useCallback(async () => {
+        const input = buildTractRenderInput();
+        if (!input) return null;
+        const renderedBuffer = await renderTract(input.params, input.sources);
         lastRenderedRef.current = renderedBuffer;
         return renderedBuffer;
-    }, [audioContext, advDuration, advTracks, tractSourceType, tractSourceFileId, files, larynxParams, fadeOutDuration, synthWaveform, synthBlend, eqBands, getValueAtTime, simIntensity, consonantBoostOn, resolveConsonantOverlay, blendTract, customConsonantNoiseBuffers]);
+    }, [buildTractRenderInput]);
 
     useEffect(() => {
         if (previewDebounceRef.current) window.clearTimeout(previewDebounceRef.current);
@@ -1547,6 +1384,23 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                     { label: modeGuideLabel, value: showGhost ? (language === 'ko' ? '켬' : language === 'ja' ? 'オン' : 'On') : (language === 'ko' ? '끔' : language === 'ja' ? 'オフ' : 'Off'), tone: showGhost ? 'emerald' : 'neutral' },
                 ]}
             />
+
+            <div className="mx-1 flex justify-end">
+                <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1" role="tablist">
+                    {([false, true] as const).map(vowelView => (
+                        <button
+                            key={String(vowelView)}
+                            role="tab"
+                            aria-selected={isVowelPage === vowelView}
+                            data-testid={vowelView ? 'tract-view-vowel' : 'tract-view-sim'}
+                            onClick={() => setIsVowelPage(vowelView)}
+                            className={`rounded-md px-3 py-1.5 text-xs font-black transition-colors ${isVowelPage === vowelView ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                        >
+                            {vowelView ? text.viewVowel : text.viewSim}
+                        </button>
+                    ))}
+                </div>
+            </div>
 
             {/* Top Section (Visualizer + Settings) */}
             {isVowelPage ? (

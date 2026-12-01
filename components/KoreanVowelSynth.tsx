@@ -2,6 +2,11 @@
 import { Play, Volume2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { LiveTractState } from '../types';
+import { generateNoise } from '../packages/engine-renderer/src/noise';
+import { createPrng } from '../packages/engine-renderer/src/oscillator';
+import { randomSeed } from '../packages/engine-renderer/src/random';
+import { KOREAN_ONSETS } from '../packages/engine-renderer/src/consonant/presets-ko';
+import { renderConsonant } from '../packages/engine-renderer/src/consonant/render';
 
 type NoisePreset = 'white' | 'pink' | 'brown';
 type BlendWave = 'sawtooth' | 'sine' | 'square' | 'noise';
@@ -292,41 +297,11 @@ const getCodaDurationMs = (jong: string | null, scale: number = 1) => {
   return Math.max(24, Math.round(base * scale));
 };
 
+/** Live-preview noise from the shared generator, with a fresh seed each time. */
 const createNoiseBuffer = (ctx: AudioContext, durationSec: number, preset: NoisePreset) => {
   const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-
-  if (preset === 'pink') {
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    for (let i = 0; i < length; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
-      b6 = white * 0.115926;
-      data[i] = Math.max(-1, Math.min(1, pink * 0.11));
-    }
-    return buffer;
-  }
-
-  if (preset === 'brown') {
-    let last = 0;
-    for (let i = 0; i < length; i++) {
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.02 * white) / 1.02;
-      data[i] = Math.max(-1, Math.min(1, last * 3.5));
-    }
-    return buffer;
-  }
-
-  for (let i = 0; i < length; i++) {
-    data[i] = Math.random() * 2 - 1;
-  }
+  buffer.copyToChannel(generateNoise(length, preset, createPrng(randomSeed())), 0);
   return buffer;
 };
 
@@ -507,6 +482,7 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playingRef = useRef(false);
   const nodesRef = useRef<PlayNodes | null>(null);
+  const consonantSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const timeoutIdsRef = useRef<number[]>([]);
   const lastTtsFramesRef = useRef<VowelSynthFrame[] | null>(null);
   const lastTtsDurationRef = useRef(0);
@@ -676,6 +652,10 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       }
       try { noiseSrc?.stop(audioContext.currentTime + 0.05); } catch { }
     }
+    consonantSourcesRef.current.forEach(src => {
+      try { src.stop(); } catch { }
+    });
+    consonantSourcesRef.current = [];
     nodesRef.current = null;
   }, [audioContext]);
 
@@ -793,14 +773,14 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
     clearTtsCache();
   };
 
-  const createVoiceChain = useCallback((): PlayNodes => {
-    const oscGain = audioContext.createGain();
+  const buildVoiceChain = useCallback((ctx: BaseAudioContext): PlayNodes => {
+    const oscGain = ctx.createGain();
     oscGain.gain.value = 0;
 
     const oscillators: OscillatorNode[] = [];
     let noiseVoice: AudioBufferSourceNode | undefined;
     if (baseVowelSourceType === 'custom' && customVowelBuffer) {
-      const src = audioContext.createBufferSource();
+      const src = ctx.createBufferSource();
       src.buffer = customVowelBuffer;
       src.loop = true;
       src.playbackRate.value = Math.max(0.25, Math.min(4, (manualPitch || basePitch) / basePitch));
@@ -809,13 +789,13 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       noiseVoice = src;
     } else if (resolvedWaveform === 'noise') {
       const noiseBuf = createNoiseBuffer(audioContext, 1.5, noisePreset);
-      noiseVoice = audioContext.createBufferSource();
+      noiseVoice = ctx.createBufferSource();
       noiseVoice.buffer = noiseBuf;
       noiseVoice.loop = true;
       noiseVoice.connect(oscGain);
       noiseVoice.start();
     } else {
-      const osc = audioContext.createOscillator();
+      const osc = ctx.createOscillator();
       osc.type = resolvedWaveform === 'sine' ? 'sine' : resolvedWaveform === 'square' ? 'square' : 'sawtooth';
       osc.frequency.value = manualPitch || basePitch;
       osc.connect(oscGain);
@@ -823,22 +803,22 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       oscillators.push(osc);
     }
 
-    const f1 = audioContext.createBiquadFilter();
+    const f1 = ctx.createBiquadFilter();
     f1.type = 'peaking';
     f1.Q.value = 0.2; f1.gain.value = 60;
-    const f2 = audioContext.createBiquadFilter();
+    const f2 = ctx.createBiquadFilter();
     f2.type = 'peaking';
     f2.Q.value = 0.4; f2.gain.value = 60;
-    const f3 = audioContext.createBiquadFilter();
+    const f3 = ctx.createBiquadFilter();
     f3.type = 'peaking';
     f3.Q.value = 0.8; f3.gain.value = 50;
-    const f4 = audioContext.createBiquadFilter();
+    const f4 = ctx.createBiquadFilter();
     f4.type = 'peaking';
     f4.Q.value = 1; f4.gain.value = 40;
-    const bef = audioContext.createBiquadFilter();
+    const bef = ctx.createBiquadFilter();
     bef.type = 'notch';
     bef.frequency.value = antiF; bef.Q.value = 0.2;
-    const lpf = audioContext.createBiquadFilter();
+    const lpf = ctx.createBiquadFilter();
     lpf.type = 'lowpass';
     lpf.frequency.value = cutoff; lpf.Q.value = 0.001;
 
@@ -849,15 +829,76 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
     oscGain.connect(f3);
     oscGain.connect(f4);
 
-    f1.connect(audioContext.destination);
-    f2.connect(audioContext.destination);
-    f3.connect(audioContext.destination);
-    f4.connect(audioContext.destination);
-    bef.connect(audioContext.destination);
-    lpf.connect(audioContext.destination);
+    f1.connect(ctx.destination);
+    f2.connect(ctx.destination);
+    f3.connect(ctx.destination);
+    f4.connect(ctx.destination);
+    bef.connect(ctx.destination);
+    lpf.connect(ctx.destination);
 
     return { oscillators, noiseVoice, oscGain, f1, f2, f3, f4, lpf, bef };
-  }, [audioContext, manualPitch, noisePreset, resolvedWaveform, baseVowelSourceType, customVowelBuffer]);
+  }, [manualPitch, noisePreset, resolvedWaveform, baseVowelSourceType, customVowelBuffer]);
+
+  const createVoiceChain = useCallback(() => buildVoiceChain(audioContext), [buildVoiceChain, audioContext]);
+
+  /**
+   * RMS (dBFS) of this synth's steady vowel at the given formants: the reference the segment
+   * renderer sets consonant levels against. Measured by rendering the same chain offline (0.3 s).
+   */
+  const vowelLevelCacheRef = useRef(new Map<string, number>());
+  const measureVowelRmsDb = useCallback(async (f1Target: number, f2Target: number): Promise<number> => {
+    const key = [resolvedWaveform, baseVowelSourceType, manualPitch, noisePreset, Math.round(f1Target / 10), Math.round(f2Target / 10)].join('|');
+    const cached = vowelLevelCacheRef.current.get(key);
+    if (cached !== undefined) return cached;
+    const sr = audioContext.sampleRate;
+    const offline = new OfflineAudioContext(1, Math.round(sr * 0.3), sr);
+    const nodes = buildVoiceChain(offline);
+    nodes.oscGain.gain.value = 0.002;
+    nodes.f1.frequency.value = f1Target;
+    nodes.f2.frequency.value = f2Target;
+    nodes.f3.frequency.value = f3;
+    nodes.f4.frequency.value = f4;
+    const rendered = (await offline.startRendering()).getChannelData(0);
+    let sum = 0;
+    const from = Math.round(sr * 0.15);
+    for (let i = from; i < rendered.length; i++) sum += rendered[i] * rendered[i];
+    const db = 10 * Math.log10(sum / Math.max(1, rendered.length - from) + 1e-12);
+    if (vowelLevelCacheRef.current.size > 64) vowelLevelCacheRef.current.clear();
+    vowelLevelCacheRef.current.set(key, db);
+    return db;
+  }, [audioContext, buildVoiceChain, resolvedWaveform, baseVowelSourceType, manualPitch, noisePreset]);
+
+  /**
+   * Plays a built-in Korean onset with the segment renderer (M1): the vowel is silenced, the
+   * rendered consonant plays, and the vowel starts as the consonant ends (as the tract render
+   * does). Returns false for consonants without a preset (custom ones keep the noise path).
+   */
+  const playSegmentConsonant = async (consonant: Consonant, f1Target: number, f2Target: number, onVowel: () => void): Promise<boolean> => {
+    const spec = KOREAN_ONSETS[consonant.recordAs || consonant.name];
+    if (!spec || consonant.customNoiseBuffer || !nodesRef.current) return false;
+    const chain = nodesRef.current;
+    chain.oscGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.004);
+    const vowelRmsDb = await measureVowelRmsDb(f1Target, f2Target);
+    if (nodesRef.current !== chain) return true;
+    const rendered = renderConsonant(spec, {
+      sampleRate: audioContext.sampleRate,
+      vowel: { f1: f1Target, f2: f2Target, f3, f4, f5: 4500, b1: 80, b2: 100, b3: 150, b4: 250, b5: 300 },
+      f0: manualPitch || basePitch,
+      vowelRmsDb,
+      seed: randomSeed(),
+    });
+    const buffer = audioContext.createBuffer(1, rendered.samples.length, rendered.sampleRate);
+    buffer.copyToChannel(rendered.samples, 0);
+    const src = audioContext.createBufferSource();
+    src.buffer = buffer;
+    src.connect(audioContext.destination);
+    src.start();
+    consonantSourcesRef.current.push(src);
+    src.onended = () => { consonantSourcesRef.current = consonantSourcesRef.current.filter(x => x !== src); };
+    const t = window.setTimeout(onVowel, (rendered.samples.length / rendered.sampleRate) * 1000);
+    timeoutIdsRef.current.push(t);
+    return true;
+  };
 
   const ensureAudioContext = async () => {
     if (audioContext.state === 'suspended') {
@@ -1025,6 +1066,11 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       return;
     }
 
+    if (await playSegmentConsonant(consonant, f1Target, f2Target, () => startVowelTransition(consonant, f1Target, f2Target, transitionMs))) {
+      scheduleJong();
+      return;
+    }
+
     if (consonant.customNoiseBuffer) {
       const freq = consonant.burstFreq || consonant.fricFreq || consonant.nasalFreq || 1800;
       const bw = consonant.burstBW || consonant.fricBW || 900;
@@ -1101,7 +1147,7 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
     scheduleJong();
   };
 
-  const playConsonantOnChain = (consonant: Consonant | null, f1Target: number, f2Target: number) => {
+  const playConsonantOnChain = async (consonant: Consonant | null, f1Target: number, f2Target: number) => {
     if (!nodesRef.current) return;
     const onsetDur = getConsonantOnsetDurationMs(consonant);
     const overlapMs = getConsonantOverlapMs(consonant);
@@ -1110,6 +1156,8 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       startVowelTransition(consonant, f1Target, f2Target, transitionMs);
       return;
     }
+
+    if (await playSegmentConsonant(consonant, f1Target, f2Target, () => startVowelTransition(consonant, f1Target, f2Target, transitionMs))) return;
 
     if (consonant.customNoiseBuffer) {
       const freq = consonant.burstFreq || consonant.fricFreq || consonant.nasalFreq || 1800;
@@ -1338,7 +1386,7 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
         setSelectedConsonantName(ev.consonant ? ev.consonant.name : null);
         setSelectedJongName(ev.jong || null);
         if (ev.consonant) {
-          playConsonantOnChain(ev.consonant, targetF1, targetF2);
+          void playConsonantOnChain(ev.consonant, targetF1, targetF2);
         } else {
           startVowelTransition(ev.consonant || null, startF1, startF2);
         }

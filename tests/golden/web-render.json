@@ -1,0 +1,127 @@
+{
+  "electron": "31.7.7",
+  "chrome": "126.0.6478.234",
+  "sampleRate": 44100,
+  "fingerprints": {
+    "classicConsonant.default": {
+      "length": 8820,
+      "hash": "fbfa4667659ea221",
+      "peak": 0.991205,
+      "rms": 0.214849
+    },
+    "classicConsonant.presetS": {
+      "length": 8379,
+      "hash": "cd5aa2d1a097c3bb",
+      "peak": 0.978288,
+      "rms": 0.222496
+    },
+    "classicConsonant.presetK": {
+      "length": 3793,
+      "hash": "b715dba63821ea3e",
+      "peak": 0.48395,
+      "rms": 0.049623
+    },
+    "classicConsonant.presetBPink": {
+      "length": 1235,
+      "hash": "bcb59d11bb5678a3",
+      "peak": 0.386075,
+      "rms": 0.056379
+    },
+    "classicConsonant.toneWithEq": {
+      "length": 8820,
+      "hash": "c623dbe8c185fef0",
+      "peak": 2.354171,
+      "rms": 0.378822
+    },
+    "pitchTune.upFifthHighQuality": {
+      "length": 14700,
+      "hash": "85ccb6c9dbd59a77",
+      "peak": 0.4,
+      "rms": 0.148241
+    },
+    "pitchTune.downOctaveHighQuality": {
+      "length": 44100,
+      "hash": "44ef3e76305f0c1e",
+      "peak": 0.4,
+      "rms": 0.148371
+    },
+    "pitchTune.upFifthLengthPreserve": {
+      "length": 22050,
+      "hash": "5abd208b58dc0f01",
+      "peak": 0.475615,
+      "rms": 0.146873
+    },
+    "cvMix.basic": {
+      "length": 48511,
+      "hash": "f93186a2a0f90c5a",
+      "peak": 0.48395,
+      "rms": 0.101862
+    },
+    "cvMix.stretchedShapedEq": {
+      "length": 59536,
+      "hash": "e2630cfb5af775f5",
+      "peak": 0.528976,
+      "rms": 0.095869
+    },
+    "studioChain.allSections": {
+      "length": 242550,
+      "hash": "e5049ed007b7fb88",
+      "peak": 0.944,
+      "rms": 0.055785
+    },
+    "studioChain.pitchedNoReverb": {
+      "length": 110250,
+      "hash": "84605c8cd84447a0",
+      "peak": 1.615233,
+      "rms": 0.163337
+    },
+    "studioChain.bypass": {
+      "length": 22050,
+      "hash": "857be60ef361ec7e",
+      "peak": 0.944,
+      "rms": 0.257974
+    },
+    "studioChain.levelCompensated": {
+      "length": 110250,
+      "hash": "022cc545cfd2b92b",
+      "peak": 0.807005,
+      "rms": 0.070032
+    },
+    "studioFormantFilter.default": {
+      "length": 22050,
+      "hash": "928b8427de516781",
+      "peak": 3.00237,
+      "rms": 0.68253
+    },
+    "tract.sweep": {
+      "length": 26460,
+      "hash": "c07fd2236fc71a3d",
+      "peak": 0.52928,
+      "rms": 0.155218
+    },
+    "tract.sweepBrownNoPitch": {
+      "length": 26460,
+      "hash": "d4a2620965a618df",
+      "peak": 0.759479,
+      "rms": 0.261585
+    },
+    "tract.withSegments": {
+      "length": 26460,
+      "hash": "e746903f0064fabd",
+      "peak": 0.529275,
+      "rms": 0.155286
+    },
+    "tract.fileSource": {
+      "length": 26460,
+      "hash": "2affd7606c7b6a04",
+      "peak": 0.286603,
+      "rms": 0.068744
+    },
+    "tract.specConsonants": {
+      "length": 26460,
+      "hash": "8f75529d9dd1586b",
+      "peak": 0.47395,
+      "rms": 0.121965
+    }
+  }
+}

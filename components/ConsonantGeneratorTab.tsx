@@ -4,6 +4,9 @@ import { Wand2, Play, Save, Sliders, Activity, Volume2, Mic2, FileAudio, Undo2, 
 import { useLanguage } from '../contexts/LanguageContext';
 import { AudioFile, EQBand } from '../types';
 import ParametricEQ from './ParametricEQ';
+import { renderClassicConsonant, type ClassicConsonantParams } from '../packages/engine-renderer/src/web/renderClassicConsonant';
+import { randomSeed } from '../packages/engine-renderer/src/random';
+import StructuredConsonantEditor from './consonant/StructuredConsonantEditor';
 
 interface ConsonantGeneratorTabProps {
     audioContext: AudioContext;
@@ -156,6 +159,11 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
 
     const [isPlaying, setIsPlaying] = useState(false);
     const [generatedBuffer, setGeneratedBuffer] = useState<AudioBuffer | null>(null);
+    // One seed per session: the waveform preview, playback and saved file share the same noise.
+    const [noiseSeed] = useState(randomSeed);
+    // M1: the segment-based editor is the default; this screen stays as "classic".
+    const [mode, setMode] = useState<'structured' | 'classic'>('structured');
+    const structuredShown = mode === 'structured';
     const [playheadTime, setPlayheadTime] = useState(0);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -249,130 +257,19 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     const handleRedo = () => { if (historyIndex < history.length - 1) { const n = historyIndex + 1; restoreState(history[n].state); setHistoryIndex(n); } };
     const commitChange = (label: string = "파라미터 변경") => saveHistory(label);
 
+    const buildRenderParams = (): ClassicConsonantParams => ({
+        durationMs: duration, attackMs: attack, decayMs: decay, sustain, releaseMs: release, gain,
+        noiseType, baseSource, sourceMix, voiceFreq, voiceWave,
+        hpFilter, lpFilter, bpFilter,
+        eqBands: eqBands.map(({ on, type, freq, q, gain: bandGain }) => ({ on, type, freq, q, gain: bandGain })),
+        transient: { on: transientOn, gain: transientGain, freq: transientFreq, decayMs: transientDecay },
+        seed: noiseSeed,
+    });
+
     const generateAudio = async () => {
         if (!audioContext) return null;
-
-        const totalDurationSec = duration / 1000;
-        const sr = audioContext.sampleRate;
-        const offline = new OfflineAudioContext(1, Math.ceil(totalDurationSec * sr), sr);
-        const finalMix = offline.createGain();
-
-        // 1. Transient (Burst) Generator
-        if (transientOn) {
-            const tDur = transientDecay / 1000;
-            const tBufSize = Math.ceil(tDur * sr);
-            const tBuf = offline.createBuffer(1, tBufSize, sr);
-            const tData = tBuf.getChannelData(0);
-
-            // Generate simple noise burst
-            for (let i = 0; i < tBufSize; i++) tData[i] = (Math.random() * 2 - 1);
-
-            const tSrc = offline.createBufferSource();
-            tSrc.buffer = tBuf;
-
-            // Color the burst
-            const tFilter = offline.createBiquadFilter();
-            tFilter.type = 'bandpass';
-            tFilter.frequency.value = transientFreq;
-            tFilter.Q.value = 1.0;
-
-            const tAmp = offline.createGain();
-            tAmp.gain.setValueAtTime(transientGain, 0);
-            tAmp.gain.exponentialRampToValueAtTime(0.01, tDur);
-
-            tSrc.connect(tFilter);
-            tFilter.connect(tAmp);
-            tAmp.connect(finalMix);
-            tSrc.start(0);
-        }
-
-        // 2. Main Body (Noise + Tone)
-        const sourceMixNode = offline.createGain();
-
-        if (baseSource === 'file') {
-            const file = files.find(f => f.id === selectedFileId);
-            if (file?.buffer) {
-                const src = offline.createBufferSource();
-                src.buffer = file.buffer;
-                src.connect(sourceMixNode);
-                src.start(0);
-            }
-        } else {
-            // Noise
-            if (sourceMix < 1.0) {
-                const bufferSize = sr * totalDurationSec;
-                const buffer = offline.createBuffer(1, bufferSize, sr);
-                const data = buffer.getChannelData(0);
-                if (noiseType === 'white') {
-                    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
-                } else {
-                    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-                    for (let i = 0; i < bufferSize; i++) {
-                        const white = Math.random() * 2 - 1;
-                        b0 = 0.99886 * b0 + white * 0.0555179;
-                        b1 = 0.99332 * b1 + white * 0.0750759;
-                        b2 = 0.96900 * b2 + white * 0.1538520;
-                        b3 = 0.86650 * b3 + white * 0.3104856;
-                        b4 = 0.55000 * b4 + white * 0.5329522;
-                        b5 = -0.7616 * b5 - white * 0.0168980;
-                        data[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
-                        data[i] *= 0.11; b6 = white * 0.115926;
-                    }
-                }
-                const noiseSrc = offline.createBufferSource(); noiseSrc.buffer = buffer;
-                const noiseGain = offline.createGain(); noiseGain.gain.value = 1.0 - sourceMix;
-                noiseSrc.connect(noiseGain); noiseGain.connect(sourceMixNode);
-                noiseSrc.start(0);
-            }
-            // Voice
-            if (sourceMix > 0.0) {
-                const osc = offline.createOscillator(); osc.type = voiceWave; osc.frequency.value = voiceFreq;
-                const oscGain = offline.createGain(); oscGain.gain.value = sourceMix;
-                osc.connect(oscGain); oscGain.connect(sourceMixNode);
-                osc.start(0);
-            }
-        }
-
-        // Filter Chain
-        let currentNode: AudioNode = sourceMixNode;
-        if (hpFilter.on) {
-            const f = offline.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hpFilter.freq; f.Q.value = hpFilter.q;
-            currentNode.connect(f); currentNode = f;
-        }
-        if (lpFilter.on) {
-            const f = offline.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lpFilter.freq; f.Q.value = lpFilter.q;
-            currentNode.connect(f); currentNode = f;
-        }
-        if (bpFilter.on) {
-            const f = offline.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = bpFilter.freq; f.Q.value = bpFilter.q;
-            currentNode.connect(f); currentNode = f;
-        }
-
-        const amp = offline.createGain();
-        const t0 = 0, tAtt = attack / 1000, tDec = decay / 1000, tRel = release / 1000;
-        const decayEndTime = t0 + tAtt + tDec;
-        const releaseStartTime = Math.max(decayEndTime, totalDurationSec - tRel);
-
-        amp.gain.setValueAtTime(0, t0);
-        amp.gain.linearRampToValueAtTime(gain, t0 + tAtt);
-        amp.gain.linearRampToValueAtTime(gain * sustain, decayEndTime);
-        amp.gain.setValueAtTime(gain * sustain, releaseStartTime);
-        amp.gain.linearRampToValueAtTime(0, totalDurationSec);
-
-        currentNode.connect(amp);
-        amp.connect(finalMix);
-
-        // Master EQ Chain
-        let eqNode: AudioNode = finalMix;
-        eqBands.forEach(b => {
-            if (b.on) {
-                const f = offline.createBiquadFilter(); f.type = b.type; f.frequency.value = b.freq; f.Q.value = b.q; f.gain.value = b.gain;
-                eqNode.connect(f); eqNode = f;
-            }
-        });
-
-        eqNode.connect(offline.destination);
-        return await offline.startRendering();
+        const sourceBuffer = baseSource === 'file' ? files.find(f => f.id === selectedFileId)?.buffer ?? null : null;
+        return await renderClassicConsonant(buildRenderParams(), { sampleRate: audioContext.sampleRate, sourceBuffer });
     };
 
     const handleGenerateAndPlay = useCallback(async () => {
@@ -397,11 +294,11 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     }, [isPlaying, generateAudio, audioContext]);
 
     useEffect(() => {
-        if (!isActive) return;
+        if (!isActive || structuredShown) return;
         const handleKey = (e: KeyboardEvent) => { if (e.code === 'Space') { e.preventDefault(); handleGenerateAndPlay(); } };
         window.addEventListener('keydown', handleKey);
         return () => window.removeEventListener('keydown', handleKey);
-    }, [isActive, handleGenerateAndPlay]);
+    }, [isActive, structuredShown, handleGenerateAndPlay]);
 
     const handleSave = async () => {
         const buf = generatedBuffer || await generateAudio();
@@ -470,13 +367,36 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
         </div>
     );
 
+    // Kept mounted while classic is shown so edits survive switching modes.
+    const structuredEditor = (
+        <div className="flex-1 flex-col min-h-0" style={{ display: structuredShown ? 'flex' : 'none' }}>
+            <StructuredConsonantEditor
+                audioContext={audioContext}
+                files={files}
+                onAddToRack={onAddToRack}
+                isActive={isActive && structuredShown}
+                monitorGainValue={monitorGainValue}
+                onSwitchToClassic={() => setMode('classic')}
+            />
+        </div>
+    );
     return (
-        <div className="flex-1 p-6 flex flex-col gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
+        <>
+        {structuredEditor}
+        {!structuredShown && <div className="flex-1 p-6 flex flex-col gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
             <div className="bg-white/60 rounded-3xl border border-slate-300 p-8 flex flex-col gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-4">
                     <div className="flex items-center gap-3">
                         <div className="p-2 bg-cyan-500 rounded-xl text-white shadow-lg shadow-cyan-200"><Wand2 size={24} /></div>
                         <h2 className="text-xl text-slate-800 tracking-tight font-black">{text.title}</h2>
+                        <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+                            <button data-testid="consonant-mode-structured" onClick={() => setMode('structured')} className="rounded-md px-3 py-1.5 text-xs font-black text-slate-500 hover:text-slate-800">
+                                {language === 'ko' ? '구조 모드' : language === 'ja' ? '構造モード' : 'Structured'}
+                            </button>
+                            <button data-testid="consonant-mode-classic" className="rounded-md bg-white px-3 py-1.5 text-xs font-black text-sky-700 shadow-sm">
+                                {language === 'ko' ? '클래식 모드' : language === 'ja' ? 'クラシックモード' : 'Classic'}
+                            </button>
+                        </div>
                     </div>
                     <div className="flex items-center gap-2 font-black">
                         <span className="text-xs text-slate-400 font-black mr-2 uppercase tracking-tight">{text.quickPresets}:</span>
@@ -597,7 +517,8 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                     </div>
                 </div>
             </div>
-        </div>
+        </div>}
+        </>
     );
 };
 

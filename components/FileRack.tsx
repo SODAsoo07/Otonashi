@@ -60,6 +60,13 @@ const FILE_RACK_TEXT = {
   },
 } as const;
 
+const UTAU_FORMAT_KEY = 'otonashi.fileRack.utauFormat';
+
+/** UTAU format is the default; a stored '0' means the user switched it off. */
+const readUtauFormatPreference = (): boolean => {
+  try { return localStorage.getItem(UTAU_FORMAT_KEY) !== '0'; } catch { return true; }
+};
+
 const FileRack: React.FC<FileRackProps> = ({
   files,
   activeFileId,
@@ -80,6 +87,14 @@ const FileRack: React.FC<FileRackProps> = ({
   const [tempName, setTempName] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isZipExporting, setIsZipExporting] = useState(false);
+  const [utauFormat, setUtauFormat] = useState<boolean>(readUtauFormatPreference);
+  const utauLabel = language === 'ko' ? 'UTAU 규격으로 저장 (44.1kHz 모노 16bit, 피크 정규화)' : language === 'ja' ? 'UTAU 規格で保存 (44.1kHz モノラル 16bit、ピーク正規化)' : 'Save in UTAU format (44.1kHz mono 16-bit, peak normalized)';
+
+  const toggleUtauFormat = () => {
+    const next = !utauFormat;
+    setUtauFormat(next);
+    try { localStorage.setItem(UTAU_FORMAT_KEY, next ? '1' : '0'); } catch { /* storage unavailable */ }
+  };
 
   const submitRename = (id: string) => {
     if (tempName.trim()) {
@@ -98,7 +113,7 @@ const FileRack: React.FC<FileRackProps> = ({
   const handleDownload = (e: React.MouseEvent, file: AudioFile) => {
     e.stopPropagation();
     const fileName = file.name.endsWith('.wav') ? file.name : `${file.name}.wav`;
-    AudioUtils.downloadWav(file.buffer, fileName);
+    AudioUtils.downloadWav(file.buffer, fileName, { utau: utauFormat });
   };
 
   const handleDownloadAllZip = async () => {
@@ -120,9 +135,11 @@ const FileRack: React.FC<FileRackProps> = ({
         return candidate;
       };
 
+      // UTAU format: one shared gain for the whole set, so relative levels between files survive.
+      const commonGain = utauFormat ? AudioUtils.utauCommonGain(files.map(file => file.buffer)) : undefined;
       for (const file of files) {
         const wavName = makeUniqueName(file.name.endsWith('.wav') ? file.name : `${file.name}.wav`);
-        const wavBlob = AudioUtils.bufferToWavBlob(file.buffer);
+        const wavBlob = utauFormat ? AudioUtils.bufferToUtauWavBlob(file.buffer, commonGain) : AudioUtils.bufferToWavBlob(file.buffer);
         zip.file(wavName, await wavBlob.arrayBuffer());
       }
 
@@ -208,6 +225,14 @@ const FileRack: React.FC<FileRackProps> = ({
             <ChevronLeft size={16} />
           </button>
           <span className="text-xs font-bold text-slate-600 uppercase tracking-wider font-black truncate">{text.title}</span>
+          <button
+            onClick={toggleUtauFormat}
+            aria-pressed={utauFormat}
+            title={utauLabel}
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-black transition ${utauFormat ? 'bg-sky-500 text-white' : 'bg-slate-200 text-slate-400 hover:text-slate-600'}`}
+          >
+            UTAU
+          </button>
         </div>
         <label className="cursor-pointer hover:bg-slate-300 p-1 rounded transition text-[#209ad6]" title={text.upload}>
           <Plus className="w-4 h-4" />

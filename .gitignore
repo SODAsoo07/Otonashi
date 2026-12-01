@@ -28,3 +28,7 @@ dist-ssr
 *.sw?
 /docs/openutau-integration
 /.code-review-graph
+
+# Engine and test build output
+dist-engine
+dist-test

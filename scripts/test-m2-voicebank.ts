@@ -1,0 +1,203 @@
+/**
+ * M2 engine: easy-mode pipeline from a found sound to a standalone-CV voicebank.
+ * Gate parts checked here: files UTAU/OpenUtau can load as they are, and 음원 점검 errors = 0.
+ */
+import {
+  DEFAULT_TANDOKU_SETTINGS,
+  JAPANESE_TANDOKU,
+  analyzeSource,
+  buildTandokuVoicebank,
+  checkVoicebank,
+  detectFundamentalPitch,
+  encodeShiftJis,
+  prepareTandoku,
+  renderTandokuEntry,
+  type MonoSource,
+  type TandokuSettings,
+} from '../packages/engine-renderer/src/index.js';
+
+let failures = 0;
+function check(condition: unknown, message: string): void {
+  if (condition) console.log(`  ok  ${message}`);
+  else {
+    failures += 1;
+    console.error(`  FAIL ${message}`);
+  }
+}
+
+const SR = 48000;
+
+/** A struck metal cup: 200 ms of silence, a click, then a 1 s inharmonic ring at 220 Hz that decays slowly. */
+function cupSource(): MonoSource {
+  const n = Math.round(SR * 1.4);
+  const x = new Float32Array(n);
+  const start = Math.round(SR * 0.2);
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  const partials = [[1, 1], [2.01, 0.5], [2.98, 0.3], [4.1, 0.2], [5.4, 0.1]];
+  for (let i = start; i < n; i++) {
+    const t = (i - start) / SR;
+    let v = 0;
+    for (const [mult, amp] of partials) v += amp * Math.sin(2 * Math.PI * 220 * mult * t);
+    v *= 0.35 * Math.exp(-t * 0.6);
+    if (t < 0.008) v += 0.5 * rnd() * (1 - t / 0.008);
+    x[i] = v;
+  }
+  return { samples: x, sampleRate: SR };
+}
+
+/** A dry click with no sustain. */
+function clickSource(): MonoSource {
+  const x = new Float32Array(Math.round(SR * 0.3));
+  for (let i = 0; i < SR * 0.01; i++) x[i + 2000] = Math.sin(i * 0.9) * Math.exp(-i / 60);
+  return { samples: x, sampleRate: SR };
+}
+
+const settings: TandokuSettings = { ...DEFAULT_TANDOKU_SETTINGS, name: 'test-cup' };
+const cup = cupSource();
+
+console.log('source analysis');
+{
+  const a = analyzeSource(cup.samples, SR);
+  check(Math.abs(a.start / SR - 0.2) < 0.02, `leading silence trimmed (audio starts at ${(a.start / SR).toFixed(3)} s)`);
+  check(a.sustained && a.stableEnd - a.stableStart > SR * 0.3, `steady stretch found (${((a.stableEnd - a.stableStart) / SR).toFixed(2)} s)`);
+  check(a.f0 !== null && Math.abs(a.f0 - 220) < 8, `pitch of the ring (${a.f0?.toFixed(1)} Hz)`);
+  check(a.attackEnd >= a.start && a.stableStart >= a.attackEnd + 0.03 * SR - 1, `the steady stretch starts after the attack (attack ${(a.attackEnd / SR).toFixed(3)} s, steady from ${(a.stableStart / SR).toFixed(3)} s)`);
+}
+
+const prepared = prepareTandoku(cup, undefined, settings);
+const t0 = Date.now();
+const bank = buildTandokuVoicebank(prepared, settings);
+const buildMs = Date.now() - t0;
+
+console.log('voicebank files');
+{
+  const n = JAPANESE_TANDOKU.length;
+  check(n === 71, `71 standalone entries (${n})`);
+  check(bank.files.length === n * 2 + 4, `wav + frq per entry plus oto.ini, character.txt, character.yaml, readme (${bank.files.length} files, built in ${buildMs} ms)`);
+  const wavs = bank.files.filter(f => f.path.endsWith('.wav'));
+  const headersOk = wavs.every(f => {
+    const v = new DataView(f.bytes.buffer, f.bytes.byteOffset, f.bytes.byteLength);
+    return String.fromCharCode(...f.bytes.subarray(0, 4)) === 'RIFF' && v.getUint16(22, true) === 1 && v.getUint32(24, true) === 44100 && v.getUint16(34, true) === 16;
+  });
+  check(headersOk, 'every wav is 44.1 kHz mono 16-bit');
+  check(new Set(bank.files.map(f => f.path)).size === bank.files.length, 'file names are unique');
+  check(wavs.every(f => /^[a-z]+\.wav$/.test(f.path)), 'wav names are plain romaji (safe on every OS and in ZIPs)');
+
+  const oto = bank.files.find(f => f.path === 'oto.ini')!.bytes;
+  const lines = Array.from(oto).reduce((c, b) => c + (b === 0x0a ? 1 : 0), 0);
+  check(lines === n, `oto.ini has one line per entry (${lines})`);
+  const firstLine = Array.from(oto.subarray(0, 8));
+  check(firstLine.join(',') === [0x61, 0x2e, 0x77, 0x61, 0x76, 0x3d, 0x82, 0xa0].join(','), 'oto.ini is Shift_JIS ("a.wav=" then あ = 82 A0)');
+  check(Array.from(encodeShiftJis('かん')).join(',') === '130,169,130,241', 'Shift_JIS encoder: か = 82 A9, ん = 82 F1');
+  const yaml = new TextDecoder().decode(bank.files.find(f => f.path === 'character.yaml')!.bytes);
+  check(yaml.includes('text_file_encoding: shift_jis'), 'character.yaml tells OpenUtau to read the text files as Shift_JIS');
+}
+
+console.log('음원 점검');
+{
+  for (const issue of bank.check.issues) console.log(`    ${issue.severity} ${issue.code} ${issue.alias ?? ''} ${issue.message}`);
+  check(bank.check.errors === 0, `no errors (${bank.check.errors} errors, ${bank.check.warnings} warnings)`);
+  const click = prepareTandoku(clickSource(), undefined, settings);
+  const clickBank = buildTandokuVoicebank(click, settings, JAPANESE_TANDOKU.slice(0, 6));
+  check(clickBank.check.issues.some(i => i.code === 'source-not-sustained'), 'a click with no sustain is flagged');
+  const ka = bank.entries.find(e => e.entry.alias === 'か')!;
+  const clipped = ka.samples.slice();
+  clipped[clipped.length >> 1] = 1;
+  const forced = checkVoicebank([{ alias: 'か', samples: clipped, sampleRate: 44100, phonemes: ka.phonemes, family: 'voiceless-stop', oto: ka.oto }], bank.analysis);
+  check(forced.issues.some(i => i.code === 'clipped' && i.severity === 'error'), 'a full-scale sample is an error');
+  const badOto = checkVoicebank([{ alias: 'か', samples: ka.samples, sampleRate: 44100, phonemes: ka.phonemes, family: 'voiceless-stop', oto: { ...ka.oto, overlapMs: ka.oto.preutterMs + 5 } }], bank.analysis);
+  check(badOto.issues.some(i => i.code === 'oto-invalid'), 'overlap after the preutterance is an error');
+}
+
+console.log('timing and oto');
+{
+  const ka = bank.entries.find(e => e.entry.alias === 'か')!;
+  const cons = ka.phonemes.find(p => p.kind === 'consonant')!;
+  const vowel = ka.phonemes.find(p => p.kind === 'vowel')!;
+  check(Math.abs(cons.start / 44100 - 0.15) < 0.001, `consonant starts after the 150 ms lead-in (${(cons.start / 44.1).toFixed(1)} ms)`);
+  check(vowel.start === cons.end, 'vowel boundary follows the consonant');
+  check(Math.abs(ka.oto.offsetMs - 140) < 0.2 && Math.abs(ka.oto.preutterMs - (vowel.start / 44.1 - 140)) < 0.2, `か oto: offset ${ka.oto.offsetMs} ms, preutterance ${ka.oto.preutterMs} ms at the vowel onset`);
+  const a = bank.entries.find(e => e.entry.alias === 'あ')!;
+  check(a.oto.preutterMs <= 10.1 && a.oto.overlapMs <= a.oto.preutterMs, `あ oto: preutterance ${a.oto.preutterMs} ms, overlap ${a.oto.overlapMs} ms`);
+  const nn = bank.entries.find(e => e.entry.alias === 'ん')!;
+  check(nn.phonemes.some(p => p.kind === 'moraic-nasal'), 'ん renders as a sustained nasal');
+  const shi = bank.entries.find(e => e.entry.alias === 'し')!;
+  check(shi.phonemes.find(p => p.kind === 'consonant')?.label === 'sh', 'し uses the sh allophone');
+}
+
+console.log('level slider and pitch');
+{
+  const renderVowelOf = (alias: string, level: number) => {
+    const r = renderTandokuEntry(prepared, JAPANESE_TANDOKU.find(e => e.alias === alias)!, { ...settings, level });
+    const v = r.phonemes.find(p => p.kind === 'vowel')!;
+    return r.samples.subarray(v.start + 4410, v.end - 4410);
+  };
+  const render = (level: number) => renderVowelOf('い', level);
+  /** Power in [lo, hi): absolute, since every vowel is normalized to the same RMS. */
+  const bandPower = (x: Float32Array, lo: number, hi: number) => {
+    let p = 0;
+    for (let hz = lo; hz < hi; hz += 25) {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < x.length; i++) {
+        re += x[i] * Math.cos((2 * Math.PI * hz * i) / 44100);
+        im -= x[i] * Math.sin((2 * Math.PI * hz * i) / 44100);
+      }
+      p += re * re + im * im;
+    }
+    return p;
+  };
+  const band = (x: Float32Array, lo: number, hi: number) => {
+    let inBand = 0;
+    let total = 0;
+    for (let hz = 100; hz < 8000; hz += 25) {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < x.length; i++) {
+        re += x[i] * Math.cos((2 * Math.PI * hz * i) / 44100);
+        im -= x[i] * Math.sin((2 * Math.PI * hz * i) / 44100);
+      }
+      const p = re * re + im * im;
+      total += p;
+      if (hz >= lo && hz < hi) inBand += p;
+    }
+    return inBand / total;
+  };
+  const rmsDb = (x: Float32Array) => 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / x.length);
+  const l0 = render(0);
+  const l5 = render(5);
+  // Vowel identity comes from the formants: at level 0 い and う are the same source; at level 5 い
+  // carries its F2 (~2.3 kHz) and う does not (う's F3 at 2.5 kHz stays outside the band).
+    const power = (alias: string, level: number) => bandPower(renderVowelOf(alias, level).subarray(0, 8192), 2200, 2400);
+  const i0 = power('い', 0), u0 = power('う', 0), i5 = power('い', 5), u5 = power('う', 5);
+  check(Math.abs(10 * Math.log10(i0 / u0)) < 6, `level 0: い and う are the same source in the F2 band (${(10 * Math.log10(i0 / u0)).toFixed(1)} dB apart)`);
+  check(10 * Math.log10(i5 / u5) > 10, `level 5: い has ${(10 * Math.log10(i5 / u5)).toFixed(1)} dB more energy than う around its F2 (2.2-2.4 kHz)`);
+  check(i5 > i0 * 10, `level 5 brings out い's F2 even from a sparse source (+${(10 * Math.log10(i5 / i0)).toFixed(1)} dB in 2.2-2.4 kHz)`);
+  check(Math.abs(rmsDb(l0) - rmsDb(l5)) < 1, `the slider changes timbre, not loudness (${rmsDb(l0).toFixed(1)} vs ${rmsDb(l5).toFixed(1)} dBFS)`);
+  const f0 = detectFundamentalPitch(l0, 44100);
+  check(f0 !== null && Math.abs(f0 / settings.targetHz - 1) < 0.03, `level 0 keeps the source but pitches it to the target (${f0?.toFixed(1)} Hz for ${settings.targetHz} Hz)`);
+}
+
+console.log('recipe: determinism and overrides');
+{
+  const again = buildTandokuVoicebank(prepareTandoku(cup, undefined, settings), settings);
+  const same = again.files.every((f, i) => f.path === bank.files[i].path && f.bytes.length === bank.files[i].bytes.length && f.bytes.every((b, k) => b === bank.files[i].bytes[k]));
+  check(same, 'the same recipe gives byte-identical files');
+  const ka = JAPANESE_TANDOKU.find(e => e.alias === 'か')!;
+  const sa = JAPANESE_TANDOKU.find(e => e.alias === 'さ')!;
+  const reroll: TandokuSettings = { ...settings, overrides: { か: { seed: 999 } } };
+  const kaA = renderTandokuEntry(prepared, ka, settings).samples;
+  const kaB = renderTandokuEntry(prepared, ka, reroll).samples;
+  const saA = renderTandokuEntry(prepared, sa, settings).samples;
+  const saB = renderTandokuEntry(prepared, sa, reroll).samples;
+  check(kaA.some((v, i) => v !== kaB[i]) && saA.every((v, i) => v === saB[i]), 're-rolling one cell changes only that cell');
+  const longer = renderTandokuEntry(prepared, ka, { ...settings, overrides: { か: { vowelMs: 800 } } });
+  check(longer.samples.length > kaA.length + 44100 * 0.25, 'a per-cell vowel length override applies');
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('\nall M2 voicebank checks passed');

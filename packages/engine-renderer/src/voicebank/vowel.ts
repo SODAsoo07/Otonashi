@@ -1,0 +1,169 @@
+import { Resonator, glottalSource } from '../consonant/render.js';
+import type { VowelFormants } from '../consonant/types.js';
+import { pitchShiftLengthPreservingPcm } from '../pitchShift.js';
+import type { SourceAnalysis } from './analysis.js';
+
+/**
+ * The vowel material prepared once per voicebank: the source's steady stretch, pitched to the
+ * target, ready to be looped to any length. Shared by every entry (pitch shifting is the costly part).
+ */
+export interface PreparedVowelSource {
+  sampleRate: number;
+  /** Pitched steady stretch, used as a loop. */
+  loop: Float32Array;
+  /** Pitched attack (onset to steady stretch), used for vowels sung without a consonant. */
+  attack: Float32Array;
+  /** Pitch the loop sits at: the target (unpitched sources are left as they are and labelled with it). */
+  f0: number;
+}
+
+export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalysis, targetHz: number): PreparedVowelSource {
+  const sr = analysis.sampleRate;
+  const ratio = analysis.f0 ? Math.max(0.25, Math.min(4, targetHz / analysis.f0)) : 1;
+  const shift = (x: Float32Array) => (Math.abs(ratio - 1) < 0.01 ? x.slice() : pitchShiftLengthPreservingPcm(x, sr, ratio));
+  return {
+    sampleRate: sr,
+    loop: flattenEnvelope(shift(samples.subarray(analysis.stableStart, analysis.stableEnd)), sr),
+    attack: shift(samples.subarray(analysis.start, analysis.stableStart)),
+    f0: targetHz,
+  };
+}
+
+/**
+ * Evens out a decaying or swelling loop (a ringing cup fades ~6 dB a second): divides by its
+ * 50 ms RMS envelope (boost capped at +12 dB), so a looped vowel holds a steady level.
+ */
+export function flattenEnvelope(x: Float32Array, sampleRate: number): Float32Array {
+  const hop = Math.max(1, Math.round(sampleRate * 0.05));
+  if (x.length < hop * 2) return x;
+  const frames: number[] = [];
+  for (let i = 0; i < x.length; i += hop) {
+    let s = 0;
+    const end = Math.min(x.length, i + hop);
+    for (let j = i; j < end; j++) s += x[j] * x[j];
+    frames.push(Math.sqrt(s / Math.max(1, end - i)));
+  }
+  const ref = Math.max(...frames);
+  if (ref <= 1e-9) return x;
+  const out = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    // Envelope sampled at frame centres, linearly interpolated.
+    const pos = Math.max(0, Math.min(frames.length - 1, i / hop - 0.5));
+    const k = Math.floor(pos);
+    const env = frames[k] + (frames[Math.min(frames.length - 1, k + 1)] - frames[k]) * (pos - k);
+    out[i] = x[i] * Math.min(4, ref / Math.max(env, ref / 4));
+  }
+  return out;
+}
+
+/** Loops `loop` to `length` samples with equal-power crossfades, starting at `offset` into the loop. */
+export function extendLoop(loop: Float32Array, length: number, sampleRate: number, offset = 0): Float32Array {
+  const out = new Float32Array(length);
+  if (loop.length === 0) return out;
+  const fade = Math.min(Math.round(sampleRate * 0.03), Math.floor(loop.length / 3));
+  if (fade < 2 || loop.length >= length + offset) {
+    for (let i = 0; i < length; i++) out[i] = loop[(offset + i) % loop.length];
+    return out;
+  }
+  // Each pass plays loop[0 .. L-fade) and crossfades its last `fade` samples into the next pass's start.
+  const period = loop.length - fade;
+  for (let i = 0; i < length; i++) {
+    const pos = (offset + i) % period;
+    if (pos < fade && offset + i >= period) {
+      const w = pos / fade;
+      const a = Math.cos((w * Math.PI) / 2);
+      const b = Math.sin((w * Math.PI) / 2);
+      out[i] = loop[period + pos] * a + loop[pos] * b;
+    } else {
+      out[i] = loop[pos];
+    }
+  }
+  return out;
+}
+
+export interface VowelRenderOptions {
+  durationMs: number;
+  formants: VowelFormants;
+  /** Inanimate-to-voice amount, 0..5: 0 keeps the source (pitch only), 5 applies the formants fully. */
+  level: number;
+  /** F2 (and a little F1) start here and glide to the vowel over `transitionMs` (CV transitions). */
+  locusF2?: number;
+  transitionMs?: number;
+  /** Start with the source's own attack instead of a short fade-in (vowels without a consonant). */
+  withAttack: boolean;
+  /** Loop start offset, so different entries don't all repeat the same cycle. */
+  loopOffset: number;
+  /** Output RMS (dBFS) of the steady part. */
+  rmsDb: number;
+}
+
+/**
+ * Vowel = pitched source loop, blended (amount = level / 5) with a "voiced" path: the loop plus
+ * a glottal pulse train that follows the loop's own envelope, through a Klatt cascade of F1-F4
+ * resonators (series, so formant peak heights follow the vowel as in natural speech). The
+ * pulses supply harmonics a sparse found sound lacks (a cup has no energy near an i's F2), so
+ * high levels read as a vowel while the dry path keeps the texture. Both paths are matched in
+ * loudness so the slider changes timbre, not volume.
+ */
+export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions): Float32Array {
+  const sr = source.sampleRate;
+  const length = Math.max(1, Math.round((o.durationMs / 1000) * sr));
+  const attack = o.withAttack ? source.attack : new Float32Array(0);
+  const body = extendLoop(source.loop, Math.max(0, length - attack.length), sr, o.loopOffset);
+  const dry = new Float32Array(length);
+  dry.set(attack.subarray(0, Math.min(attack.length, length)));
+  dry.set(body.subarray(0, length - Math.min(attack.length, length)), Math.min(attack.length, length));
+
+  const wetAmount = Math.max(0, Math.min(1, o.level / 5));
+  let out = dry;
+  if (wetAmount > 0) {
+    const f = o.formants;
+    const bws = [f.b1 * 1.5, f.b2 * 1.5, f.b3 * 1.5, f.b4 * 1.5];
+    const targets = [f.f1, f.f2, f.f3, f.f4];
+    const rs = targets.map((hz, k) => new Resonator(sr, hz, bws[k], 'dc'));
+    const transition = o.locusF2 !== undefined ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+    // Excitation: the loop plus envelope-following pulses, the pulses growing with the level.
+    const pulses = glottalSource(length, source.f0, sr);
+    const env = new Float32Array(length);
+    let e = 0;
+    const k = Math.exp(-1 / (0.01 * sr));
+    for (let i = 0; i < length; i++) env[i] = e = k * e + (1 - k) * Math.abs(dry[i]);
+    const rmsOf = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
+    const shaped = pulses.map((v, i) => v * env[i]);
+    const pulseGain = rmsOf(dry) / rmsOf(shaped);
+    const excitation = dry.map((v, i) => v * (1 - wetAmount) + pulseGain * shaped[i] * wetAmount);
+    const wet = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      if (transition > 0 && i <= transition && i % 16 === 0) {
+        const p = i / transition;
+        const ease = p * p * (3 - 2 * p);
+        rs[1].set(o.locusF2! + (f.f2 - o.locusF2!) * ease, bws[1]);
+        rs[0].set(f.f1 * (0.75 + 0.25 * ease), bws[0]);
+      }
+      let v = excitation[i];
+      for (let r = 0; r < 4; r++) v = rs[r].process(v);
+      wet[i] = v;
+    }
+    const level = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
+    const match = level(dry) / level(wet);
+    out = new Float32Array(length);
+    for (let i = 0; i < length; i++) out[i] = dry[i] * (1 - wetAmount) + wet[i] * match * wetAmount;
+  }
+
+  // Edges: short fade-in (unless the source attack is used) and a 30 ms fade-out.
+  const fadeIn = o.withAttack ? 0 : Math.round(sr * 0.005);
+  const fadeOut = Math.min(Math.round(sr * 0.03), Math.floor(length / 2));
+  for (let i = 0; i < fadeIn; i++) out[i] *= i / fadeIn;
+  for (let i = 0; i < fadeOut; i++) out[length - 1 - i] *= i / fadeOut;
+
+  // Loudness of the steady part (after the attack / transition) sets the output level.
+  const from = Math.min(length - 1, Math.max(attack.length, Math.round(sr * 0.06)));
+  let sum = 0;
+  for (let i = from; i < length - fadeOut; i++) sum += out[i] * out[i];
+  const rms = Math.sqrt(sum / Math.max(1, length - fadeOut - from));
+  if (rms > 1e-9) {
+    const g = Math.pow(10, o.rmsDb / 20) / rms;
+    for (let i = 0; i < length; i++) out[i] *= g;
+  }
+  return out;
+}

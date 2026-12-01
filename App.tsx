@@ -8,14 +8,12 @@ import ConsonantTab from './components/ConsonantTab';
 import AdvancedTractTab from './components/AdvancedTractTab';
 import ConsonantGeneratorTab from './components/ConsonantGeneratorTab';
 import VocoderTab from './components/VocoderTab';
-import MiscTab from './components/MiscTab';
-import FrqTab from './components/FrqTab';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
 import { AudioUtils } from './utils/audioUtils';
 import { LANGUAGE_LABELS } from './utils/translations';
 
-type TabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vowel' | 'vocoder' | 'misc' | 'frq';
+type TabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder';
 type HistoryState = {
     files: AudioFile[];
     activeFileId: string | null;
@@ -74,11 +72,16 @@ const createEmptyTabHistories = (): Record<TabId, TabHistory> => ({
     generator: { undo: [], redo: [] },
     consonant: { undo: [], redo: [] },
     sim: { undo: [], redo: [] },
-    vowel: { undo: [], redo: [] },
     vocoder: { undo: [], redo: [] },
-    misc: { undo: [], redo: [] },
-    frq: { undo: [], redo: [] },
 });
+
+const normalizeTabId = (value: unknown): TabId => {
+    // Tabs merged in M0: 'vowel' is now a view of 'sim'; 'misc' (pitch tuning) and 'frq' moved into the studio side panel.
+    if (value === 'vowel') return 'sim';
+    if (value === 'misc' || value === 'frq') return 'editor';
+    const tabIds: TabId[] = ['editor', 'generator', 'consonant', 'sim', 'vocoder'];
+    return tabIds.includes(value as TabId) ? value as TabId : 'editor';
+};
 
 const openAutosaveDb = (): Promise<IDBDatabase> => {
     return new Promise((resolve, reject) => {
@@ -191,11 +194,8 @@ const APP_TEXT = {
             editor: '스튜디오',
             generator: '자음 생성기',
             consonant: '자모음 합성기',
-            sim: '성도 시뮬레이터',
-            vowel: '성도 자음/모음 생성',
+            sim: '성도',
             vocoder: '보코더',
-            misc: '기타',
-            frq: 'FRQ',
         },
         undo: '현재 탭 작업 되돌리기',
         redo: '현재 탭 작업 다시 실행',
@@ -210,11 +210,8 @@ const APP_TEXT = {
             editor: 'Studio',
             generator: 'Consonant Gen',
             consonant: 'C-V Mixer',
-            sim: 'Tract Sim',
-            vowel: 'Tract C/V',
+            sim: 'Vocal Tract',
             vocoder: 'Vocoder',
-            misc: 'Misc',
-            frq: 'FRQ',
         },
         undo: 'Undo current tab',
         redo: 'Redo current tab',
@@ -229,11 +226,8 @@ const APP_TEXT = {
             editor: 'スタジオ',
             generator: '子音生成',
             consonant: 'C-V ミキサー',
-            sim: '声道シミュレーター',
-            vowel: '声道 子音/母音 生成',
+            sim: '声道',
             vocoder: 'ボコーダー',
-            misc: 'その他',
-            frq: 'FRQ',
         },
         undo: '現在のタブを元に戻す',
         redo: '現在のタブをやり直す',
@@ -278,10 +272,7 @@ const AppContent: React.FC = () => {
         { id: 'generator', label: text.tabs.generator },
         { id: 'consonant', label: text.tabs.consonant },
         { id: 'sim', label: text.tabs.sim },
-        { id: 'vowel', label: text.tabs.vowel },
         { id: 'vocoder', label: text.tabs.vocoder },
-        { id: 'misc', label: text.tabs.misc },
-        { id: 'frq', label: text.tabs.frq },
     ];
     const activeTabHistory = tabHistories[activeTab];
 
@@ -395,7 +386,7 @@ const AppContent: React.FC = () => {
         if (safeUi) setUiConfig(safeUi);
         setFiles(importedFiles);
         setActiveFileId(data.activeFileId ?? importedFiles[0]?.id ?? null);
-        setActiveTab(data.activeTab ?? 'editor');
+        setActiveTab(normalizeTabId(data.activeTab));
         setFileCounter(typeof data.fileCounter === 'number' ? data.fileCounter : Math.max(1, importedFiles.length + 1));
         setTabHistories(createEmptyTabHistories());
     }, []);
@@ -856,26 +847,19 @@ const AppContent: React.FC = () => {
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'consonant' ? 'flex' : 'none' }}>
                         <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'consonant'} monitorGainValue={monitorGainValue} />
                     </div>
-                    <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'sim' || activeTab === 'vowel' ? 'flex' : 'none' }}>
+                    <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'sim' ? 'flex' : 'none' }}>
                         <AdvancedTractTab
                             audioContext={audioContext}
                             files={files}
                             onAddToRack={addToRack}
-                            isActive={activeTab === 'sim' || activeTab === 'vowel'}
+                            isActive={activeTab === 'sim'}
                             monitorGainValue={monitorGainValue}
                             onSendToStudio={sendSimToStudio}
                             onSendToVocoder={sendSimToVocoder}
-                            preferredSidebarTab={activeTab === 'vowel' ? 'vowel' : undefined}
                         />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
                         <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'vocoder'} monitorGainValue={monitorGainValue} />
-                    </div>
-                    <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'misc' ? 'flex' : 'none' }}>
-                        <MiscTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={activeTab === 'misc'} monitorGainValue={monitorGainValue} />
-                    </div>
-                    <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'frq' ? 'flex' : 'none' }}>
-                        <FrqTab audioContext={audioContext} files={files} isActive={activeTab === 'frq'} />
                     </div>
                 </div>
             </main>
