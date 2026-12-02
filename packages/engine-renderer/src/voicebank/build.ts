@@ -247,7 +247,8 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   if (entry.coda) {
     // Batchim ("a k"): the vowel, then the coda (an unreleased closure or a held murmur).
     line.push({ kind: 'vowel', vowel: entry.vowel ?? 'a', ms: BATCHIM_VOWEL_MS, formants: entry.formants, korean: entry.korean, tract: o.tract });
-    line.push({ kind: 'consonant', id: entry.coda.id, spec: entry.coda.spec });
+    // A coda edited in advanced mode (override.consonant) replaces the list's.
+    line.push({ kind: 'consonant', id: entry.coda.id, spec: o.consonant ?? entry.coda.spec });
     line.push({ kind: 'rest', ms: settings.tailMs });
     return line;
   }
@@ -296,6 +297,8 @@ export interface VoicebankFile {
 
 export interface TandokuBuildResult {
   files: VoicebankFile[];
+  /** The same files made in slices with progress (for an export from the page); null when cancelled. */
+  filesAsync: (options?: BuildOptions) => Promise<VoicebankFile[] | null>;
   entries: Array<RenderedEntry & { oto: OtoEntry }>;
   /** Linear gain applied to every entry (loudest peak at -1 dBFS). */
   gain: number;
@@ -386,10 +389,12 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
 
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
+  const wavs = () => withOto.map(r => ({ stem: r.entry.roman, samples: r.samples }));
   return {
     get files() {
-      return (files ??= voicebankFiles(settings, withOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), withOto.map(r => r.oto), format));
+      return (files ??= voicebankFiles(settings, wavs(), withOto.map(r => r.oto), format));
     },
+    filesAsync: async (options?: BuildOptions) => files ?? (files = await voicebankFilesAsync(settings, wavs(), withOto.map(r => r.oto), format, options)),
     entries: withOto,
     gain,
     check,
@@ -427,13 +432,34 @@ export function voicebankFiles(
   oto: OtoEntry[],
   format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv',
 ): VoicebankFile[] {
+  return [...wavs.flatMap(w => wavFiles(settings, w)), ...metaFiles(settings, oto, format)];
+}
+
+/** voicebankFiles in slices, reporting progress (a Korean bank encodes 372 wavs); null when cancelled. */
+export async function voicebankFilesAsync(
+  settings: TandokuSettings,
+  wavs: Array<{ stem: string; samples: Float32Array }>,
+  oto: OtoEntry[],
+  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv',
+  options: BuildOptions = {},
+): Promise<VoicebankFile[] | null> {
+  const encoded = await renderSliced(wavs, w => wavFiles(settings, w), options);
+  return encoded ? [...encoded.flat(), ...metaFiles(settings, oto, format)] : null;
+}
+
+/** One recording's wav and frq. */
+function wavFiles(settings: TandokuSettings, w: { stem: string; samples: Float32Array }): VoicebankFile[] {
+  // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
+  const curve = detectPitchCurve(w.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
+  return [
+    { path: `${w.stem}.wav`, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [w.samples] }) },
+    { path: `${w.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) },
+  ];
+}
+
+/** oto.ini, character.txt / .yaml and the readme. */
+function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv'): VoicebankFile[] {
   const files: VoicebankFile[] = [];
-  for (const w of wavs) {
-    files.push({ path: `${w.stem}.wav`, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [w.samples] }) });
-    // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
-    const curve = detectPitchCurve(w.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
-    files.push({ path: `${w.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
-  }
   const meta = BANK_FORMATS[format];
   // Japanese banks stay Shift_JIS (classic UTAU); Korean ones are UTF-8 (OpenUtau, Hangul names).
   const sjis = meta.encoding !== 'utf-8';

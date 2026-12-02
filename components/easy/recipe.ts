@@ -14,6 +14,9 @@ export interface ConsonantEditRequest {
   token: number;
   alias: string;
   consonantId: string;
+  /** Shown instead of the alias / consonant id (a Korean cell: its Hangul syllable and jamo). */
+  label?: string;
+  consonantLabel?: string;
   vowel: JapaneseVowel;
   /** The cell's current consonant (override or preset, with its easy edits applied). */
   spec: ConsonantSpec;

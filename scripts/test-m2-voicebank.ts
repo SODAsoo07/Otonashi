@@ -831,6 +831,34 @@ console.log('sliced builds (page stays responsive) and bank gender');
     `a CVVC bank at gender x1.20 checks clean, seams included (${shifted.check.issues.length} issues)`);
 }
 
+console.log('batchim coda edits, files with progress');
+{
+  const st: TandokuSettings = { ...settings, level: 3 };
+  const p = prepareTandoku(cup, undefined, st);
+  // A batchim's coda edited in advanced mode (override.consonant) is the one rendered.
+  const an = KOREAN_TANDOKU.find(e => e.alias === 'a n')!;
+  const plain = renderTandokuEntry(p, an, st);
+  const louder = { ...an.coda!.spec, segments: an.coda!.spec.segments.map(sg => ({ ...sg, levelDb: sg.levelDb + 8 })) };
+  const edited = renderTandokuEntry(p, an, { ...st, overrides: { 'a n': { consonant: louder } } });
+  const codaDb = (r: typeof plain) => {
+    const c = r.phonemes.find(x => x.kind === 'consonant')!;
+    const x = r.samples.subarray(c.start, c.end);
+    return 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / x.length + 1e-20);
+  };
+  check(codaDb(edited) - codaDb(plain) > 6, `an edited ㄴ batchim is rendered (${(codaDb(edited) - codaDb(plain)).toFixed(1)} dB louder)`);
+
+  // Files made in slices (with progress) are the same files.
+  const bank = buildTandokuVoicebank(p, st, KOREAN_TANDOKU.slice(0, 40), {}, 'ko-cv');
+  let reported = 0;
+  const sliced = await bank.filesAsync({ onProgress: () => { reported++; } });
+  const direct = buildTandokuVoicebank(p, st, KOREAN_TANDOKU.slice(0, 40), {}, 'ko-cv').files;
+  check(!!sliced && sliced.length === direct.length && sliced.every((f, i) => f.path === direct[i].path && f.bytes.length === direct[i].bytes.length && f.bytes.every((b, k) => b === direct[i].bytes[k])) && reported > 0,
+    `files encoded in slices match the plain ones byte for byte (${sliced?.length} files, ${reported} progress reports)`);
+  const cvvc = buildCvvcVoicebank(p, st);
+  const cvvcSliced = await cvvc.filesAsync();
+  check(!!cvvcSliced && cvvcSliced.length === buildCvvcVoicebank(p, st).files.length && cvvcSliced.some(f => f.path === 'reclist.txt'), 'CVVC files in slices include the reclist');
+}
+
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);
   process.exit(1);

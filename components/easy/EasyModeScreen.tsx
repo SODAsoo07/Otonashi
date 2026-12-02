@@ -5,6 +5,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
   buildTandokuVoicebankAsync,
+  type BuildOptions,
   consonantLengthFactor,
   consonantLevelDb,
   consonantLoudnessMatchDb,
@@ -464,6 +465,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
+  /** Files encoded so far during an export (a Korean bank has 372 recordings). */
+  const [exportProgress, setExportProgress] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   // 음원 점검 panel open / folded, remembered in this browser.
   const [checkOpen, setCheckOpen] = useState<boolean>(() => {
@@ -490,11 +493,19 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelFile = files.find(f => f.id === recipe.vowelSourceId) ?? null;
   const consonantFile = files.find(f => f.id === recipe.consonantSourceId) ?? null;
 
+  // The tract tab keeps the render / live callbacks while it is open; they read the bank as it is
+  // now (a change made in easy mode meanwhile is heard there too).
+  const latestRef = useRef({ settings, prepared });
+  latestRef.current = { settings, prepared };
+
   /** Live sound for the tract tab: a looping steady vowel for one shape, through this bank's engine. */
-  const liveVowel = useCallback((vowel: string, korean: boolean) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => ({
-    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender * (settings.formantScale ?? 1), { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
-    sampleRate: UTAU_SAMPLE_RATE,
-  }), [prepared, settings.material, settings.vowelRmsDb, settings.vowelMode, settings.formantScale]);
+  const liveVowel = useCallback((vowel: string, korean: boolean) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => {
+    const { settings: st, prepared: p } = latestRef.current;
+    return {
+      samples: p ? renderLiveTractVowel(p.vowelSource, vowel, shape, gender * (st.formantScale ?? 1), { level, material: st.material, rmsDb: st.vowelRmsDb, mode: st.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
+      sampleRate: UTAU_SAMPLE_RATE,
+    };
+  }, []);
 
   /** Opens a bank vowel's shape (every cell and line that sings it) in the tract tab. */
   const openVowelInTract = (vowel: string) => {
@@ -517,6 +528,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       level: base.overrides[entry.alias]?.level ?? base.level,
       // Previewed on the vowel's own cell, without any edit of that cell's own vowel.
       render: (tract: CellTract, level: number) => {
+        const { settings: base, prepared } = latestRef.current;
+        if (!prepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
         const { tract: _own, ...own } = base.overrides[entry.alias] ?? {};
         const st = korean
           ? { ...base, koreanVowelTracts: { ...base.koreanVowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } }
@@ -597,16 +610,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       const r = await buildVcvVoicebank(p, settings, { signal, onProgress: (done, total) => setProgress([done, total]) });
       setProgress(null);
       if (!r) return null;
-      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: () => r.files };
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: async (_o?: BuildOptions) => r.files };
     }
     if (format === 'cvvc') {
       const r = await buildCvvcVoicebankAsync(p, settings, bakedAudio, undefined, { signal });
       if (!r) return null;
-      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: () => r.files };
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: r.filesAsync };
     }
     const r = await buildTandokuVoicebankAsync(p, settings, bankEntries, bakedAudio, bankLanguage === 'ko' ? 'ko-cv' : 'tandoku', { signal });
     if (!r) return null;
-    return { check: r.check, gain: r.gain, lines: [] as BankLine[], files: () => r.files };
+    return { check: r.check, gain: r.gain, lines: [] as BankLine[], files: r.filesAsync };
   };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
@@ -710,7 +723,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
       const zip = new JSZip();
       const folder = zip.folder(settings.name || `otonashi-${format}`)!;
-      for (const f of result.files()) folder.file(f.path, f.bytes);
+      const files = await result.files({ onProgress: (done, total) => setExportProgress([done, total]) });
+      if (!files) return;
+      for (const f of files) folder.file(f.path, f.bytes);
       folder.file('otonashi-easy-recipe.json', JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2));
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       const url = URL.createObjectURL(blob);
@@ -721,6 +736,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       URL.revokeObjectURL(url);
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -752,7 +768,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           disabled={!prepared || exporting}
           className="flex items-center gap-2 rounded-xl bg-slate-800 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
         >
-          {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? text.exporting : text.export}
+          {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${exportProgress[0]}/${exportProgress[1]}` : text.exporting) : text.export}
         </button>
       </div>
 
@@ -813,7 +829,12 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   key={l}
                   data-testid={`easy-language-${l}`}
                   aria-pressed={bankLanguage === l}
-                  onClick={() => { setSelected(null); onRecipeChange({ ...recipe, language: l }); }}
+                  onClick={() => {
+                    setSelected(null);
+                    // The default name follows the language (and format); a name the user typed stays.
+                    const defaultName = (lang: EasyBankLanguage) => lang === 'ko' ? 'otonashi-ko-cv' : `otonashi-${recipe.format ?? 'tandoku'}`;
+                    onRecipeChange({ ...recipe, language: l, settings: settings.name === defaultName(bankLanguage) ? { ...settings, name: defaultName(l) } : settings });
+                  }}
                   className={`rounded-md py-1.5 text-xs font-black ${bankLanguage === l ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   {text.bankLanguages[l]}
@@ -1130,18 +1151,23 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               )}
               {!o.baked && <Slider label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />}
               {!o.baked && <Slider label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />}
-              {!o.baked && selectedEntry.consonant && (
+              {!o.baked && (selectedEntry.consonant || selectedEntry.coda) && (
                 <button
                   data-testid="easy-cell-open-advanced"
                   onClick={() => {
                     const cellLevel = o.level ?? settings.level;
-                    const bankLengthFactor = consonantLengthFactor(settings, cellLevel);
+                    const coda = selectedEntry.coda;
+                    // A batchim's coda is not stretched with the bank's consonant length (it is held).
+                    const bankLengthFactor = coda ? 1 : consonantLengthFactor(settings, cellLevel);
                     const bankLevelDb = prepared ? consonantLevelDb(prepared, settings, cellLevel) : 0;
+                    const cellSpec = coda ? o.consonant ?? coda.spec : cellConsonantSpec(selectedEntry, o)!;
                     onOpenInAdvanced({
                       alias: selectedEntry.alias,
-                      consonantId: selectedEntry.consonant!,
+                      consonantId: coda ? coda.id : selectedEntry.consonant!,
+                      label: selectedEntry.label,
+                      consonantLabel: selectedEntry.label ? `${cellSpec.id}${coda ? ` ${text.batchim}` : ''}` : undefined,
                       vowel: selectedEntry.vowel ?? 'a',
-                      spec: withBankConsonant(cellConsonantSpec(selectedEntry, o)!, bankLengthFactor, bankLevelDb),
+                      spec: withBankConsonant(cellSpec, bankLengthFactor, bankLevelDb),
                       noiseSourceId: recipe.consonantSourceId,
                       voiceSourceId: recipe.vowelSourceId,
                       bankLengthFactor,
@@ -1173,6 +1199,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                       level: o.level ?? base.level,
                       live: liveVowel(key, !!korean),
                       render: (tract, level) => {
+                        const { settings: base, prepared } = latestRef.current;
+                        if (!prepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
                         const own = base.overrides[entry.alias] ?? {};
                         const st = { ...base, overrides: { ...base.overrides, [entry.alias]: { ...own, tract, level } } };
                         const r = renderTandokuEntry(prepared, entry, st);

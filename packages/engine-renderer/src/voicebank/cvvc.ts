@@ -10,6 +10,7 @@ import {
   nextTask,
   scaleConsonantBody,
   voicebankFiles,
+  voicebankFilesAsync,
   type BuildOptions,
   type PreparedTandoku,
   type RenderedEntry,
@@ -241,6 +242,8 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
 
 export interface CvvcBuildResult {
   files: VoicebankFile[];
+  /** The same files made in slices with progress; null when cancelled. */
+  filesAsync: (options?: BuildOptions) => Promise<VoicebankFile[] | null>;
   cv: Array<RenderedEntry & { oto: OtoEntry }>;
   lines: Array<RenderedLine & { otos: CvvcOto[] }>;
   /** Every oto entry in the bank: CV, "- CV", VC, VV, endings. */
@@ -363,16 +366,20 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
 
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
-  const makeFiles = () => {
-    const out = voicebankFiles(
-      settings,
-      [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))],
-      oto,
-      'cvvc',
-    );
-    // The recording list, for anyone re-recording or checking the bank by hand.
-    out.push({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
-    return out;
+  const wavs = () => [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))];
+  // The recording list, for anyone re-recording or checking the bank by hand.
+  const reclistFile = () => ({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
+  return {
+    get files() { return (files ??= [...voicebankFiles(settings, wavs(), oto, 'cvvc'), reclistFile()]); },
+    filesAsync: async (options?: BuildOptions) => {
+      if (files) return files;
+      const made = await voicebankFilesAsync(settings, wavs(), oto, 'cvvc', options);
+      return made ? (files = [...made, reclistFile()]) : null;
+    },
+    cv: cvWithOto,
+    lines,
+    oto,
+    gain,
+    check,
   };
-  return { get files() { return (files ??= makeFiles()); }, cv: cvWithOto, lines, oto, gain, check };
 }

@@ -212,9 +212,23 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // An easy-mode cell opened here: load its consonant, vowel and the bank's sources.
+  // An easy-mode cell opened here: load its consonant, vowel and the bank's sources. The editor's
+  // own edit of that consonant is put aside while the cell is open and comes back afterwards.
+  const stashedEditRef = useRef<{ id: string; spec: ConsonantSpec | undefined } | null>(null);
   useEffect(() => {
-    if (!editRequest) return;
+    if (!editRequest) {
+      const stash = stashedEditRef.current;
+      if (stash) {
+        setEdits(prev => {
+          const next = { ...prev };
+          if (stash.spec) next[stash.id] = stash.spec; else delete next[stash.id];
+          return next;
+        });
+        stashedEditRef.current = null;
+      }
+      return;
+    }
+    if (!stashedEditRef.current) stashedEditRef.current = { id: editRequest.consonantId, spec: edits[editRequest.consonantId] };
     setConsonantId(editRequest.consonantId);
     setVowel(editRequest.vowel);
     setEdits(prev => ({ ...prev, [editRequest.consonantId]: clone(editRequest.spec) }));
@@ -466,7 +480,7 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
         </div>
         {editRequest && (
           <div data-testid="structured-edit-request" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5">
-            <span className="text-xs font-black text-indigo-800">{text.editingCell(editRequest.alias, editRequest.consonantId)}</span>
+            <span className="text-xs font-black text-indigo-800">{text.editingCell(editRequest.label ?? editRequest.alias, editRequest.consonantLabel ?? editRequest.consonantId)}</span>
             <span className="flex gap-2">
               <button onClick={() => { stop(); onEditCancel?.(); }} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-black text-indigo-700">{text.editCancel}</button>
               <button
