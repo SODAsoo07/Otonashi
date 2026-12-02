@@ -82,11 +82,15 @@ export interface BakeRequest {
  */
 /** What the export holds: standalone CVs, CVs plus VC / VV / endings (M4), or VCV lines (M5). */
 export type EasyBankFormat = 'tandoku' | 'cvvc' | 'vcv';
+/** The bank's language: Japanese (all formats) or Korean (standalone CV for OpenUtau's KO CV). */
+export type EasyBankLanguage = 'ja' | 'ko';
 
 export interface EasyRecipe {
   schema: 'otonashi-easy-1';
   /** Missing in recipes saved before M4: standalone. */
   format?: EasyBankFormat;
+  /** Missing: Japanese. */
+  language?: EasyBankLanguage;
   /** Renderer the recipe was last rendered with; a mismatch means the sound may differ. */
   rendererVersion: string;
   vowelSourceId: string | null;
@@ -115,6 +119,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
     schema: 'otonashi-easy-1',
     rendererVersion: typeof r.rendererVersion === 'string' ? r.rendererVersion : 'unknown',
     format: r.format === 'cvvc' || r.format === 'vcv' ? r.format : 'tandoku',
+    language: r.language === 'ko' ? 'ko' : 'ja',
     vowelSourceId: typeof r.vowelSourceId === 'string' ? r.vowelSourceId : null,
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
     settings: { ...DEFAULT_TANDOKU_SETTINGS, ...r.settings, overrides: { ...(r.settings.overrides ?? {}) } },

@@ -1,6 +1,6 @@
 import { findConsonantPreset } from '../consonant/presets.js';
 import { glottalSource, renderConsonant } from '../consonant/render.js';
-import type { ConsonantSpec } from '../consonant/types.js';
+import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { rotatedNoise } from './texture.js';
 import { cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
@@ -14,7 +14,11 @@ export type Phoneme =
   | { kind: 'rest'; ms: number }
   | { kind: 'consonant'; id: string; spec?: ConsonantSpec }
   /** `tract`: the vowel as edited in the tract tab (keyframe ms from the vowel's start). */
-  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract }
+  /**
+   * `formants`: the vowel's own (another language's vowel; tract edits then don't apply);
+   * `glide`: a diphthong's starting formants, glided from as from a previous vowel.
+   */
+  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract; formants?: VowelFormants; glide?: VowelFormants }
   /** Moraic nasal ん: a sustained nasal murmur on the vowel source. */
   | { kind: 'moraic-nasal'; ms: number };
 
@@ -68,6 +72,8 @@ const OVERLAP_MS = 5;
 /** Vowel-to-vowel (and vowel-to-ん) crossfade, with a formant glide in the second vowel (M4). */
 export const VV_OVERLAP_MS = 40;
 const VV_GLIDE_MS = 70;
+/** A diphthong's on-glide (y-, w-, ㅢ), from its starting formants to the vowel. */
+const GLIDE_MS = 90;
 /** VC transition: the vowel's last stretch moves toward the consonant's place (M4). */
 const VC_TRANSITION_MS = 40;
 
@@ -82,8 +88,9 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   const voice = voicedExcitation(ctx.vowelSource, sr * 2);
   const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind'] }> = [];
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
-  const tractOf = (ph: Phoneme | undefined) => ph?.kind === 'vowel' ? ph.tract ?? ctx.vowelTracts?.[ph.vowel] : undefined;
+  const tractOf = (ph: Phoneme | undefined) => ph?.kind === 'vowel' && !ph.formants ? ph.tract ?? ctx.vowelTracts?.[ph.vowel] : undefined;
   const formantsOf = (ph: Phoneme & { kind: 'vowel' }, atMs: number) => {
+    if (ph.formants) return atMs <= 0 && ph.glide ? ph.glide : ph.formants;
     const tract = tractOf(ph);
     return tract ? cellTractFormantsAt(tract, ph.vowel)(atMs).formants : JAPANESE_VOWEL_FORMANTS[ph.vowel];
   };
@@ -127,15 +134,16 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const endLocus = nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
     const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
-    const fromFormants = prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? NASAL_FORMANTS : undefined;
+    const fromFormants = ph.glide ? ph.glide : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? NASAL_FORMANTS : undefined;
+    const startGlideMs = ph.glide ? GLIDE_MS : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
     const samples = renderVowel(ctx.vowelSource, {
       durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0),
-      formants: JAPANESE_VOWEL_FORMANTS[ph.vowel],
+      formants: ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel],
       level: ctx.level,
       material: ctx.material,
       locusF2: locus?.f2,
       fromFormants,
-      transitionMs: locus ? locus.ms * (ctx.transitionScale ?? 1) : fromFormants ? VV_GLIDE_MS * (ctx.transitionScale ?? 1) : undefined,
+      transitionMs: startGlideMs !== undefined ? startGlideMs * (ctx.transitionScale ?? 1) : undefined,
       endLocusF2: endLocus?.f2,
       endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
       withAttack: !afterConsonant && !afterVoiced,

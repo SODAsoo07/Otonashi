@@ -44,6 +44,31 @@ export function standaloneCvOto(filename: string, alias: string, phonemes: Phone
   };
 }
 
+/**
+ * Batchim ("a k", Korean KO CV): offset in the steady vowel, preutterance at the vowel-to-coda
+ * boundary. A stop coda (unreleased closure) ends just into the silence; a held ㄴ ㅁ ㅇ ㄹ
+ * murmur is the stretchable part, to near its end.
+ */
+export function batchimOto(filename: string, alias: string, phonemes: PhonemeBoundary[], sampleRate: number, sustained: boolean): OtoEntry {
+  const toMs = (samples: number) => (samples / sampleRate) * 1000;
+  const vowel = phonemes.find(p => p.kind === 'vowel');
+  const coda = phonemes.find(p => p.kind === 'consonant');
+  if (!vowel || !coda) throw new Error(`no vowel / coda in ${filename}`);
+  const b = toMs(coda.start);
+  const offset = Math.max(toMs(vowel.start) + 80, b - 160);
+  const preutter = b - offset;
+  const end = sustained ? toMs(coda.end) - 30 : b + 60;
+  return {
+    filename,
+    alias,
+    offsetMs: round1(offset),
+    consonantMs: round1(preutter + (sustained ? 60 : 30)),
+    cutoffMs: round1(-(end - offset)),
+    preutterMs: round1(preutter),
+    overlapMs: round1(Math.min(30, preutter / 3)),
+  };
+}
+
 export function otoLine(e: OtoEntry): string {
   return `${e.filename}=${e.alias},${e.offsetMs},${e.consonantMs},${e.cutoffMs},${e.preutterMs},${e.overlapMs}`;
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Dices, Download, Flame, Loader2, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, Loader2, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
 import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
@@ -19,10 +19,11 @@ import { buildCvvcVoicebank, cvvcReclist, cvvcRequiredAliases } from '../../pack
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from '../../packages/engine-renderer/src/voicebank/vcv';
 import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vowel';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
+import { KOREAN_CODA_LIST, KOREAN_ONSET_LIST, KOREAN_TANDOKU, KOREAN_VOWELS } from '../../packages/engine-renderer/src/voicebank/korean';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
-import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe, type TractCellEditRequest } from './recipe';
+import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
 import { defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
@@ -56,7 +57,7 @@ interface EasyModeScreenProps {
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 모음·소재 강도를 고르고, 들어보고, 일본어 단독음·CVVC 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 모음·소재 강도를 고르고, 들어보고, 일본어(단독음·CVVC·연속음)·한국어(단독음) 음원 ZIP을 받습니다.',
     vowelSource: '모음 소스 (필수)',
     consonantSource: '자음 소스 (선택)',
     none: '없음 (자음 프리셋 사용)',
@@ -72,6 +73,10 @@ const TEXT = {
     vowelShapesHint: '성도 탭에서 혀·입술로 모음 모양을 바꿉니다. 이 모음을 부르는 모든 칸과 CVVC·연속음 줄에 쓰입니다. 칸에서 따로 편집한 모음은 그 칸의 것이 쓰입니다.',
     vowelShapeEdited: '편집됨',
     format: '형식',
+    bankLanguage: '언어',
+    bankLanguages: { ja: '일본어', ko: '한국어' } as Record<EasyBankLanguage, string>,
+    koFormatHint: 'OpenUtau 한국어 CV 포네마이저(KO CV)용 단독음: 초성 19 × 모음 17 = 323개(ga, gga 등 로마자 별칭)와 받침 49개(a k, a n, a ng …). oto는 UTF-8입니다. 한국어 CVVC는 다음 단계에서 추가합니다.',
+    batchim: '받침',
     formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
     vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
@@ -147,7 +152,7 @@ const TEXT = {
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in a sound, pick vowel and material strengths, listen, and get a Japanese standalone-CV or CVVC voicebank ZIP.',
+    subtitle: 'Drop in a sound, pick vowel and material strengths, listen, and get a Japanese (standalone CV, CVVC, VCV) or Korean (standalone CV) voicebank ZIP.',
     vowelSource: 'Vowel source (required)',
     consonantSource: 'Consonant source (optional)',
     none: 'None (use consonant presets)',
@@ -163,6 +168,10 @@ const TEXT = {
     vowelShapesHint: 'Reshape a vowel with the tongue and lips in the tract tab. Used by every cell and CVVC / VCV line that sings it; a cell with its own vowel edit keeps its own.',
     vowelShapeEdited: 'edited',
     format: 'Format',
+    bankLanguage: 'Language',
+    bankLanguages: { ja: 'Japanese', ko: 'Korean' } as Record<EasyBankLanguage, string>,
+    koFormatHint: 'Standalone CV for OpenUtau\'s Korean CV phonemizer (KO CV): 19 onsets x 17 vowels = 323 cells (romanized aliases such as ga, gga) and 49 batchim (a k, a n, a ng ...). oto.ini is UTF-8. Korean CVVC comes next.',
+    batchim: 'Batchim',
     formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
     vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
@@ -238,7 +247,7 @@ const TEXT = {
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、母音・素材の強さを選び、聴いて、日本語単独音・CVVC の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、母音・素材の強さを選び、聴いて、日本語 (単独音・CVVC・連続音)・韓国語 (単独音) の音源 ZIP を受け取ります。',
     vowelSource: '母音ソース (必須)',
     consonantSource: '子音ソース (任意)',
     none: 'なし (子音プリセットを使用)',
@@ -254,6 +263,10 @@ const TEXT = {
     vowelShapesHint: '声道タブで舌・唇を使って母音の形を変えます。この母音を歌うすべてのマスと CVVC・連続音の行に使われます。マスで個別に編集した母音はそのマスのものが使われます。',
     vowelShapeEdited: '編集済み',
     format: '形式',
+    bankLanguage: '言語',
+    bankLanguages: { ja: '日本語', ko: '韓国語' } as Record<EasyBankLanguage, string>,
+    koFormatHint: 'OpenUtau の韓国語 CV フォネマイザー (KO CV) 用の単独音: 初声 19 × 母音 17 = 323 個 (ga, gga などのローマ字エイリアス) とパッチム 49 個 (a k, a n, a ng …)。oto.ini は UTF-8 です。韓国語 CVVC は次の段階で追加します。',
+    batchim: 'パッチム',
     formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
     vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
@@ -348,6 +361,20 @@ const GRID = ROW_ORDER.map(row => ({
   cells: VOWEL_COLUMNS.map(v => JAPANESE_TANDOKU.find(e => e.row === row && (e.vowel === v || (e.vowel === null && v === 'a'))) ?? null),
 }));
 
+/** Korean grid: one row per onset across the 17 vowels, then batchim rows (vowel x coda). */
+const KO_GRID = [
+  ...KOREAN_ONSET_LIST.map(o => ({
+    row: `ko-${o.jamo}`,
+    label: o.jamo,
+    cells: KOREAN_VOWELS.map(v => KOREAN_TANDOKU.find(e => e.row === `ko-${o.jamo}` && e.column === v.roman) ?? null),
+  })),
+  ...['a', 'eo', 'o', 'u', 'eu', 'i', 'e'].map(t => ({
+    row: `ko-batchim-${t}`,
+    label: t,
+    cells: KOREAN_CODA_LIST.map(c => KOREAN_TANDOKU.find(e => e.row === `ko-batchim-${t}` && e.column === c.roman) ?? null),
+  })),
+];
+
 /** Mono copy of a rack buffer (channels averaged). */
 const monoOf = (buffer: AudioBuffer) => {
   const out = new Float32Array(buffer.length);
@@ -378,11 +405,23 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [bank, setBank] = useState<{ check: VoicebankCheck; gain: number; lines: BankLine[] } | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [problemOnly, setProblemOnly] = useState(false);
-  const format: EasyBankFormat = recipe.format ?? 'tandoku';
+  const bankLanguage: EasyBankLanguage = recipe.language ?? 'ja';
+  // Korean has the standalone list only (for now).
+  const format: EasyBankFormat = bankLanguage === 'ko' ? 'tandoku' : recipe.format ?? 'tandoku';
+  const bankEntries = bankLanguage === 'ko' ? KOREAN_TANDOKU : JAPANESE_TANDOKU;
+  const grid = bankLanguage === 'ko' ? KO_GRID : GRID.map(g => ({ ...g, label: g.row }));
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  // 음원 점검 panel open / folded, remembered in this browser.
+  const [checkOpen, setCheckOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('otonashi-easy-check-open') !== '0'; } catch { return true; }
+  });
+  const toggleCheck = () => setCheckOpen(open => {
+    try { localStorage.setItem('otonashi-easy-check-open', open ? '0' : '1'); } catch { /* storage unavailable */ }
+    return !open;
+  });
   const [playing, setPlaying] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -492,7 +531,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       const r = buildCvvcVoicebank(p, settings, bakedAudio);
       return { ...r, lines: r.lines.map(l => ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) })) };
     }
-    return { ...buildTandokuVoicebank(p, settings, JAPANESE_TANDOKU, bakedAudio), lines: [] as BankLine[] };
+    return { ...buildTandokuVoicebank(p, settings, bankEntries, bakedAudio, bankLanguage === 'ko' ? 'ko-cv' : 'tandoku'), lines: [] as BankLine[] };
   };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
@@ -510,7 +549,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     }, 600);
     return () => { signal.cancelled = true; window.clearTimeout(t); setProgress(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prepared, settings, bakedAudio, format]);
+  }, [prepared, settings, bakedAudio, format, bankLanguage]);
 
   const issuesByAlias = useMemo(() => {
     const map = new Map<string, CheckIssue[]>();
@@ -571,7 +610,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   };
 
   const playRow = (row: string) => {
-    const entries = JAPANESE_TANDOKU.filter(e => e.row === row);
+    const entries = bankEntries.filter(e => e.row === row);
     const trimmed = entries.map(e => renderCell(e)).filter((r): r is NonNullable<typeof r> => !!r).map(r => {
       const start = Math.max(0, Math.round(((settings.leadMs - 10) / 1000) * UTAU_SAMPLE_RATE));
       const end = r.samples.length - Math.round((settings.tailMs / 1000) * UTAU_SAMPLE_RATE);
@@ -619,7 +658,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     await onUploadFiles(dropped);
   };
 
-  const selectedEntry = JAPANESE_TANDOKU.find(e => e.alias === selected) ?? null;
+  const selectedEntry = bankEntries.find(e => e.alias === selected) ?? null;
   const o: EntryOverride = (selected && settings.overrides[selected]) || {};
   const bankIssues = (bank?.check.issues ?? []).filter(i => !i.alias);
   const pitchLabel = PITCH_OPTIONS.find(p => Math.abs(p.hz - settings.targetHz) < 0.5)?.label ?? `${settings.targetHz.toFixed(1)} Hz`;
@@ -692,6 +731,26 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </label>
 
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+            <span className="text-[11px] font-black text-slate-500">{text.bankLanguage}</span>
+            <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['ja', 'ko'] as EasyBankLanguage[]).map(l => (
+                <button
+                  key={l}
+                  data-testid={`easy-language-${l}`}
+                  aria-pressed={bankLanguage === l}
+                  onClick={() => { setSelected(null); onRecipeChange({ ...recipe, language: l }); }}
+                  className={`rounded-md py-1.5 text-xs font-black ${bankLanguage === l ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                >
+                  {text.bankLanguages[l]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {bankLanguage === 'ko' ? (
+            <p data-testid="easy-ko-format-hint" className="rounded-xl border border-slate-200 bg-white p-3 text-[10px] font-bold leading-snug text-slate-500">{text.koFormatHint}</p>
+          ) : (
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.format}</span>
             <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-100 p-1">
               {(['tandoku', 'cvvc', 'vcv'] as EasyBankFormat[]).map(f => (
@@ -713,6 +772,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </div>
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, LINE_COUNT[format], ALIAS_COUNT[format])}</p>
           </div>
+          )}
 
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.vowelMode}</span>
@@ -753,7 +813,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
-          {onOpenInTract && (
+          {onOpenInTract && bankLanguage === 'ja' && (
             <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
               <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
               <div className="grid grid-cols-5 gap-1.5">
@@ -840,8 +900,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </button>
 
           <div data-testid="easy-check" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-slate-700">{text.check}</span>
+            <div className="flex items-center justify-between gap-2">
+              <button data-testid="easy-check-toggle" aria-expanded={checkOpen} onClick={toggleCheck} className="flex items-center gap-1 text-xs font-black text-slate-700">
+                <ChevronDown size={14} className={`transition-transform ${checkOpen ? '' : '-rotate-90'}`} /> {text.check}
+              </button>
               {checking || analyzing ? (
                 <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : progress ? text.building(progress[0], progress[1]) : text.checking}</span>
               ) : bank ? (
@@ -855,10 +917,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 )
               ) : null}
             </div>
-            {bankIssues.map(i => (
+            {checkOpen && bankIssues.map(i => (
               <p key={i.code} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {text.sourceNotice[i.code] ?? i.message}</p>
             ))}
-            {(bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
+            {checkOpen && (bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
               <button key={k} onClick={() => setSelected(i.alias!)} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
                 {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
                 <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
@@ -871,10 +933,12 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           {!vowelFile ? (
             <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
           ) : (
-            <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white/70 p-4">
+            <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
               <p className="mb-2 text-[11px] font-bold text-slate-400">{text.cellHint}</p>
-              {GRID.map(({ row, cells }) => (
-                <div key={row} className="flex items-center gap-1.5">
+              {grid.map(({ row, label, cells }) => (
+                <React.Fragment key={row}>
+                {bankLanguage === 'ko' && row === 'ko-batchim-a' && <p className="pt-2 text-[11px] font-black text-slate-500">{text.batchim}</p>}
+                <div className="flex items-center gap-1.5">
                   <button
                     data-testid={`easy-row-${row}`}
                     title={text.rowPlay}
@@ -882,10 +946,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                     disabled={!prepared}
                     className="flex h-9 w-12 shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 text-[10px] font-black text-slate-500 hover:bg-slate-100 disabled:opacity-40"
                   >
-                    {playing === `row:${row}` ? <Square size={11} /> : <Play size={11} />} {row}
+                    {playing === `row:${row}` ? <Square size={11} /> : <Play size={11} />} {label}
                   </button>
                   {cells.map((entry, k) => {
-                    if (!entry) return <div key={k} className="h-9 flex-1" />;
+                    if (!entry) return <div key={k} className={`h-9 flex-1 ${bankLanguage === 'ko' ? 'min-w-[2.75rem]' : ''}`} />;
                     const issues = issuesByAlias.get(entry.alias) ?? [];
                     const tone = issues.some(i => i.severity === 'error') ? 'border-rose-400 bg-rose-50' : issues.length > 0 ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white';
                     const isSel = selected === entry.alias;
@@ -895,15 +959,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                         data-testid={`easy-cell-${entry.roman}`}
                         onClick={() => playCell(entry)}
                         disabled={!prepared}
-                        className={`relative h-9 flex-1 rounded-lg border text-sm font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${tone} ${isSel ? 'ring-2 ring-indigo-400' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
+                        title={entry.label ? entry.alias : undefined}
+                        className={`relative h-9 flex-1 rounded-lg border text-sm font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${bankLanguage === 'ko' ? 'min-w-[2.75rem]' : ''} ${tone} ${isSel ? 'ring-2 ring-indigo-400' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
                       >
-                        {entry.alias}
+                        {entry.label ?? entry.alias}
                         {settings.overrides[entry.alias] && !settings.overrides[entry.alias].baked && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
                         {settings.overrides[entry.alias]?.baked && <Flame data-testid={`easy-cell-baked-${entry.roman}`} size={11} className="absolute right-1 top-1 text-orange-500" />}
                       </button>
                     );
                   })}
                 </div>
+                </React.Fragment>
               ))}
             </div>
           )}
@@ -1000,7 +1066,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <Wand2 size={12} /> {text.openAdvanced}
                 </button>
               )}
-              {!o.baked && selectedEntry.vowel && prepared && onOpenInTract && (
+              {!o.baked && selectedEntry.vowel && !selectedEntry.formants && prepared && onOpenInTract && (
                 <button
                   data-testid="easy-cell-open-tract"
                   onClick={() => {

@@ -4,6 +4,7 @@ export * from './build.js';
 export * from './check.js';
 export * from './cvvc.js';
 export * from './japanese.js';
+export * from './korean.js';
 export * from './loudness.js';
 export * from './oto.js';
 export * from './sequence.js';

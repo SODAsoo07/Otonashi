@@ -36,6 +36,7 @@ import {
   buildCvvcVoicebank,
   cvvcReclist,
   renderCvvcLine,
+  KOREAN_TANDOKU,
   type CellTract,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -679,6 +680,71 @@ console.log('bank-wide vowel shapes (CVVC / VCV lines) and the live sound');
   const liveFeat = spectrumFeatures(loop, 44100);
   check(n === Math.round(0.4 * 44100) && jump <= step * 1.5 && spectrumDistance(liveFeat, iRef) < spectrumDistance(liveFeat, aRef),
     `live loop for い: ${n} samples, wrap jump ${jump.toFixed(4)} (largest step ${step.toFixed(4)}), ${spectrumDistance(liveFeat, iRef).toFixed(1)} from い`);
+}
+
+console.log('Korean standalone bank (OpenUtau KO CV)');
+{
+  // Aliases as KO CV looks them up: romanized CV, "{vowel} {coda}" batchim.
+  const aliases = KOREAN_TANDOKU.map(e => e.alias);
+  const expected = ['ga', 'gga', 'ka', 'a', 'wa', 'eui', 'jja', 'ssi', 'hwi', 'a k', 'a ng', 'eo l', 'eu m', 'i p', 'e t', 'o n'];
+  check(KOREAN_TANDOKU.length === 372 && new Set(aliases).size === 372 && expected.every(x => aliases.includes(x)),
+    `372 unique aliases (323 CV + 49 batchim), e.g. ${expected.slice(0, 9).join(' / ')} / "a k" / "a ng"`);
+  const labels = ['ga', 'gga', 'wa', 'eui'].map(x => KOREAN_TANDOKU.find(e => e.alias === x)?.label);
+  check(KOREAN_TANDOKU.find(e => e.alias === 'gga')!.label === '까' && KOREAN_TANDOKU.find(e => e.alias === 'eui')!.label === '의' && KOREAN_TANDOKU.find(e => e.alias === 'a ng')!.label === '앙',
+    `grid labels are the Hangul syllables (${labels.join(' ')} / 앙)`);
+
+  for (const level of [0, 3, 5]) {
+    const st: TandokuSettings = { ...settings, level, name: '테스트 음원' };
+    const p = prepareTandoku(cup, undefined, st);
+    const b = buildTandokuVoicebank(p, st, KOREAN_TANDOKU, {}, 'ko-cv');
+    const errors = b.check.issues.filter(i => i.severity === 'error');
+    check(errors.length === 0 && b.entries.length === 372, `strength ${level}: 372 entries, 음원 점검 errors ${errors.length} (${b.check.issues.length} issues)`);
+    if (level !== 5) continue;
+    const text = (path: string) => new TextDecoder().decode(b.files.find(f => f.path === path)!.bytes);
+    const yaml = text('character.yaml');
+    check(yaml.includes('default_phonemizer: OpenUtau.Plugin.Builtin.KoreanCVPhonemizer') && yaml.includes('text_file_encoding: utf-8') && text('character.txt').includes('name=테스트 음원') && text('oto.ini').includes('a_ng.wav=a ng,'),
+      'files: KO CV phonemizer, UTF-8 text with the Hangul name kept, batchim wavs as a_ng.wav');
+
+    const feat = (alias: string, fromMs: number, toMs: number) => {
+      const r = b.entries.find(e => e.entry.alias === alias)!;
+      const v = r.phonemes.find(x => x.kind === 'vowel')!;
+      return spectrumFeatures(r.samples.subarray(v.start + Math.round(fromMs * 44.1), v.start + Math.round(toMs * 44.1)), 44100);
+    };
+    const vowels = ['a', 'eo', 'o', 'u', 'eu', 'i', 'e'];
+    const vf = Object.fromEntries(vowels.map(v => [v, feat(v, 200, 350)]));
+    let closest = ['', Infinity] as [string, number];
+    for (let i = 0; i < vowels.length; i++) for (let j = i + 1; j < vowels.length; j++) {
+      const d = spectrumDistance(vf[vowels[i]], vf[vowels[j]]);
+      if (d < closest[1]) closest = [`${vowels[i]}/${vowels[j]}`, d];
+    }
+    check(closest[1] > 4, `strength 5: the seven monophthongs stay apart (closest ${closest[0]} ${closest[1].toFixed(1)})`);
+
+    // Diphthongs glide: ya starts near i and ends on a; wa starts near u.
+    const ya0 = feat('ya', 0, 40);
+    const ya1 = feat('ya', 200, 350);
+    check(spectrumDistance(ya0, vf.i) < spectrumDistance(ya0, vf.a) && spectrumDistance(ya1, vf.a) < spectrumDistance(ya1, vf.i),
+      `ㅑ glides from i (${spectrumDistance(ya0, vf.i).toFixed(1)}) to a (${spectrumDistance(ya1, vf.a).toFixed(1)})`);
+
+    // Lenis / tense / aspirated: three different onsets.
+    const onset = (alias: string) => {
+      const r = b.entries.find(e => e.entry.alias === alias)!;
+      const c = r.phonemes.find(x => x.kind === 'consonant')!;
+      const v = r.phonemes.find(x => x.kind === 'vowel')!;
+      return { feat: spectrumFeatures(r.samples.subarray(c.start, v.start + Math.round(0.06 * 44100)), 44100), ms: (v.start - c.start) / 44.1 };
+    };
+    const [ga, gga, ka] = ['ga', 'gga', 'ka'].map(onset);
+    check(spectrumDistance(ga.feat, gga.feat) > 3 && spectrumDistance(ga.feat, ka.feat) > 3 && spectrumDistance(gga.feat, ka.feat) > 3 && ka.ms > ga.ms,
+      `ㄱ/ㄲ/ㅋ differ (${spectrumDistance(ga.feat, gga.feat).toFixed(1)} / ${spectrumDistance(ga.feat, ka.feat).toFixed(1)} / ${spectrumDistance(gga.feat, ka.feat).toFixed(1)}), ㅋ's release longer (${ka.ms.toFixed(0)} vs ${ga.ms.toFixed(0)} ms)`);
+
+    // Batchim oto: preutterance on the vowel-to-coda boundary; a held murmur is the stretchable part.
+    const ak = b.entries.find(e => e.entry.alias === 'a k')!;
+    const ang = b.entries.find(e => e.entry.alias === 'a ng')!;
+    const boundary = (r: typeof ak) => r.phonemes.find(x => x.kind === 'consonant')!.start / 44.1;
+    const preAt = (r: typeof ak) => r.oto.offsetMs + r.oto.preutterMs;
+    const endAt = (r: typeof ak) => r.oto.offsetMs - r.oto.cutoffMs;
+    check(Math.abs(preAt(ak) - boundary(ak)) < 1 && Math.abs(preAt(ang) - boundary(ang)) < 1 && endAt(ang) - boundary(ang) > 250 && endAt(ak) - boundary(ak) < 80,
+      `batchim oto: preutterance at the coda (a k ${preAt(ak).toFixed(0)} / ${boundary(ak).toFixed(0)} ms); ㅇ held ${(endAt(ang) - boundary(ang)).toFixed(0)} ms, ㄱ closes in ${(endAt(ak) - boundary(ak)).toFixed(0)} ms`);
+  }
 }
 
 if (failures > 0) {

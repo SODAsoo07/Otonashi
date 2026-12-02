@@ -1,4 +1,4 @@
-import type { ConsonantFamily } from '../consonant/types.js';
+import type { ConsonantFamily, ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import type { JapaneseVowel } from '../consonant/vowels.js';
 
 /**
@@ -14,6 +14,20 @@ export interface TandokuEntry {
   vowel: JapaneseVowel | null;
   /** 50-sound grid row, for row playback in the UI ('a', 'ka', ... 'n'). */
   row: string;
+  // Other languages (Korean, korean.ts). `consonant` and `vowel` are then the nearest Japanese
+  // place and vowel, for transitions; the sound comes from the fields below.
+  /** Shown in the grid instead of the alias (e.g. the Hangul syllable). */
+  label?: string;
+  /** Grid column key (default: the vowel). */
+  column?: string;
+  /** The consonant to render (instead of the Japanese preset for `consonant`). */
+  consonantSpec?: ConsonantSpec;
+  /** The vowel's own formants (instead of the Japanese vowel's). */
+  formants?: VowelFormants;
+  /** A diphthong's starting formants; the vowel glides from them. */
+  glide?: VowelFormants;
+  /** A batchim recording ("a k"): the vowel, then this coda, no onset. */
+  coda?: { id: string; spec: ConsonantSpec; sustained: boolean };
 }
 
 type Row = [row: string, consonants: Array<string | null>, aliases: string[], romans: string[]];
