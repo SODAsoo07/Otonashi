@@ -847,7 +847,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         }
     }, [waveformPeaks, editTrim, playheadPos, showAutomation, volumeKeyframes]);
 
-    const handleTimelineMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const handleTimelineMouseDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
         if (!canvasRef.current) return;
         const rect = canvasRef.current.getBoundingClientRect();
         const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -856,7 +856,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const vFromY = Math.max(0, Math.min(1, 1 - ((yPx - RULER_HEIGHT) / waveH)));
 
         const findGainHit = (pct: number, py: number) => {
-            const hitRadius = 10;
+            const hitRadius = e.pointerType === 'touch' ? 20 : 10;
             for (let i = 0; i < volumeKeyframes.length; i++) {
                 const p = volumeKeyframes[i];
                 const px = p.t * rect.width;
@@ -879,9 +879,10 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 return;
             }
 
-            if (hitIdx !== -1 || e.shiftKey) {
+            const addPoint = e.shiftKey || e.pointerType === 'touch';
+            if (hitIdx !== -1 || addPoint) {
                 let targetIdx = hitIdx;
-                if (hitIdx === -1 && e.shiftKey) {
+                if (hitIdx === -1 && addPoint) {
                     pushUndo('Add Gain Keyframe');
                     setVolumeKeyframes(prev => {
                         const next = [...prev, { t: xPct, v: vFromY }].sort((a, b) => a.t - b.t);
@@ -892,7 +893,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                     pushUndo('Move Gain Keyframe');
                 }
 
-                const move = (me: MouseEvent) => {
+                const move = (me: PointerEvent) => {
                     const curRect = canvasRef.current?.getBoundingClientRect();
                     if (!curRect) return;
                     const curXPct = Math.max(0, Math.min(1, (me.clientX - curRect.left) / curRect.width));
@@ -913,12 +914,12 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 };
 
                 const up = () => {
-                    window.removeEventListener('mousemove', move);
-                    window.removeEventListener('mouseup', up);
+                    window.removeEventListener('pointermove', move);
+                    window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
                 };
 
-                window.addEventListener('mousemove', move);
-                window.addEventListener('mouseup', up);
+                window.addEventListener('pointermove', move);
+                window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
                 return;
             }
         }
@@ -929,7 +930,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const startX = xPct;
         setEditTrim({ start: startX, end: startX });
 
-        const move = (me: MouseEvent) => {
+        const move = (me: PointerEvent) => {
             const curRect = canvasRef.current?.getBoundingClientRect();
             if (!curRect) return;
             const curX = Math.max(0, Math.min(1, (me.clientX - curRect.left) / curRect.width));
@@ -940,12 +941,12 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         };
 
         const up = () => {
-            window.removeEventListener('mousemove', move);
-            window.removeEventListener('mouseup', up);
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
         };
 
-        window.addEventListener('mousemove', move);
-        window.addEventListener('mouseup', up);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
     }, [showAutomation, volumeKeyframes, pushUndo, activeBuffer, setPlayheadImmediate]);
 
     const formatTime = (sec: number) => {
@@ -954,7 +955,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     };
 
     return (
-        <div className="flex flex-col p-6 gap-6 animate-in fade-in font-sans font-bold h-full overflow-y-auto custom-scrollbar">
+        <div className="flex flex-col p-3 md:p-6 gap-3 md:gap-6 animate-in fade-in font-sans font-bold h-full overflow-y-auto custom-scrollbar">
             <EditorModeBar
                 title={modeTitle}
                 hint={modeHint}
@@ -965,10 +966,10 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                     { label: modeComp, value: `${autoLevelCompDb >= 0 ? '+' : ''}${autoLevelCompDb.toFixed(1)} dB`, tone: autoLevelCompDb >= 0 ? 'amber' : 'rose' },
                 ]}
             />
-            <div className="bg-white/60 rounded-3xl border border-slate-300 p-8 flex flex-col gap-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4 flex-shrink-0">
-                    <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar pb-1">
-                        <div className="flex bg-slate-100 p-1 rounded-lg gap-1 border border-slate-200 shadow-sm">
+            <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-3 md:p-8 flex flex-col gap-4 md:gap-6 shadow-sm">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4 flex-shrink-0">
+                    <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto custom-scrollbar pb-1">
+                        <div className="flex shrink-0 whitespace-nowrap bg-slate-100 p-1 rounded-lg gap-1 border border-slate-200 shadow-sm">
                             <button onClick={handleUndo} disabled={undoStack.length === 0} title={text.undo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Undo2 size={16} /></button>
                             <button onClick={handleRedo} disabled={redoStack.length === 0} title={text.redo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Redo2 size={16} /></button>
                             <div className="w-px h-4 bg-slate-300 mx-1"></div>
@@ -1013,11 +1014,11 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                             </div>
                         </div>
                         <div className="w-px h-6 bg-slate-300 mx-2"></div>
-                        <div className="bg-slate-800 text-green-400 font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 shadow-inner min-w-[100px] flex justify-center tracking-widest font-black">
+                        <div className="shrink-0 bg-slate-800 text-green-400 font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 shadow-inner min-w-[100px] flex justify-center tracking-widest font-black">
                             {formatTime((playheadPos / 100) * (activeBuffer?.duration || 0))}
                         </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 [&>button]:whitespace-nowrap [&>button]:flex-1 md:[&>button]:flex-none [&>button]:justify-center">
                         <button
                             onClick={handleSaveSelection}
                             className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-indigo-50 hover:border-indigo-200 text-indigo-600 rounded-xl text-xs font-black flex items-center gap-2 shadow-sm transition-all"
@@ -1029,18 +1030,19 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 </div>
 
                 <div className="flex flex-col gap-6">
-                    <div className="bg-slate-900 rounded-2xl border border-slate-700 shadow-inner overflow-hidden select-none h-[400px] relative">
+                    <div className="bg-slate-900 rounded-2xl border border-slate-700 shadow-inner overflow-hidden select-none h-[240px] md:h-[400px] relative">
                         <canvas
                             ref={canvasRef}
                             width={1200}
                             height={400}
                             className="w-full h-full object-cover cursor-crosshair"
-                            onMouseDown={handleTimelineMouseDown}
+                            onPointerDown={handleTimelineMouseDown}
+                            style={{ touchAction: 'none' }}
                             onContextMenu={e => e.preventDefault()}
                         />
                         <div className="absolute top-0 bottom-0 bg-white/10 border-x border-white/30 pointer-events-none" style={{ left: `${editTrim.start * 100}%`, width: `${(editTrim.end - editTrim.start) * 100}%` }} />
-                        <div className="absolute top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.start * 100}% - 4px)` }} onMouseDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.start; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: MouseEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, start: Math.max(0, Math.min(prev.end, initVal + diff)) })); }; const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); }; window.addEventListener('mousemove', move); window.addEventListener('mouseup', up); }} />
-                        <div className="absolute top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.end * 100}% - 4px)` }} onMouseDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.end; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: MouseEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, end: Math.min(1, Math.max(prev.start, initVal + diff)) })); }; const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); }; window.addEventListener('mousemove', move); window.addEventListener('mouseup', up); }} />
+                        <div className="absolute top-0 bottom-0 w-4 md:w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.start * 100}% - 8px)`, touchAction: 'none' }} onPointerDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.start; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: PointerEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, start: Math.max(0, Math.min(prev.end, initVal + diff)) })); }; const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); }} />
+                        <div className="absolute top-0 bottom-0 w-4 md:w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.end * 100}% - 8px)`, touchAction: 'none' }} onPointerDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.end; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: PointerEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, end: Math.min(1, Math.max(prev.start, initVal + diff)) })); }; const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); }} />
                         {!activeBuffer && (
                             <div className="absolute inset-0 flex items-center justify-center text-slate-500 font-black uppercase tracking-widest bg-slate-900/50 backdrop-blur-sm">{text.noFile}</div>
                         )}
@@ -1051,7 +1053,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                         )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-3">
+                    <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-2 md:p-3 [&_button]:whitespace-nowrap">
                         <button onClick={handleCutSelection} className="px-3 py-1.5 rounded-md text-xs font-black flex items-center gap-2 transition-all hover:bg-slate-50 text-slate-700 border border-slate-200" title={text.cutTitle}>
                             <Scissors size={14} /> {language === 'ko' ? '잘라내기' : language === 'ja' ? 'カット' : 'Cut'}
                         </button>
@@ -1089,7 +1091,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                             <Activity size={14} />
                             {gainGraphLabel}
                         </button>
-                        <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
                             <span className="text-[10px] font-black text-slate-500 uppercase tracking-tight">{text.masterOutput}</span>
                             <button
                                 onClick={() => setAutoLevelCompEnabled(!autoLevelCompEnabled)}
@@ -1134,12 +1136,12 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                         </div>
                     </div>
 
-                    <div className="flex gap-6 flex-col lg:flex-row">
-                        <div className="flex-1 bg-slate-900 rounded-2xl border border-slate-700 relative flex flex-col shadow-inner h-[320px] overflow-hidden">
+                    <div className="flex gap-3 md:gap-6 flex-col lg:flex-row">
+                        <div className="flex-1 bg-slate-900 rounded-2xl border border-slate-700 relative flex flex-col shadow-inner h-[240px] md:h-[320px] overflow-hidden">
                             <ParametricEQ bands={eqBands} onChange={setEqBands} audioContext={audioContext} playingSource={sourceRef.current} />
                         </div>
 
-                        <div className="w-full lg:w-[420px] bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden shrink-0 shadow-sm h-[320px]">
+                        <div className="w-full lg:w-[420px] bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden shrink-0 shadow-sm h-[420px] md:h-[320px]">
                             <div className="px-3 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center gap-2">
                                 {([
                                     { id: 'effects', label: text.effects, enabled: effectsSectionEnabled, toggle: () => setEffectsSectionEnabled(v => !v) },
@@ -1155,7 +1157,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                                     </button>
                                 ))}
                             </div>
-                            <div className="flex border-b border-slate-200 bg-slate-50/50">
+                            <div className="flex overflow-x-auto custom-scrollbar border-b border-slate-200 bg-slate-50/50">
                                 {[
                                     { id: 'effects', label: text.effects },
                                     { id: 'formant_filter', label: text.formantFilter },
@@ -1163,7 +1165,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                                     { id: 'pitch', label: text.pitchTab },
                                     { id: 'frq', label: text.frqTab }
                                 ].map((tab) => (
-                                    <button key={tab.id} data-testid={`studio-side-${tab.id}`} onClick={() => setSideTab(tab.id as any)} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-tight transition-all ${sideTab === tab.id ? 'bg-white text-slate-900 border-b-2 border-indigo-500 shadow-sm' : 'text-slate-500 hover:bg-slate-50'}`}>{tab.label}</button>
+                                    <button key={tab.id} data-testid={`studio-side-${tab.id}`} onClick={() => setSideTab(tab.id as any)} className={`flex-1 shrink-0 whitespace-nowrap px-2 py-3 text-[10px] font-black uppercase tracking-tight transition-all ${sideTab === tab.id ? 'bg-white text-slate-900 border-b-2 border-indigo-500 shadow-sm' : 'text-slate-500 hover:bg-slate-50'}`}>{tab.label}</button>
                                 ))}
                             </div>
                             <div className="p-5 flex-1 overflow-y-auto custom-scrollbar space-y-6">

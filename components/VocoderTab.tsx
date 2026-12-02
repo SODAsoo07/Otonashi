@@ -653,16 +653,16 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
     }, [generatedBuffer, playheadTime, bandGains, bands, freeze]);
 
     return (
-        <div className="flex-1 p-6 flex flex-col gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
-            <div className="bg-white/60 rounded-3xl border border-slate-300 p-8 flex flex-col gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
+        <div className="flex-1 p-3 md:p-6 flex flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
+            <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-3 md:p-8 flex flex-col gap-4 md:gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
 
                 {/* Header */}
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-                    <div className="flex items-center gap-3">
-                        <div className="p-2 bg-emerald-500 rounded-xl text-white shadow-lg shadow-emerald-200"><Cpu size={24} /></div>
-                        <h2 className="text-xl text-slate-800 tracking-tight font-black">{text.title}</h2>
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                        <div className="shrink-0 p-2 bg-emerald-500 rounded-xl text-white shadow-lg shadow-emerald-200"><Cpu size={24} /></div>
+                        <h2 className="text-lg md:text-xl text-slate-800 tracking-tight font-black">{text.title}</h2>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-2 [&_button]:whitespace-nowrap">
                         <button onClick={() => setShowEQ(!showEQ)} className={`px-4 py-2 rounded-md text-sm font-black flex items-center gap-2 transition-all ${showEQ ? 'bg-white shadow text-pink-600' : 'text-slate-500'}`}><AudioLines size={16} /> {text.masterEq}</button>
                     </div>
                 </div>
@@ -674,9 +674,9 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
                     </div>
                 )}
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 flex-1 min-h-0">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-8 flex-1 min-h-0">
                     {/* Controls Column */}
-                    <div className="lg:col-span-1 flex flex-col gap-6 overflow-y-auto custom-scrollbar pr-2">
+                    <div className="lg:col-span-1 flex flex-col gap-4 md:gap-6 lg:overflow-y-auto custom-scrollbar lg:pr-2">
 
                         {/* 1. Source Config */}
                         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
@@ -855,16 +855,17 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
 
                     {/* Visualizer & Actions */}
                     <div className="lg:col-span-2 flex flex-col gap-4">
-                        <div className="flex-1 bg-slate-900 rounded-2xl border border-slate-700 relative overflow-hidden shadow-inner group min-h-[300px]">
+                        <div className="flex-1 bg-slate-900 rounded-2xl border border-slate-700 relative overflow-hidden shadow-inner group min-h-[240px] md:min-h-[300px]">
                             <canvas
                                 ref={canvasRef}
                                 width={800}
                                 height={400}
                                 className="w-full h-full object-cover cursor-crosshair"
-                                onMouseDown={(e) => { setIsDrawing(true); resetDrawing(); handleCanvasDraw(e); }}
-                                onMouseMove={(e) => { if (isDrawing) handleCanvasDraw(e); }}
-                                onMouseUp={() => { setIsDrawing(false); resetDrawing(); }}
-                                onMouseLeave={() => { setIsDrawing(false); resetDrawing(); }}
+                                onPointerDown={(e) => { setIsDrawing(true); resetDrawing(); handleCanvasDraw(e); }}
+                                onPointerMove={(e) => { if (isDrawing) handleCanvasDraw(e); }}
+                                onPointerUp={() => { setIsDrawing(false); resetDrawing(); }}
+                                onPointerLeave={() => { setIsDrawing(false); resetDrawing(); }}
+                                style={{ touchAction: 'none' }}
                             />
 
                             {/* Overlay Info */}
@@ -876,8 +877,8 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
                             </div>
                         </div>
 
-                        <div className="h-24 bg-white rounded-2xl border border-slate-300 p-6 flex items-center justify-end shadow-sm gap-4">
-                            <div className="flex-1 flex flex-col justify-center">
+                        <div className="md:h-24 bg-white rounded-2xl border border-slate-300 p-4 md:p-6 flex flex-wrap md:flex-nowrap items-center justify-end shadow-sm gap-3 md:gap-4 [&>button]:whitespace-nowrap [&>button]:justify-center max-md:[&>button]:flex-1 max-md:[&>button]:px-4">
+                            <div className="w-full md:w-auto md:flex-1 flex flex-col justify-center">
                                 <p className="text-xs text-slate-400 font-bold mb-1">{text.tipLabel}</p>
                                 <p className="text-xs text-slate-600">{text.tip}</p>
                             </div>

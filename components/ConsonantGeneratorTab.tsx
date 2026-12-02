@@ -392,10 +392,10 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     return (
         <>
         {structuredEditor}
-        {!structuredShown && <div className="flex-1 p-6 flex flex-col gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
-            <div className="bg-white/60 rounded-3xl border border-slate-300 p-8 flex flex-col gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-                    <div className="flex items-center gap-3">
+        {!structuredShown && <div className="flex-1 p-3 md:p-6 flex flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold">
+            <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-3 md:p-8 flex flex-col gap-4 md:gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                    <div className="flex flex-wrap items-center gap-3 [&_button]:whitespace-nowrap">
                         <div className="p-2 bg-cyan-500 rounded-xl text-white shadow-lg shadow-cyan-200"><Wand2 size={24} /></div>
                         <h2 className="text-xl text-slate-800 tracking-tight font-black">{text.title}</h2>
                         <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
@@ -407,7 +407,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                             </button>
                         </div>
                     </div>
-                    <div className="flex items-center gap-2 font-black">
+                    <div className="flex flex-wrap items-center gap-2 font-black [&_button]:whitespace-nowrap">
                         <span className="text-xs text-slate-400 font-black mr-2 uppercase tracking-tight">{text.quickPresets}:</span>
                         <button onClick={() => applyConsonantPreset('S')} className="w-8 h-8 flex items-center justify-center bg-white hover:bg-indigo-50 border border-slate-300 rounded-lg text-xs font-black text-indigo-900 transition-all shadow-sm">S</button>
                         <button onClick={() => applyConsonantPreset('Sh')} className="w-8 h-8 flex items-center justify-center bg-white hover:bg-indigo-50 border border-slate-300 rounded-lg text-xs font-black text-indigo-900 transition-all shadow-sm">Sh</button>
@@ -428,10 +428,10 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                     </div>
                 )}
 
-                <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-8 min-h-0">
-                    <div className="lg:col-span-1 flex flex-col gap-6 overflow-y-auto custom-scrollbar pr-2" onMouseUp={() => commitChange()}>
+                <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-8 min-h-0">
+                    <div className="lg:col-span-1 flex flex-col gap-4 md:gap-6 lg:overflow-y-auto custom-scrollbar lg:pr-2" onPointerUp={() => commitChange()}>
                         {/* Source Selection */}
-                        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
+                        <div className="bg-white p-4 md:p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
                             <h3 className="text-sm font-black text-slate-500 uppercase flex items-center gap-2"><Mic2 size={16} /> {text.source}</h3>
                             <div className="space-y-3">
                                 <div className="flex gap-2 p-1 bg-slate-100 rounded-lg">
@@ -450,7 +450,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                         </div>
 
                         {/* Transient Generator (New) */}
-                        <div className={`bg-white p-6 rounded-xl border transition-all shadow-sm space-y-4 ${transientOn ? 'border-amber-300 ring-1 ring-amber-100' : 'border-slate-200'}`}>
+                        <div className={`bg-white p-4 md:p-6 rounded-xl border transition-all shadow-sm space-y-4 ${transientOn ? 'border-amber-300 ring-1 ring-amber-100' : 'border-slate-200'}`}>
                             <div className="flex items-center justify-between">
                                 <h3 className="text-sm font-black text-slate-500 uppercase flex items-center gap-2"><Zap size={16} className={transientOn ? "text-amber-500" : ""} /> {text.transient}</h3>
                                 <label className="relative inline-flex items-center cursor-pointer">
@@ -468,7 +468,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                         </div>
 
                         {/* Multi-Filter Section */}
-                        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
+                        <div className="bg-white p-4 md:p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
                             <h3 className="text-sm font-black text-slate-500 uppercase flex items-center gap-2"><Sliders size={16} /> {text.filter}</h3>
                             <div className="space-y-3">
                                 <FilterControl label={text.highpass} state={hpFilter} onChange={setHpFilter} minFreq={200} />
@@ -478,7 +478,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                         </div>
 
                         {/* Envelope Section */}
-                        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
+                        <div className="bg-white p-4 md:p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
                             <h3 className="text-sm font-black text-slate-500 uppercase flex items-center gap-2"><Activity size={16} /> {text.envelope}</h3>
                             <div className="space-y-4">
                                 <div className="space-y-1"><div className="flex justify-between text-xs text-slate-500 font-bold"><span>{text.duration}</span><span>{duration} ms</span></div><input type="range" min="20" max="1000" value={duration} onChange={e => setDuration(Number(e.target.value))} className="w-full h-2 bg-slate-200 rounded-full appearance-none accent-indigo-500" /></div>
@@ -494,7 +494,7 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
 
                     {/* Visualizer & Action Column */}
                     <div className="lg:col-span-2 flex flex-col gap-4">
-                        <div className="flex-1 bg-slate-900 rounded-2xl border border-slate-700 relative overflow-hidden shadow-inner group">
+                        <div className="flex-1 min-h-[200px] bg-slate-900 rounded-2xl border border-slate-700 relative overflow-hidden shadow-inner group">
                             <canvas ref={canvasRef} width={800} height={400} className="w-full h-full object-cover opacity-80" />
                             <div className="absolute top-4 right-4 flex flex-col items-end gap-1 font-black">
                                 {transientOn && <span className="bg-amber-500/20 text-amber-400 px-2 py-1 rounded text-xs backdrop-blur font-mono border border-amber-500/30">{text.transientOn}</span>}
@@ -503,18 +503,18 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                                 {lpFilter.on && <span className="bg-black/50 text-cyan-400 px-2 py-1 rounded text-xs backdrop-blur font-mono">LP {lpFilter.freq}Hz</span>}
                             </div>
                         </div>
-                        <div className="h-24 bg-white rounded-2xl border border-slate-300 p-6 flex items-center justify-between shadow-sm">
+                        <div className="md:h-24 bg-white rounded-2xl border border-slate-300 p-4 md:p-6 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
                             <div className="flex items-center gap-6">
                                 <div className="flex flex-col gap-1">
                                     <span className="text-xs font-black text-slate-400 uppercase tracking-tighter">{text.outputGain}</span>
                                     <div className="flex items-center gap-3">
                                         <Volume2 size={20} className="text-slate-500" />
-                                        <input type="range" min="0" max="2" step="0.1" value={gain} onChange={e => setGain(Number(e.target.value))} className="w-32 h-2 bg-slate-200 rounded-full appearance-none accent-slate-600" />
+                                        <input type="range" min="0" max="2" step="0.1" value={gain} onChange={e => setGain(Number(e.target.value))} className="flex-1 md:flex-none md:w-32 h-2 bg-slate-200 rounded-full appearance-none accent-slate-600" />
                                         <span className="text-sm font-black text-slate-900 w-10">{Math.round(gain * 100)}%</span>
                                     </div>
                                 </div>
                             </div>
-                            <div className="flex gap-4">
+                            <div className="flex gap-2 md:gap-4 [&>button]:whitespace-nowrap [&>button]:justify-center max-md:[&>button]:flex-1 max-md:[&>button]:px-4">
                                 <button onClick={handleGenerateAndPlay} className="px-8 py-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black flex items-center gap-2 shadow-lg transition-all active:scale-95 text-base">
                                     <Play size={20} fill="currentColor" /> {isPlaying ? text.playing : text.generateAndPlay}
                                 </button>

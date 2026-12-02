@@ -112,10 +112,11 @@ const FormantPad: React.FC<FormantPadProps> = ({ formant, onChange }) => {
                 width={250} 
                 height={200} 
                 className="w-full h-[200px] cursor-crosshair rounded border border-slate-700 bg-slate-900"
-                onMouseDown={(e) => { setDragging(true); handleInput(e); }}
-                onMouseMove={(e) => { if(dragging) handleInput(e); }}
-                onMouseUp={() => setDragging(false)}
-                onMouseLeave={() => setDragging(false)}
+                onPointerDown={(e) => { setDragging(true); handleInput(e); }}
+                onPointerMove={(e) => { if(dragging) handleInput(e); }}
+                onPointerUp={() => setDragging(false)}
+                onPointerLeave={() => setDragging(false)}
+                style={{ touchAction: 'none' }}
              />
              <div className="flex gap-4 items-center">
                  <span className="text-xs font-bold text-slate-500 w-8">Res</span>

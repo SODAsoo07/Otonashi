@@ -576,8 +576,8 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const familyGroups = FAMILY_ORDER.map(family => ({ family, specs: JAPANESE_CONSONANTS.filter(s => s.family === family) }));
 
   return (
-    <div data-testid="structured-consonant-editor" className="flex-1 p-6 flex flex-col gap-6 overflow-hidden font-sans font-bold">
-      <div className="bg-white/60 rounded-3xl border border-slate-300 p-6 flex flex-col gap-5 shadow-sm h-full overflow-y-auto custom-scrollbar">
+    <div data-testid="structured-consonant-editor" className="flex-1 p-3 md:p-6 flex flex-col gap-3 md:gap-6 overflow-hidden font-sans font-bold">
+      <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-4 md:p-6 flex flex-col gap-5 shadow-sm h-full overflow-y-auto custom-scrollbar">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-cyan-500 rounded-xl text-white shadow-lg shadow-cyan-200"><Wand2 size={24} /></div>

@@ -1,5 +1,5 @@
 ﻿import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { Activity, Download, Globe, HelpCircle, Redo2, Undo2, Upload, User, Volume2 } from 'lucide-react';
+import { Activity, AudioLines, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Mic2, MoreVertical, Redo2, Undo2, Upload, User, Volume2, Wand2, X } from 'lucide-react';
 import JSZip from 'jszip';
 import FileRack from './components/FileRack';
 import HelpModal from './components/HelpModal';
@@ -19,6 +19,7 @@ import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
 import { AudioUtils } from './utils/audioUtils';
 import { LANGUAGE_LABELS } from './utils/translations';
+import { useIsMobile } from './utils/useIsMobile';
 
 type TabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder';
 type HistoryState = {
@@ -311,8 +312,15 @@ const AppContent: React.FC = () => {
         try { localStorage.setItem(APP_MODE_KEY, mode); } catch { /* storage unavailable */ }
     }, []);
     const [fileCounter, setFileCounter] = useState(1);
-    // On a phone the open rack (256 px) would leave the screen a sliver; start it folded there.
-    const [isRackOpen, setIsRackOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768);
+    const isMobile = useIsMobile();
+    // On a phone the rack is a drawer over the screen (closed until asked for) and the header's
+    // less-used controls sit in a menu; the desktop side rail keeps its own open state.
+    const [isRackOpen, setIsRackOpen] = useState(true);
+    const [isRackDrawerOpen, setIsRackDrawerOpen] = useState(false);
+    const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+    useEffect(() => {
+        if (!isMobile) { setIsRackDrawerOpen(false); setIsMobileMenuOpen(false); }
+    }, [isMobile]);
     const [tabHistories, setTabHistories] = useState<Record<TabId, TabHistory>>(createEmptyTabHistories);
     const [pendingRecoveryTs, setPendingRecoveryTs] = useState<number | null>(null);
     // No autosave until the stored one has been looked at and, if there is one, the user has
@@ -336,12 +344,12 @@ const AppContent: React.FC = () => {
 
     const monitorGainValue = monitorVolume / 100;
     const activeFile = useMemo(() => files.find(f => f.id === activeFileId), [files, activeFileId]);
-    const tabConfig: Array<{ id: TabId; label: string }> = [
-        { id: 'editor', label: text.tabs.editor },
-        { id: 'generator', label: text.tabs.generator },
-        { id: 'consonant', label: text.tabs.consonant },
-        { id: 'sim', label: text.tabs.sim },
-        { id: 'vocoder', label: text.tabs.vocoder },
+    const tabConfig: Array<{ id: TabId; label: string; Icon: typeof AudioLines }> = [
+        { id: 'editor', label: text.tabs.editor, Icon: AudioLines },
+        { id: 'generator', label: text.tabs.generator, Icon: Wand2 },
+        { id: 'consonant', label: text.tabs.consonant, Icon: Combine },
+        { id: 'sim', label: text.tabs.sim, Icon: Mic2 },
+        { id: 'vocoder', label: text.tabs.vocoder, Icon: Cpu },
     ];
     const activeTabHistory = tabHistories[activeTab];
 
@@ -867,7 +875,95 @@ const AppContent: React.FC = () => {
     };
 
     return (
-        <div className="h-screen w-full dynamic-bg text-[#1f1e1d] flex flex-col font-sans overflow-hidden select-none">
+        <div className="h-screen w-full dynamic-bg text-[#1f1e1d] flex flex-col font-sans overflow-hidden select-none" style={{ height: '100dvh' }}>
+            {isMobile ? (
+            <header className="relative z-40 shrink-0 border-b border-slate-300 bg-white shadow-sm" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+                <div className="flex h-14 items-center gap-2 px-2">
+                    <div className="dynamic-primary shrink-0 rounded-lg p-1.5 text-white shadow">
+                        <Activity size={18} />
+                    </div>
+                    <div className="flex shrink-0 rounded-xl border border-slate-200 bg-slate-100 p-1" role="tablist">
+                        {(['easy', 'advanced'] as const).map(mode => (
+                            <button
+                                key={mode}
+                                data-testid={`app-mode-${mode}`}
+                                role="tab"
+                                aria-selected={appMode === mode}
+                                onClick={() => { ensureAudioContext(); setAppMode(mode); }}
+                                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500'}`}
+                            >
+                                {mode === 'easy'
+                                    ? (language === 'ko' ? '간편' : language === 'ja' ? '簡単' : 'Easy')
+                                    : (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex-1" />
+                    <button
+                        data-testid="mobile-rack-open"
+                        onClick={() => setIsRackDrawerOpen(true)}
+                        aria-label={language === 'ko' ? '파일 보관함' : language === 'ja' ? 'ファイルラック' : 'File rack'}
+                        className="relative rounded-lg p-2 text-slate-500 active:bg-slate-100"
+                    >
+                        <FolderOpen size={20} />
+                        {files.length > 0 && (
+                            <span className="dynamic-primary absolute -right-0.5 -top-0.5 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-black leading-[1.1rem] text-white">{files.length}</span>
+                        )}
+                    </button>
+                    <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : activeTabHistory.undo.length === 0} aria-label={text.undo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
+                        <Undo2 size={20} />
+                    </button>
+                    <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : activeTabHistory.redo.length === 0} aria-label={text.redo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
+                        <Redo2 size={20} />
+                    </button>
+                    <button
+                        data-testid="mobile-menu-toggle"
+                        onClick={() => setIsMobileMenuOpen(v => !v)}
+                        aria-expanded={isMobileMenuOpen}
+                        aria-label={language === 'ko' ? '메뉴' : language === 'ja' ? 'メニュー' : 'Menu'}
+                        className={`rounded-lg p-2 transition-colors ${isMobileMenuOpen ? 'bg-slate-100 text-slate-800' : 'text-slate-500'}`}
+                    >
+                        {isMobileMenuOpen ? <X size={20} /> : <MoreVertical size={20} />}
+                    </button>
+                </div>
+                {isMobileMenuOpen && (
+                    <>
+                        <div className="fixed inset-0 z-0 bg-slate-900/20" onClick={() => setIsMobileMenuOpen(false)} />
+                        <div data-testid="mobile-menu" className="absolute left-2 right-2 top-full z-10 mt-1 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl">
+                            <div className="flex items-center gap-3">
+                                <Volume2 size={18} className="shrink-0 text-slate-400" />
+                                <span className="shrink-0 text-xs font-black text-slate-500">{text.monitor}</span>
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    value={monitorVolume}
+                                    onChange={e => setMonitorVolume(Number(e.target.value))}
+                                    className="h-2 min-w-0 flex-1 accent-sky-500"
+                                />
+                                <span className="w-10 shrink-0 text-right text-xs font-black text-slate-500">{monitorVolume}%</span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button onClick={() => { setIsMobileMenuOpen(false); void handleProjectExport(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                    <Download size={16} /> {text.exportProject}
+                                </button>
+                                <button onClick={() => { setIsMobileMenuOpen(false); fileInputRef.current?.click(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                    <Upload size={16} /> {text.importProject}
+                                </button>
+                                <button onClick={cycleLanguage} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                    <Globe size={16} /> {LANGUAGE_LABELS[language]}
+                                </button>
+                                <button onClick={() => { setIsMobileMenuOpen(false); setShowHelp(true); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                    <HelpCircle size={16} /> {language === 'ko' ? '도움말' : language === 'ja' ? 'ヘルプ' : 'Help'}
+                                </button>
+                            </div>
+                        </div>
+                    </>
+                )}
+                <input ref={fileInputRef} type="file" accept=".json,.otz" className="hidden" onChange={handleProjectImport} />
+            </header>
+            ) : (
             <header style={{ height: 'var(--header-h)' }} className="border-b border-slate-300 bg-white flex items-center justify-between gap-3 px-3 sm:px-6 shrink-0 z-20 shadow-sm overflow-x-auto">
                 <div className="flex shrink-0 items-center gap-3">
                     <div className="dynamic-primary p-1.5 rounded-lg text-white shadow-lg">
@@ -959,7 +1055,30 @@ const AppContent: React.FC = () => {
                     </div>
                 </div>
             </header>
+            )}
             <main className="flex-1 flex overflow-hidden relative">
+                {isMobile ? (
+                    isRackDrawerOpen && (
+                        <div className="fixed inset-0 z-[55] flex" data-testid="mobile-rack-drawer">
+                            <div className="flex h-full w-[85vw] max-w-[340px] flex-col bg-white shadow-2xl" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+                                <FileRack
+                                    files={files}
+                                    activeFileId={activeFileId}
+                                    setActiveFileId={id => { setActiveFileId(id); setIsRackDrawerOpen(false); }}
+                                    handleFileUpload={e => e.target.files && handleFileUpload(e.target.files)}
+                                    handleFilesDrop={handleFileUpload}
+                                    removeFile={removeFile}
+                                    renameFile={renameFile}
+                                    isOpen
+                                    toggleOpen={() => setIsRackDrawerOpen(false)}
+                                    width={0}
+                                    variant="drawer"
+                                />
+                            </div>
+                            <div className="flex-1 bg-slate-900/40" onClick={() => setIsRackDrawerOpen(false)} />
+                        </div>
+                    )
+                ) : (
                 <FileRack
                     files={files}
                     activeFileId={activeFileId}
@@ -972,8 +1091,9 @@ const AppContent: React.FC = () => {
                     toggleOpen={() => setIsRackOpen(!isRackOpen)}
                     width={isRackOpen ? uiConfig.sidebarWidth : 48}
                 />
+                )}
 
-                {isRackOpen && (
+                {!isMobile && isRackOpen && (
                     <div
                         onMouseDown={() => setIsResizing(true)}
                         className={`absolute top-0 bottom-0 z-50 w-1.5 cursor-col-resize hover:bg-blue-400/30 transition-colors ${isResizing ? 'bg-blue-500/50' : ''}`}
@@ -1136,7 +1256,22 @@ const AppContent: React.FC = () => {
                     </div>
                 </div>
             </main>
-            {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
+            {isMobile && appMode === 'advanced' && (
+                <nav data-testid="mobile-tab-bar" className="z-20 flex shrink-0 border-t border-slate-300 bg-white" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+                    {tabConfig.map(({ id, label, Icon }) => (
+                        <button
+                            key={id}
+                            onClick={() => { ensureAudioContext(); setActiveTab(id); }}
+                            aria-current={activeTab === id ? 'page' : undefined}
+                            className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 px-0.5 pb-1.5 pt-2 text-[10px] font-black leading-tight transition-colors ${activeTab === id ? 'dynamic-primary-text' : 'text-slate-400'}`}
+                        >
+                            <Icon size={20} />
+                            <span className="w-full truncate text-center">{label}</span>
+                        </button>
+                    ))}
+                </nav>
+            )}
+            {showHelp &&<HelpModal onClose={() => setShowHelp(false)} />}
             {pendingRecoveryTs !== null && (
                 <div className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
                     <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">

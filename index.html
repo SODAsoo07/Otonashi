@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>OTONASHI - Vocal Tract Simulator</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
@@ -15,7 +15,7 @@
         --sidebar-w: 256px;
       }
       html { font-size: 105%; }
-      .custom-scrollbar::-webkit-scrollbar { width: 4px; } 
+      .custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; } 
       .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
       body { font-family: 'Inter', sans-serif; }
       .dynamic-primary { background-color: var(--primary); }
@@ -23,6 +23,13 @@
       .dynamic-primary-border { border-color: var(--primary); }
       .dynamic-radius { border-radius: var(--radius); }
       .dynamic-bg { background-color: var(--app-bg); }
+      /* Phones: Korean labels break between words, never inside one (a narrow button otherwise
+         stacks its label one syllable per line); taps don't flash or zoom. */
+      @media (max-width: 767px) {
+        html { font-size: 100%; }
+        button, label, h1, h2, h3, h4, span, p { word-break: keep-all; overflow-wrap: anywhere; }
+        button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+      }
     </style>
   <script type="importmap">
 {

@@ -617,7 +617,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     }, [vowelId, consonantItems, activeConsonantIndex, vOffMs, cStretch, vStretch, vVolPts, cVolPts, selectedTrack, files, vowelGain, consonantGain, playheadTime]);
 
     return (
-        <div className="flex-1 p-6 flex flex-col gap-6 animate-in fade-in overflow-hidden font-sans font-bold" onMouseUp={handleMouseUp}>
+        <div className="flex-1 p-3 md:p-6 flex flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold" onPointerUp={handleMouseUp}>
             <EditorModeBar
                 title={modeTitle}
                 hint={modeHint}
@@ -627,10 +627,10 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
                     { label: modeCountLabel, value: `${consonantItems.length}`, tone: 'neutral' },
                 ]}
             />
-            <div className="bg-white/60 rounded-3xl border border-slate-300 p-8 flex flex-col gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4 flex-shrink-0">
-                    <div className="flex items-center gap-3"><div className="p-2 bg-indigo-500 rounded-xl text-white font-bold font-black"><Combine size={24} /></div><h2 className="text-xl text-slate-800 tracking-tight font-black">{text.title}</h2></div>
-                    <div className="flex items-center gap-2">
+            <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-3 md:p-8 flex flex-col gap-4 md:gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4 flex-shrink-0">
+                    <div className="flex items-center gap-3"><div className="p-2 bg-indigo-500 rounded-xl text-white font-bold font-black"><Combine size={24} /></div><h2 className="text-lg md:text-xl text-slate-800 tracking-tight font-black">{text.title}</h2></div>
+                    <div className="flex flex-wrap items-center gap-2 [&_button]:whitespace-nowrap">
                         <button onClick={() => applyConsonantPreset('unvoiced')} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] font-black text-slate-700 transition-all shadow-sm">{text.unvoiced}</button>
                         <button onClick={() => applyConsonantPreset('voiced')} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] font-black text-slate-700 transition-all shadow-sm">{text.voiced}</button>
                         <div className="w-px h-6 bg-slate-300 mx-1"></div>
@@ -654,8 +654,8 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
                     </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8 flex-shrink-0">
-                    <div className={`space-y-4 p-6 rounded-2xl border transition-all cursor-pointer ${selectedTrack === 'vowel' ? 'bg-blue-50 border-blue-300 ring-2 ring-blue-100' : 'bg-white border-slate-200'}`} onClick={() => setSelectedTrack('vowel')}>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-8 flex-shrink-0">
+                    <div className={`space-y-4 p-4 md:p-6 rounded-2xl border transition-all cursor-pointer ${selectedTrack === 'vowel' ? 'bg-blue-50 border-blue-300 ring-2 ring-blue-100' : 'bg-white border-slate-200'}`} onClick={() => setSelectedTrack('vowel')}>
                         <label className="text-sm font-black text-slate-900 uppercase tracking-widest block">{text.vowel}</label>
                         <select value={vowelId} onChange={e => { setVowelId(e.target.value); commitChange("모음 변경"); }} className="w-full p-2.5 border rounded-lg font-black text-base text-slate-900">{files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select>
                         <div className="space-y-3">
@@ -667,7 +667,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
                         </div>
                     </div>
 
-                    <div className={`space-y-4 p-6 rounded-2xl border transition-all cursor-pointer ${selectedTrack === 'consonant' ? 'bg-orange-50 border-orange-300 ring-2 ring-orange-100' : 'bg-white border-slate-200'}`} onClick={() => setSelectedTrack('consonant')}>
+                    <div className={`space-y-4 p-4 md:p-6 rounded-2xl border transition-all cursor-pointer ${selectedTrack === 'consonant' ? 'bg-orange-50 border-orange-300 ring-2 ring-orange-100' : 'bg-white border-slate-200'}`} onClick={() => setSelectedTrack('consonant')}>
                         <label className="text-sm font-black text-slate-900 uppercase tracking-widest block">{text.consonant}</label>
                         <MultiSelectDropdown
                             options={files.map(f => ({ value: f.id, label: f.name }))}
@@ -706,10 +706,10 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
                         </div>
                     </div>
                 </div>
-                <div className="bg-slate-900 border border-slate-700 p-0 rounded-2xl shadow-inner min-h-[256px] flex-1 relative overflow-hidden select-none" onContextMenu={e => e.preventDefault()}>
-                    <canvas ref={canvasRef} width={1000} height={300} className={`w-full h-full ${editMode === 'move' ? 'cursor-ew-resize' : 'cursor-crosshair'}`} onMouseDown={handleMouseDown} onMouseMove={handleMouseMove} />
+                <div className="bg-slate-900 border border-slate-700 p-0 rounded-2xl shadow-inner min-h-[200px] md:min-h-[256px] flex-1 relative overflow-hidden select-none" onContextMenu={e => e.preventDefault()}>
+                    <canvas ref={canvasRef} width={1000} height={300} className={`w-full h-full ${editMode === 'move' ? 'cursor-ew-resize' : 'cursor-crosshair'}`} onPointerDown={handleMouseDown} onPointerMove={handleMouseMove} style={{ touchAction: 'none' }} />
                 </div>
-                <div className="flex justify-end gap-3 flex-shrink-0">
+                <div className="flex flex-wrap justify-end gap-2 md:gap-3 flex-shrink-0 [&>button]:whitespace-nowrap [&>button]:justify-center max-md:[&>button]:flex-1 max-md:[&>button]:px-4">
                     <button onClick={togglePlay} className="px-8 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black flex items-center gap-2 shadow-lg transition-all text-base"><Play size={20} fill="currentColor" /> {isPlaying ? text.stop : text.preview}</button>
                     <button onClick={handleDownload} className="px-6 py-3 bg-green-50 border border-green-200 text-green-700 hover:bg-green-100 rounded-xl font-black flex items-center gap-2 transition-all"><Download size={20} /> {text.downloadWav}</button>
                     <button onClick={async () => { const b = await mixConsonant(); if (b) onAddToRack(b, "Consonant_Mix"); }} className="px-8 py-3 bg-white border border-slate-300 text-slate-900 hover:bg-slate-50 rounded-xl font-black flex items-center gap-2 transition-all text-base"><Save size={20} /> {text.saveToRack}</button>

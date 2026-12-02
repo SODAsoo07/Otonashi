@@ -1976,10 +1976,11 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
                   ref={canvasRef}
                   width={chartW}
                   height={chartH}
-                  onMouseDown={handlePointerDown}
-                  onMouseMove={handlePointerMove}
-                  onMouseUp={handlePointerUp}
-                  onMouseLeave={handlePointerUp}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerLeave={handlePointerUp}
+                  style={{ touchAction: 'none' }}
                   className="w-full h-full rounded-xl border border-slate-200 bg-white cursor-crosshair"
                 />
               </div>

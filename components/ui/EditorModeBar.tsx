@@ -27,21 +27,22 @@ const toneClassMap: Record<Tone, string> = {
 const EditorModeBar: React.FC<EditorModeBarProps> = ({ title, items, hint, className }) => {
     return (
         <div className={`sticky top-0 z-30 bg-white/90 backdrop-blur border border-slate-200 rounded-xl px-3 py-2 shadow-sm ${className ?? ''}`}>
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Phones: one row that scrolls sideways instead of three wrapped rows over the editor. */}
+            <div className="flex flex-nowrap md:flex-wrap items-center gap-2 overflow-x-auto md:overflow-visible custom-scrollbar">
                 {title && (
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 mr-1">{title}</span>
+                    <span className="shrink-0 whitespace-nowrap text-[10px] font-black uppercase tracking-widest text-slate-400 mr-1">{title}</span>
                 )}
                 {items.map((item, idx) => (
                     <div
                         key={`${item.label}-${idx}`}
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-black border rounded-md px-2 py-1 ${toneClassMap[item.tone ?? 'neutral']}`}
+                        className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 text-[11px] font-black border rounded-md px-2 py-1 ${toneClassMap[item.tone ?? 'neutral']}`}
                     >
                         <span className="opacity-70">{item.label}</span>
                         <span>{item.value}</span>
                     </div>
                 ))}
                 {hint && (
-                    <span className="text-[10px] font-bold text-slate-400 ml-auto">{hint}</span>
+                    <span className="hidden md:inline text-[10px] font-bold text-slate-400 ml-auto">{hint}</span>
                 )}
             </div>
         </div>

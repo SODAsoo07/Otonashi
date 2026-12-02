@@ -198,10 +198,11 @@ const ParametricEQ: React.FC<ParametricEQProps> = memo(({ bands, onChange, audio
             width={600} 
             height={240} 
             className="w-full h-full cursor-crosshair rounded-lg bg-[#0f172a] shadow-inner border border-slate-700"
-            onMouseDown={handleMouseDown} 
-            onMouseMove={handleMouseMove} 
-            onMouseUp={() => setDragBandId(null)} 
-            onMouseLeave={() => setDragBandId(null)}
+            onPointerDown={handleMouseDown} 
+            onPointerMove={handleMouseMove} 
+            onPointerUp={() => setDragBandId(null)} 
+            onPointerLeave={() => setDragBandId(null)}
+            style={{ touchAction: 'none' }}
             onDoubleClick={(e) => {
                 const rect = canvasRef.current!.getBoundingClientRect();
                 const hit = bands.find(b => Math.hypot(getX(b.freq, rect.width) - (e.clientX - rect.left), getY(b.gain, rect.height) - (e.clientY - rect.top)) < 20);

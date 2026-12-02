@@ -16,6 +16,8 @@ interface FileRackProps {
   isOpen: boolean;
   toggleOpen: () => void;
   width: number;
+  /** 'drawer': the phone layout's slide-in panel (full width of its container, touch-sized controls). */
+  variant?: 'rail' | 'drawer';
 }
 
 const FILE_RACK_TEXT = {
@@ -78,7 +80,9 @@ const FileRack: React.FC<FileRackProps> = ({
   isOpen,
   toggleOpen,
   width,
+  variant = 'rail',
 }) => {
+  const isDrawer = variant === 'drawer';
   const { language } = useLanguage();
   const text = FILE_RACK_TEXT[language];
   const zipDownloadLabel = language === 'ko' ? 'ZIP 일괄 다운로드' : language === 'ja' ? 'ZIP 一括保存' : 'Download ZIP';
@@ -205,8 +209,8 @@ const FileRack: React.FC<FileRackProps> = ({
 
   return (
     <aside
-      className={`bg-white/40 border-r border-slate-300 flex flex-col shrink-0 transition-none font-sans relative overflow-hidden ${isDragging ? 'bg-blue-50/80 border-dashed border-2 border-blue-400' : ''}`}
-      style={{ width: `${width}px` }}
+      className={`${isDrawer ? 'bg-white h-full w-full' : 'bg-white/40 border-r border-slate-300 shrink-0'} flex flex-col transition-none font-sans relative overflow-hidden ${isDragging ? 'bg-blue-50/80 border-dashed border-2 border-blue-400' : ''}`}
+      style={isDrawer ? undefined : { width: `${width}px` }}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
@@ -216,13 +220,13 @@ const FileRack: React.FC<FileRackProps> = ({
           <button
             onClick={handleDownloadAllZip}
             disabled={files.length === 0 || isZipExporting}
-            className="p-1 hover:bg-slate-300 rounded transition text-slate-500 disabled:opacity-40"
+            className={`${isDrawer ? 'p-2' : 'p-1'} hover:bg-slate-300 rounded transition text-slate-500 disabled:opacity-40`}
             title={isZipExporting ? zipPreparingLabel : zipDownloadLabel}
           >
-            <Download size={16} />
+            <Download size={isDrawer ? 20 : 16} />
           </button>
-          <button onClick={toggleOpen} className="p-1 hover:bg-slate-300 rounded transition text-slate-500" title={text.collapse}>
-            <ChevronLeft size={16} />
+          <button onClick={toggleOpen} className={`${isDrawer ? 'p-2' : 'p-1'} hover:bg-slate-300 rounded transition text-slate-500`} title={text.collapse}>
+            {isDrawer ? <X size={20} /> : <ChevronLeft size={16} />}
           </button>
           <span className="text-xs font-bold text-slate-600 uppercase tracking-wider font-black truncate">{text.title}</span>
           <button
@@ -234,8 +238,8 @@ const FileRack: React.FC<FileRackProps> = ({
             UTAU
           </button>
         </div>
-        <label className="cursor-pointer hover:bg-slate-300 p-1 rounded transition text-[#209ad6]" title={text.upload}>
-          <Plus className="w-4 h-4" />
+        <label className={`cursor-pointer hover:bg-slate-300 ${isDrawer ? 'p-2' : 'p-1'} rounded transition text-[#209ad6]`} title={text.upload}>
+          <Plus className={isDrawer ? 'w-5 h-5' : 'w-4 h-4'} />
           <input type="file" multiple accept=".wav,.mp3,audio/*" className="hidden" onChange={handleFileUpload} />
         </label>
       </div>
@@ -243,9 +247,8 @@ const FileRack: React.FC<FileRackProps> = ({
         {files.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full text-slate-400 gap-3 p-4 text-center">
             <FolderOpen size={32} className="opacity-20" />
-            <p className="text-[10px] font-bold leading-relaxed">
-              {text.emptyLine1}
-              <br />
+            <p className={`${isDrawer ? 'text-xs' : 'text-[10px]'} font-bold leading-relaxed`}>
+              {!isDrawer && <>{text.emptyLine1}<br /></>}
               {text.emptyLine2}
             </p>
           </div>
@@ -253,9 +256,9 @@ const FileRack: React.FC<FileRackProps> = ({
         {files.map(file => (
           <div
             key={file.id}
-            draggable
+            draggable={!isDrawer}
             onDragStart={e => e.dataTransfer.setData('fileId', file.id)}
-            className={`p-2.5 rounded-lg cursor-grab active:cursor-grabbing text-xs flex items-center gap-2 transition border group ${activeFileId === file.id ? 'bg-[#a3cef0]/30 border-[#209ad6]/40 text-[#1f1e1d]' : 'bg-transparent border-transparent text-slate-500 hover:bg-slate-200'}`}
+            className={`${isDrawer ? 'p-3' : 'p-2.5'} rounded-lg ${isDrawer ? 'cursor-pointer' : 'cursor-grab'} active:cursor-grabbing text-xs flex items-center gap-2 transition border group ${activeFileId === file.id ? 'bg-[#a3cef0]/30 border-[#209ad6]/40 text-[#1f1e1d]' : 'bg-transparent border-transparent text-slate-500 hover:bg-slate-200'}`}
           >
             <div className="flex-1 flex flex-col overflow-hidden" onClick={() => setActiveFileId(file.id)}>
               <div className="flex items-center gap-2">
@@ -275,15 +278,16 @@ const FileRack: React.FC<FileRackProps> = ({
               </div>
               <span className="text-[9px] text-slate-400 pl-6">{file.buffer.duration.toFixed(2)}s | {file.buffer.sampleRate}Hz</span>
             </div>
-            <div className="flex opacity-0 group-hover:opacity-100 transition-opacity gap-1 shrink-0">
-              <button onClick={e => handleDownload(e, file)} className="p-1 hover:text-green-600" title={text.download}>
-                <Download size={12} />
+            {/* No hover on a touch screen: the drawer shows the file actions all the time, finger-sized. */}
+            <div className={`flex ${isDrawer ? '' : 'opacity-0 group-hover:opacity-100'} transition-opacity gap-1 shrink-0`}>
+              <button onClick={e => handleDownload(e, file)} className={`${isDrawer ? 'p-2' : 'p-1'} hover:text-green-600`} title={text.download}>
+                <Download size={isDrawer ? 16 : 12} />
               </button>
-              <button onClick={() => { setEditingId(file.id); setTempName(file.name); }} className="p-1 hover:text-[#209ad6]" title={text.rename}>
-                <Edit2 size={12} />
+              <button onClick={() => { setEditingId(file.id); setTempName(file.name); }} className={`${isDrawer ? 'p-2' : 'p-1'} hover:text-[#209ad6]`} title={text.rename}>
+                <Edit2 size={isDrawer ? 16 : 12} />
               </button>
-              <button onClick={e => handleDelete(e, file.id)} className="p-1 hover:text-red-500" title={text.delete}>
-                <X size={12} />
+              <button onClick={e => handleDelete(e, file.id)} className={`${isDrawer ? 'p-2' : 'p-1'} hover:text-red-500`} title={text.delete}>
+                <X size={isDrawer ? 16 : 12} />
               </button>
             </div>
           </div>

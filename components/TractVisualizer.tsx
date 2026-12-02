@@ -93,8 +93,8 @@ const TractVisualizer: React.FC<TractVisualizerProps> = ({
                 </div>
             </div>
 
-            <div className="mt-auto p-2 px-4 bg-white/80 border-t flex justify-between items-center shrink-0 shadow-inner">
-                <div className="flex gap-2">
+            <div className="mt-auto p-2 px-2 md:px-4 bg-white/80 border-t flex flex-wrap justify-between items-center gap-2 shrink-0 shadow-inner">
+                <div className="flex gap-1 md:gap-2">
                     <button onClick={onUndo} disabled={undoStackLength === 0} className="p-2 hover:bg-slate-100 rounded-lg text-slate-400 disabled:opacity-20 transition-all shadow-sm">
                         <Undo2 size={16} />
                     </button>
@@ -102,7 +102,7 @@ const TractVisualizer: React.FC<TractVisualizerProps> = ({
                         <Redo2 size={16} />
                     </button>
                 </div>
-                <div className="flex gap-1.5 font-bold text-xs items-center">
+                <div className="flex flex-wrap justify-end gap-1.5 font-bold text-xs items-center [&>button]:whitespace-nowrap max-md:[&>button]:px-2.5">
                     <button onClick={onRecordSnapshot} className="dynamic-primary text-slate-900 px-3 py-1.5 rounded-full text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-all">
                         <CircleDot size={14} /> {text.record}
                     </button>
