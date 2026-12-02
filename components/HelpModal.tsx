@@ -16,40 +16,45 @@ const HELP_TEXT = {
       studio: {
         title: '스튜디오',
         items: [
-          '파형 선택, 잘라내기, 페이드, 오토메이션, 파라메트릭 EQ를 한곳에서 처리합니다.',
-          '복사한 오디오를 Mix 또는 Imprint로 현재 파일에 재적용할 수 있습니다.',
-          '오른쪽 패널의 피치 탭에서 파일을 목표 음고로 튜닝하고(여러 파일 일괄 가능), FRQ 탭에서 UTAU .frq를 저장합니다.',
-          'Formant 패드와 Singer’s Formant로 모음감과 발성 위치를 미세 조정합니다.',
+          '파형 구간을 골라 잘라내기, 복사, 페이드, 묵음 삽입을 하고, 게인 그래프(Shift+클릭 추가, 드래그 이동, 우클릭 삭제)와 파라메트릭 EQ로 다듬습니다.',
+          '복사한 오디오는 붙여넣기(현재 위치에 섞기)나 텍스처 입히기(선택 구간에 질감 입히기)로 다시 쓸 수 있습니다.',
+          '오른쪽 패널의 효과·포먼트 필터·포먼트 탭에서 딜레이, 리버브, 컴프레서, 포먼트 패드, F1~F4, 싱어즈 포먼트를 조절합니다. 자동 레벨은 효과로 바뀐 크기를 원래대로 맞춥니다.',
+          '피치 탭에서 파일을 목표 음고로 튜닝하고(여러 파일 일괄 가능), FRQ 탭에서 UTAU .frq를 저장합니다.',
         ],
       },
       generator: {
         title: '자음 생성기',
         items: [
-          '노이즈, 필터, ADSR, 버스트 트랜지언트를 조합해 S, Sh, T, K, P 같은 자음을 합성합니다.',
-          '파일 소스와 신디사이저 소스를 섞어 보다 복합적인 질감을 만들 수 있습니다.',
+          '구조 모드: 자음을 세그먼트(폐쇄·버스트·마찰·기식·유성)로 만듭니다. 간편 모드와 같은 엔진입니다. 자음과 뒤 모음을 고르고 세그먼트마다 길이·레벨·필터·포먼트를 정하며, 파형 위 경계선을 끌어 타이밍을 바꿀 수 있습니다.',
+          '녹음에서 맞추기: 단독음 녹음(か.wav 등)을 측정해 자음 값을 맞춥니다. 원래 녹음과 생성한 자음을 들어 비교한 뒤 적용하며, 보관함의 녹음으로 모든 자음을 한 번에 맞출 수도 있습니다. 수정한 자음은 프리셋 팩으로 내보내고 불러옵니다.',
+          '간편 모드에서 칸의 자음 편집을 누르면 이 화면이 열리고, "간편 모드로 돌려보내기"로 그 칸에 반영합니다.',
+          '클래식 모드: 노이즈, 필터, ADSR, 버스트 트랜지언트를 조합해 S, Sh, T, K, P 같은 자음을 합성합니다. 파일 소스도 섞을 수 있습니다.',
         ],
       },
       consonant: {
-        title: 'C-V 믹서',
+        title: '자모음 합성기',
         items: [
-          '자음 파일과 모음 파일을 오프셋, 스트레치, 볼륨 커브로 정밀하게 결합합니다.',
-          '무성/유성 프리셋과 마스터 EQ로 결과 톤을 빠르게 정리할 수 있습니다.',
+          '모음 파일 하나와 자음 파일 여러 개를 시간축에 겹쳐 CV 소리 하나로 합칩니다.',
+          '이동 모드에서는 파형을 끌어 시작 위치(오프셋)를 맞추고, 볼륨 모드에서는 트랙마다 볼륨 곡선을 그립니다. 늘이기로 길이를 바꿉니다.',
+          '무성/유성 자음 프리셋으로 오프셋과 볼륨 곡선을 한 번에 넣고, 마스터 EQ로 톤을 정리합니다.',
         ],
       },
       simulator: {
         title: '성도',
         items: [
           '오른쪽 위에서 시뮬레이터 화면과 자음·모음 생성 화면을 전환합니다. 두 화면은 같은 성도 상태를 공유합니다.',
-          '성도 파라미터와 타임라인 키프레임으로 발음 모션을 직접 설계합니다.',
-          '포먼트 분석, 피치 추출, 스펙트로그램 표시, 스튜디오/보코더 전송을 지원합니다.',
-          '노이즈 소스와 글로털 소스를 분리 제어해 호흡감과 공명 특성을 조정할 수 있습니다.',
+          '혀·입술을 직접 끌거나 모음 프리셋을 누르고, 타임라인 키프레임(혀, 입술, 목, 비강, 피치, 성별, 볼륨, 숨소리, 자음)으로 발음 동작을 설계합니다. Tab으로 편집 모드를 바꾸고 Space로 재생합니다.',
+          '포먼트 분석은 녹음의 발음 동작을 키프레임으로 만들고(기존 키프레임은 덮어씀), 피치 분석은 피치 트랙을 채웁니다. 스펙트로그램 표시와 스튜디오/보코더 전송도 지원합니다.',
+          '성문 소스(합성 파형 또는 파일)와 노이즈 소스(숨소리)를 따로 고릅니다. 자음·모음 생성 화면에서는 F1/F2 그래프와 한글 텍스트 읽기로 키프레임을 기록합니다.',
+          '간편 모드에서 칸 모음이나 음원 전체 모음 모양을 열어 편집할 수 있습니다. 끄는 동안 실제 음원에 들어갈 소리가 나고, "간편 모드로 돌려보내기"로 반영합니다.',
         ],
       },
       vocoder: {
         title: '보코더',
         items: [
           '음성 모듈레이터와 신스 또는 파일 캐리어를 채널 보코더 방식으로 결합합니다.',
-          '폼란트 시프트, 치찰음 패스스루, 스펙트럼 드로잉, 프리즈를 활용해 특수 음색을 만들 수 있습니다.',
+          '포먼트 이동, 치찰음 통과, 스펙트럼 드로잉(현재 위치 캡처 가능), 스펙트럴 프리즈로 특수 음색이나 길게 이어지는 모음 질감을 만듭니다.',
+          '추천 조합(로봇 보이스, 리듬 텍스처, 속삭임)으로 시작해 볼 수 있습니다.',
         ],
       },
       icons: {
@@ -81,40 +86,45 @@ const HELP_TEXT = {
       studio: {
         title: 'Studio',
         items: [
-          'Edit waveform regions with trim, cut, fades, automation, and parametric EQ.',
-          'Reuse copied audio with Mix or Imprint to layer texture onto the active file.',
-          'In the side panel, the Pitch tab tunes files to a target pitch (one or many at once) and the FRQ tab saves UTAU .frq files.',
-          'Use the formant pad and Singer’s Formant controls for vowel color and placement.',
+          'Select waveform regions to cut, copy, fade, or insert silence, then shape them with the gain graph (Shift+click add, drag move, right-click delete) and the parametric EQ.',
+          'Reuse copied audio with Paste (mixed in at the playhead) or Imprint (its texture applied to the selection).',
+          'The Effects, Formant Filter and Formant tabs of the side panel hold delay, reverb, compressor, the formant pad, F1–F4 and Singer’s Formant. Auto Level keeps the loudness where it was before the effects.',
+          'The Pitch tab tunes files to a target pitch (one or many at once) and the FRQ tab saves UTAU .frq files.',
         ],
       },
       generator: {
         title: 'Consonant Generator',
         items: [
-          'Combine noise, filters, ADSR, and burst transients to synthesize sounds like S, Sh, T, K, and P.',
-          'Blend file-based and synth-based sources for more complex consonant textures.',
+          'Structured mode: consonants built from segments (closure, burst, frication, aspiration, voicing), with the same engine as easy mode. Pick a consonant and the following vowel, set each segment’s length, level, filters and formants, and drag the boundaries on the waveform to change the timing.',
+          'Fit from recordings: standalone recordings (か.wav and so on) are measured to fit the consonant. Compare the recording with the generated consonant before applying, or fit every consonant at once from the rack. Edited consonants can be exported and imported as a preset pack.',
+          'Editing a cell’s consonant in easy mode opens this screen; "Back to easy mode" applies it to that cell.',
+          'Classic mode: combine noise, filters, ADSR and burst transients to synthesize sounds like S, Sh, T, K and P, with file sources mixed in if you like.',
         ],
       },
       consonant: {
         title: 'C-V Mixer',
         items: [
-          'Align consonant and vowel files with offsets, stretch, and volume curves.',
-          'Use voiced/unvoiced presets and master EQ to shape the final result quickly.',
+          'Layers one vowel file and several consonant files on a timeline into one CV sound.',
+          'In move mode, drag a waveform to set its offset; in volume mode, draw a volume curve per track. Stretch changes the length.',
+          'Voiced/unvoiced presets set offsets and volume curves in one go, and the master EQ shapes the tone.',
         ],
       },
       simulator: {
         title: 'Vocal Tract',
         items: [
           'Switch between the Simulator and Consonant & Vowel views at the top right. Both views share the same tract state.',
-          'Design articulation with tract parameters and timeline keyframes.',
-          'Supports formant analysis, pitch extraction, spectrogram display, and send-to-Studio/Vocoder.',
-          'Control glottis and breath sources separately for resonance and airflow detail.',
+          'Drag the tongue and lips or press a vowel preset, and design the motion with timeline keyframes (tongue, lips, throat, nasal, pitch, gender, volume, breath, consonants). Tab switches the edit mode, Space plays.',
+          'Formant analysis turns a recording’s articulation into keyframes (replacing the existing ones), and pitch analysis fills the pitch track. Spectrogram display and send-to-Studio/Vocoder are supported.',
+          'The glottal source (a synth waveform or a file) and the noise source (breath) are chosen separately. In the Consonant & Vowel view, the F1/F2 graph and Korean text reading record keyframes.',
+          'A cell’s vowel or a bank-wide vowel shape can be opened here from easy mode. Dragging plays the sound the bank will get, and "Back to easy mode" applies it.',
         ],
       },
       vocoder: {
         title: 'Vocoder',
         items: [
           'Combine a voice modulator with a synth or file carrier using a channel vocoder.',
-          'Formant shift, sibilance passthrough, spectrum drawing, and freeze help create special textures.',
+          'Formant shift, sibilance passthrough, spectrum drawing (with capture at the cursor) and spectral freeze make special timbres and sustained vowel-like textures.',
+          'The recommended setups (robot voice, rhythmic texture, whisper) are a good starting point.',
         ],
       },
       icons: {
@@ -146,40 +156,45 @@ const HELP_TEXT = {
       studio: {
         title: 'スタジオ',
         items: [
-          '波形の範囲選択、カット、フェード、オートメーション、パラメトリック EQ をまとめて扱います。',
-          'コピーした音声を Mix / Imprint で現在のファイルに再適用できます。',
-          '右パネルのピッチタブでファイルを目標の音高にチューニングし(複数一括も可)、FRQ タブで UTAU .frq を保存します。',
-          'フォルマントパッドと Singer’s Formant で母音感や発声位置を細かく調整できます。',
+          '波形の範囲を選んでカット、コピー、フェード、無音挿入を行い、ゲイングラフ (Shift+クリックで追加、ドラッグで移動、右クリックで削除) とパラメトリック EQ で整えます。',
+          'コピーした音声はミックス貼り付け (再生位置に重ねる) やインプリント (選択範囲に質感を適用) で再利用できます。',
+          '右パネルのエフェクト・フォルマントフィルター・フォルマントタブで、ディレイ、リバーブ、コンプレッサー、フォルマントパッド、F1〜F4、シンガーズフォルマントを調整します。自動レベルはエフェクトで変わった音量を元に戻します。',
+          'ピッチタブでファイルを目標の音高にチューニングし (複数一括も可)、FRQ タブで UTAU .frq を保存します。',
         ],
       },
       generator: {
         title: '子音生成',
         items: [
-          'ノイズ、フィルター、ADSR、バーストトランジェントを組み合わせて S、Sh、T、K、P などを合成します。',
-          'ファイルソースとシンセソースを混ぜて複雑な子音テクスチャを作れます。',
+          '構造モード: 子音をセグメント (閉鎖・バースト・摩擦・気息・有声) で作ります。簡単モードと同じエンジンです。子音と後続母音を選び、セグメントごとに長さ・レベル・フィルター・フォルマントを決め、波形上の境界線をドラッグしてタイミングを変えられます。',
+          '録音から合わせる: 単独音の録音 (か.wav など) を測定して子音の値を合わせます。元の録音と生成子音を聴き比べてから適用し、ラックの録音で全子音を一度に合わせることもできます。編集した子音はプリセットパックとして書き出し・読み込みできます。',
+          '簡単モードでマスの子音を編集するとこの画面が開き、「簡単モードに戻す」でそのマスに反映します。',
+          'クラシックモード: ノイズ、フィルター、ADSR、バーストトランジェントを組み合わせて S、Sh、T、K、P などを合成します。ファイルソースも混ぜられます。',
         ],
       },
       consonant: {
         title: 'C-V ミキサー',
         items: [
-          '子音と母音のファイルをオフセット、ストレッチ、音量カーブで精密に合わせます。',
-          '有声/無声プリセットとマスター EQ で最終トーンを素早く整えられます。',
+          '母音ファイル1つと子音ファイル複数をタイムラインに重ね、1つの CV の音にまとめます。',
+          '移動モードでは波形をドラッグして開始位置 (オフセット) を合わせ、音量モードではトラックごとに音量カーブを描きます。伸縮で長さを変えます。',
+          '無声/有声プリセットでオフセットと音量カーブを一度に入れ、マスター EQ でトーンを整えます。',
         ],
       },
       simulator: {
         title: '声道',
         items: [
           '右上でシミュレーター画面と子音・母音生成画面を切り替えます。両画面は同じ声道の状態を共有します。',
-          '声道パラメータとタイムラインのキーフレームで発音モーションを設計します。',
-          'フォルマント分析、ピッチ抽出、スペクトログラム表示、スタジオ/ボコーダー送信に対応します。',
-          '声門ソースと息成分を分けて制御し、共鳴と空気感を細かく調整できます。',
+          '舌・唇を直接ドラッグするか母音プリセットを押し、タイムラインのキーフレーム (舌、唇、喉、鼻腔、ピッチ、性別、音量、息、子音) で発音の動きを設計します。Tab で編集モード切替、Space で再生します。',
+          'フォルマント分析は録音の発音の動きをキーフレームにし (既存のキーフレームは上書き)、ピッチ分析はピッチトラックを埋めます。スペクトログラム表示とスタジオ/ボコーダー送信にも対応します。',
+          '声門ソース (合成波形またはファイル) とノイズソース (息) を別々に選びます。子音・母音生成画面では F1/F2 グラフとハングルのテキスト読み上げでキーフレームを記録します。',
+          '簡単モードからマスの母音や音源全体の母音の形を開いて編集できます。ドラッグ中は音源に入る音が鳴り、「簡単モードに戻す」で反映します。',
         ],
       },
       vocoder: {
         title: 'ボコーダー',
         items: [
           '音声モジュレーターとシンセまたはファイルキャリアをチャンネルボコーダー方式で結合します。',
-          'フォルマントシフト、歯擦音パススルー、スペクトラム描画、フリーズで特殊な音色を作れます。',
+          'フォルマント移動、歯擦音パススルー、スペクトラム描画 (カーソル位置の取得も可)、スペクトラルフリーズで特殊な音色や持続する母音的な質感を作れます。',
+          'おすすめ設定 (ロボットボイス、リズムテクスチャ、ささやき) から始められます。',
         ],
       },
       icons: {
