@@ -439,6 +439,38 @@ console.log('material texture in consonants, pitch wobble, advanced hand-off');
   check(dark.p.materialNoise !== undefined && bright.hz > dark.hz * 1.4, `は takes the material's colour: centroid ${dark.hz.toFixed(0)} Hz on the cup, ${bright.hz.toFixed(0)} Hz on a bright buzz`);
   check(prepareTandoku(cup, cup, settings).materialNoise === undefined, 'with a consonant source, that source is used instead');
 
+  // Voicing in stops is a timing cue, which the spectrum distance above cannot see: a bank entry
+  // starts from silence, so が / だ / ば are told from か / た / ぱ by the voice bar before the
+  // burst (periodic, audible), where the voiceless ones are silent. Checked on a dark and a
+  // bright, noisy material, at every strength.
+  const rmsDb = (x: Float32Array) => 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / Math.max(1, x.length) + 1e-20);
+  const periodicity = (x: Float32Array) => {
+    let best = 0;
+    for (let lag = 88; lag <= 530; lag++) {
+      let a = 0, b = 0, c = 0;
+      for (let i = 0; i + lag < x.length; i++) { a += x[i] * x[i + lag]; b += x[i] * x[i]; c += x[i + lag] * x[i + lag]; }
+      best = Math.max(best, a / Math.sqrt(b * c + 1e-20));
+    }
+    return best;
+  };
+  for (const [name, src] of [['cup', cup], ['buzz', { samples: buzz, sampleRate: SR }]] as const) {
+    for (const level of [0, 3, 5]) {
+      const st = { ...settings, level };
+      const p = prepareTandoku(src, undefined, st);
+      const onset = (alias: string) => {
+        const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === alias)!, st);
+        const c = r.phonemes.find(x => x.kind === 'consonant')!;
+        const v = r.phonemes.find(x => x.kind === 'vowel')!;
+        const head = r.samples.subarray(c.start + 220, c.start + 1323); // 5-30 ms into the closure
+        return { db: rmsDb(head) - rmsDb(r.samples.subarray(v.start + 6615, v.start + 15435)), per: periodicity(head) };
+      };
+      const voiced = ['が', 'だ', 'ば'].map(onset);
+      const voiceless = ['か', 'た', 'ぱ'].map(onset);
+      check(voiced.every(o => o.db > -30 && o.per > 0.5) && voiceless.every(o => o.db < -60),
+        `${name}, strength ${level}: が/だ/ば start voiced (${voiced.map(o => `${o.db.toFixed(0)} dB ${o.per.toFixed(2)}`).join(', ')}), か/た/ぱ start silent`);
+    }
+  }
+
   // Pitch wobble: a 220 Hz tone with a +-50 cent, 5 Hz vibrato is evened out; a steady one is not touched.
   const vib = new Float32Array(Math.round(SR * 1.4));
   let ph = 0;
