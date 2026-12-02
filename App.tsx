@@ -75,6 +75,8 @@ const AUTOSAVE_DB = 'otonashi_autosave_db';
 const AUTOSAVE_STORE = 'sessions';
 const AUTOSAVE_RECORD_ID = 'latest';
 const AUTOSAVE_INTERVAL_MS = 10000;
+/** WAV bytes per rack buffer: a buffer is never edited in place (an edit makes a new one), so autosaves reuse them. */
+const wavBytesCache = new WeakMap<AudioBuffer, ArrayBuffer>();
 const AUTOSAVE_OTZ_PREFIX = 'OTZB64:';
 const MAX_UPLOAD_FILES = 50;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -476,15 +478,20 @@ const AppContent: React.FC = () => {
         };
     }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe]);
 
-    const buildPackedProjectBlob = useCallback(async (): Promise<Blob> => {
+    /** `store`: audio kept uncompressed (autosave: faster, size matters less than in a project file). */
+    const buildPackedProjectBlob = useCallback(async (options: { store?: boolean } = {}): Promise<Blob> => {
         const manifest = buildPackedProjectManifest();
         const zip = new JSZip();
         zip.file('project.json', JSON.stringify(manifest));
         for (const item of manifest.files) {
             const src = files.find(f => f.id === item.id);
             if (!src) continue;
-            const wavBlob = AudioUtils.bufferToWavBlob(src.buffer);
-            zip.file(item.path, await wavBlob.arrayBuffer());
+            let bytes = wavBytesCache.get(src.buffer);
+            if (!bytes) {
+                bytes = await AudioUtils.bufferToWavBlob(src.buffer).arrayBuffer();
+                wavBytesCache.set(src.buffer, bytes);
+            }
+            zip.file(item.path, bytes, options.store ? { compression: 'STORE' } : undefined);
         }
         return await zip.generateAsync({
             type: 'blob',
@@ -586,16 +593,17 @@ const AppContent: React.FC = () => {
         return () => { mounted = false; };
     }, [getAutosaveTimestamp]);
 
+    // Easy-mode recipe and mode count too: changing only easy-mode settings must still be saved.
     const autosaveSignature = useMemo(() => {
         const fileSig = files.map(f => `${f.id}:${f.name}:${f.buffer.length}:${f.buffer.sampleRate}`).join('|');
-        return `${activeTab}::${activeFileId ?? ''}::${fileCounter}::${JSON.stringify(uiConfig)}::${fileSig}`;
-    }, [files, activeTab, activeFileId, fileCounter, uiConfig]);
+        return `${activeTab}::${activeFileId ?? ''}::${fileCounter}::${JSON.stringify(uiConfig)}::${fileSig}::${appMode}::${JSON.stringify(easyRecipe)}`;
+    }, [files, activeTab, activeFileId, fileCounter, uiConfig, appMode, easyRecipe]);
 
     const saveAutosaveNow = useCallback(async () => {
         if (autosaveInFlightRef.current) return;
         autosaveInFlightRef.current = true;
         try {
-            const packed = await buildPackedProjectBlob();
+            const packed = await buildPackedProjectBlob({ store: true });
             await writeAutosavePayload(packed);
             lastAutosaveSignatureRef.current = autosaveSignature;
         } catch (err) {
