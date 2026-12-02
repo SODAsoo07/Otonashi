@@ -113,14 +113,14 @@ const loudnessCache = new WeakMap<PreparedTandoku, Map<string, number>>();
  * Clamped to +-10 dB.
  */
 export function consonantLoudnessMatchDb(prepared: PreparedTandoku, settings: TandokuSettings, level: number): number {
-  const key = `${level}|${settings.vowelMode ?? 'loop'}`;
+  const key = `${level}|${settings.material ?? ''}|${settings.vowelMode ?? 'loop'}`;
   let cache = loudnessCache.get(prepared);
   if (!cache) loudnessCache.set(prepared, (cache = new Map()));
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const sr = prepared.vowelSource.sampleRate;
   const vowel = renderVowel(prepared.vowelSource, {
-    durationMs: 600, formants: JAPANESE_VOWEL_FORMANTS.a, level, withAttack: false, loopOffset: 0, rmsDb: -18, mode: settings.vowelMode,
+    durationMs: 600, formants: JAPANESE_VOWEL_FORMANTS.a, level, material: settings.material, withAttack: false, loopOffset: 0, rmsDb: -18, mode: settings.vowelMode,
   });
   const steady = vowel.subarray(Math.round(sr * 0.1), Math.round(sr * 0.55));
   const match = Math.max(-10, Math.min(10, aWeightedOffsetDb(steady, sr) - speechVowelOffsetDb(prepared.vowelSource.f0, sr)));
@@ -137,8 +137,15 @@ export function consonantLevelDb(prepared: PreparedTandoku, settings: TandokuSet
 export interface TandokuSettings {
   /** Voicebank name; kept to ASCII/kana in character.txt (UTAU reads it as Shift_JIS). */
   name: string;
-  /** Naturalness strength (자연스러움 강도), 0..5: how far the source is pushed toward a voice. */
+  /** Vowel formant strength (모음 강도), 0..5: how far the vowels take on voice formants. */
   level: number;
+  /**
+   * Material strength (소재 강도), 0..5: how much of the material the formants shape (5 = the
+   * material alone, 0 = material with glottal pulses) and how much of its attack the bursts
+   * carry. Missing = 5 - level, the coupling of the earlier single naturalness slider, so older
+   * recipes render as before.
+   */
+  material?: number;
   /** Pitch every vowel is set to, Hz. */
   targetHz: number;
   seed: number;
@@ -246,6 +253,7 @@ export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntr
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
+    material: settings.material,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level),
@@ -345,7 +353,7 @@ export function voicebankFiles(
   ].join('\n')) });
   files.push({ path: 'readme.txt', bytes: utf8([
     `${settings.name} - ${meta.label} voicebank made with OTONASHI easy mode.`,
-    `Pitch: ${settings.targetHz.toFixed(1)} Hz. Level: ${settings.level}/5. Seed: ${settings.seed}.`,
+    `Pitch: ${settings.targetHz.toFixed(1)} Hz. Formant: ${settings.level}/5. Material: ${settings.material ?? 5 - settings.level}/5. Seed: ${settings.seed}.`,
     'Files: 44.1 kHz mono 16-bit wav, .frq per wav, oto.ini (Shift_JIS).',
     '',
   ].join('\r\n')) });

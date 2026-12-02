@@ -130,8 +130,14 @@ export function vowelBody(source: PreparedVowelSource, length: number, mode: Vow
 export interface VowelRenderOptions {
   durationMs: number;
   formants: VowelFormants;
-  /** Inanimate-to-voice amount, 0..5: 0 keeps the source (pitch only), 5 applies the formants fully. */
+  /** Vowel formant strength, 0..5: 0 keeps the source (pitch only), 5 applies the formants fully. */
   level: number;
+  /**
+   * Material strength, 0..5: what the formants shape. 5 = the material alone; 0 = the material
+   * at MATERIAL_SHARE with glottal pulses for the rest. Default 5 - level, the single
+   * naturalness slider's coupling (more formant, more pulses).
+   */
+  material?: number;
   /** F2 (and a little F1) start here and glide to the vowel over `transitionMs` (CV transitions). */
   locusF2?: number;
   transitionMs?: number;
@@ -176,19 +182,25 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   // TRANSITION_WET and eases back to the bank's amount over the transition plus 40 ms.
   const startBoost = o.locusF2 !== undefined ? Math.round((((o.transitionMs ?? 40) + 40) / 1000) * sr) : 0;
   const endBoost = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 40) / 1000) * sr)) : 0;
-  const boostTo = Math.max(wetAmount, TRANSITION_WET);
-  const wetAt = (i: number): number => {
-    let w = wetAmount;
-    if (startBoost > 0 && i < startBoost) {
-      const p = i / startBoost;
-      w = Math.max(w, boostTo - (boostTo - wetAmount) * p * p * (3 - 2 * p));
-    }
-    if (endBoost > 0 && i >= length - endBoost) {
-      const p = (length - 1 - i) / endBoost;
-      w = Math.max(w, boostTo - (boostTo - wetAmount) * p * p * (3 - 2 * p));
-    }
-    return w;
+  const boosted = (base: number) => {
+    const boostTo = Math.max(base, TRANSITION_WET);
+    return (i: number): number => {
+      let w = base;
+      if (startBoost > 0 && i < startBoost) {
+        const p = i / startBoost;
+        w = Math.max(w, boostTo - (boostTo - base) * p * p * (3 - 2 * p));
+      }
+      if (endBoost > 0 && i >= length - endBoost) {
+        const p = (length - 1 - i) / endBoost;
+        w = Math.max(w, boostTo - (boostTo - base) * p * p * (3 - 2 * p));
+      }
+      return w;
+    };
   };
+  const wetAt = boosted(wetAmount);
+  // The pulses' part of the formant path follows the material strength, with the same lift
+  // next to consonants (their cues need a voice-like excitation whatever the material).
+  const voiceAt = boosted(1 - Math.max(0, Math.min(1, (o.material ?? 5 - o.level) / 5)));
   let out = dry;
   if (wetAmount > 0 || startBoost > 0 || endBoost > 0) {
     const f = o.formants;
@@ -198,9 +210,9 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const transition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
     const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
     const endFrom = length - endTransition;
-    // Excitation: the loop plus envelope-following pulses, the pulses growing with the level.
-    // The loop never drops below MATERIAL_SHARE of it, so even at 5 the formants shape the
-    // material itself (its partials, noise and grain), not a synthetic voice beside it.
+    // Excitation: the loop plus envelope-following pulses, the pulses growing as the material
+    // strength drops. The loop never drops below MATERIAL_SHARE of it, so even at 0 the formants
+    // shape the material itself (its partials, noise and grain), not a synthetic voice beside it.
     const pulses = glottalSource(length, source.f0, sr);
     const env = new Float32Array(length);
     let e = 0;
@@ -210,7 +222,7 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const shaped = pulses.map((v, i) => v * env[i]);
     const pulseGain = rmsOf(dry) / rmsOf(shaped);
     const excitation = dry.map((v, i) => {
-      const pulseShare = (1 - MATERIAL_SHARE) * wetAt(i);
+      const pulseShare = (1 - MATERIAL_SHARE) * voiceAt(i);
       return v * (1 - pulseShare) + pulseGain * shaped[i] * pulseShare;
     });
     const wet = new Float32Array(length);

@@ -29,8 +29,10 @@ export interface SequenceContext {
   consonantNoise?: Float32Array;
   /** Without one: noise coloured like the vowel source (see materialTintedNoise), started per seed. */
   materialNoise?: Float32Array;
-  /** Inanimate-to-voice amount 0..5 (see renderVowel). */
+  /** Vowel formant strength 0..5 (see renderVowel). */
   level: number;
+  /** Material strength 0..5 (see renderVowel); default 5 - level. */
+  material?: number;
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
@@ -121,6 +123,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0),
       formants: JAPANESE_VOWEL_FORMANTS[ph.vowel],
       level: ctx.level,
+      material: ctx.material,
       locusF2: locus?.f2,
       fromFormants,
       transitionMs: locus ? locus.ms * (ctx.transitionScale ?? 1) : fromFormants ? VV_GLIDE_MS * (ctx.transitionScale ?? 1) : undefined,
@@ -183,14 +186,14 @@ function crossfadeOut(x: Float32Array, n: number): void {
 }
 
 /**
- * Below level 5, stop/affricate bursts take on the vowel source's own attack (a tap, a click),
- * so consonants keep the found sound's texture: level 0 = half source attack, half synthetic
- * burst (which carries k / t / p); level 5 = synthetic burst.
+ * Stop/affricate bursts take on the vowel source's own attack (a tap, a click) with the material
+ * strength, so consonants keep the found sound's texture: material 5 = half source attack, half
+ * synthetic burst (which carries k / t / p); material 0 = synthetic burst.
  */
 function blendSourceAttackIntoBurst(samples: Float32Array, segments: Array<{ kind: string; startSample: number; endSample: number }>, ctx: SequenceContext): void {
   // At most half: the synthetic burst carries the place of articulation (k / t / p), so it
   // never disappears entirely, even when the strength asks for the material as it is.
-  const amount = 0.5 * (1 - Math.max(0, Math.min(1, ctx.level / 5)));
+  const amount = 0.5 * Math.max(0, Math.min(1, (ctx.material ?? 5 - ctx.level) / 5));
   const attack = ctx.vowelSource.attack;
   if (amount <= 0 || attack.length < 8) return;
   for (const seg of segments) {

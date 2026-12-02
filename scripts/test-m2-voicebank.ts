@@ -287,6 +287,46 @@ console.log('both ends of the naturalness strength');
   const material = peak(steady, 5.4 * f0) - (peak(steady, 5 * f0) + peak(steady, 6 * f0)) / 2;
   check(material > -25, `strength 5: the material's own partial is ${material.toFixed(1)} dB against the harmonics (texture kept)`);
 
+  // Material strength, split from the vowel strength. Unset = 5 - level, the old single slider,
+  // so older recipes render the same; set, it changes what the formants shape (vowel strength 5:
+  // the material alone keeps more of the cup's partial than material 0) and how much of the
+  // source attack the bursts carry (vowel strength 0: か's burst).
+  const vowelPartial = (material: number | undefined) => {
+    const st = { ...settings, level: 5, material };
+    const r = renderTandokuEntry(prepareTandoku(cup, undefined, st), JAPANESE_TANDOKU.find(e => e.alias === 'あ')!, st);
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    const sd = r.samples.subarray(v.start + Math.round(0.15 * 44100), v.start + Math.round(0.45 * 44100));
+    return { db: peak(sd, 5.4 * f0) - (peak(sd, 5 * f0) + peak(sd, 6 * f0)) / 2, samples: r.samples };
+  };
+  const m0 = vowelPartial(0);
+  const m5 = vowelPartial(5);
+  check(m5.db > m0.db + 6, `vowel strength 5: material 5 keeps the cup's partial at ${m5.db.toFixed(1)} dB, material 0 at ${m0.db.toFixed(1)} dB`);
+  for (const level of [0, 3, 5]) {
+    const linked = { ...settings, level };
+    const explicit = { ...settings, level, material: 5 - level };
+    const p = prepareTandoku(cup, undefined, linked);
+    const same = ['か', 'ば', 'な'].every(alias => {
+      const e = JAPANESE_TANDOKU.find(x => x.alias === alias)!;
+      const a = renderTandokuEntry(p, e, linked).samples;
+      const b = renderTandokuEntry(p, e, explicit).samples;
+      return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
+    });
+    check(same, `strength ${level}: unset material renders as material ${5 - level} (older recipes unchanged)`);
+  }
+  {
+    const burstOf = (material: number) => {
+      const st = { ...settings, level: 0, material };
+      const r = renderTandokuEntry(prepareTandoku(cup, undefined, st), JAPANESE_TANDOKU.find(e => e.alias === 'か')!, st);
+      const c = r.phonemes.find(x => x.kind === 'consonant')!;
+      return r.samples.subarray(c.start, c.end);
+    };
+    const a = burstOf(0);
+    const b = burstOf(5);
+    let diff = 0;
+    for (let i = 0; i < Math.min(a.length, b.length); i++) diff += Math.abs(a[i] - b[i]);
+    check(diff > 1e-3, `vowel strength 0: the material strength changes か's burst (source attack mixed in or not; difference ${diff.toFixed(3)})`);
+  }
+
   // Voiced consonants at strength 0: their excitation is material plus pulses, so a nasal,
   // flap or glide stands apart from the raw-material vowel that follows it.
   const s0 = { ...settings, level: 0 };

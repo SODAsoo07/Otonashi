@@ -52,14 +52,18 @@ interface EasyModeScreenProps {
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 자연스러움 강도를 고르고, 들어보고, 일본어 단독음·CVVC 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 모음·소재 강도를 고르고, 들어보고, 일본어 단독음·CVVC 음원 ZIP을 받습니다.',
     vowelSource: '모음 소스 (필수)',
     consonantSource: '자음 소스 (선택)',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
-    level: '자연스러움 강도',
-    levelHint: '0은 소재 그대로(피치만 맞추고, 자음이 들리도록 자음 바로 뒤에만 짧게 포먼트를 입힘), 5는 모음 포먼트를 소재 위에 최대로 입힙니다.',
+    level: '모음 강도',
+    levelHint: '모음 포먼트를 얼마나 입힐지. 0은 소재 그대로(피치만 맞추고, 자음이 들리도록 자음 바로 뒤에만 짧게 포먼트를 입힘), 5는 모음 포먼트를 최대로 입힙니다.',
+    material: '소재 강도',
+    materialHint: '포먼트를 입히는 바탕에 소재를 얼마나 남길지. 5는 소재만, 0은 소재 45%에 성대 음을 섞습니다. 높을수록 파열음(か·た·ぱ)에도 소재의 어택이 섞입니다. 모음 강도가 0이면 모음에는 차이가 거의 없습니다.',
+    materialLinked: '자동',
+    materialUnlink: '모음 강도에 연동',
     format: '형식',
     formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
@@ -109,7 +113,7 @@ const TEXT = {
     cellHint: '칸을 누르면 바로 들어볼 수 있습니다.',
     consonantLength: '자음 길이',
     consonantStrength: '자음 세기',
-    vowelLevel: '모음 자연스러움',
+    vowelLevel: '모음 강도',
     followBank: '전체 설정 따름',
     transition: '전이 속도',
     vowelLength: '모음 길이',
@@ -134,14 +138,18 @@ const TEXT = {
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in a sound, pick a naturalness strength, listen, and get a Japanese standalone-CV or CVVC voicebank ZIP.',
+    subtitle: 'Drop in a sound, pick vowel and material strengths, listen, and get a Japanese standalone-CV or CVVC voicebank ZIP.',
     vowelSource: 'Vowel source (required)',
     consonantSource: 'Consonant source (optional)',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
-    level: 'Naturalness strength',
-    levelHint: '0 keeps the material (pitch only, with a short formant transition right after each consonant so it is heard); 5 shapes the material with the vowel formants fully.',
+    level: 'Vowel strength',
+    levelHint: 'How much vowel formant to apply. 0 keeps the material (pitch only, with a short formant transition right after each consonant so it is heard); 5 applies the vowel formants fully.',
+    material: 'Material strength',
+    materialHint: 'How much of the material the formants shape. 5 = the material alone, 0 = 45% material mixed with a glottal voice. Higher also puts the material’s attack into the stops (か·た·ぱ). At vowel strength 0 the vowels barely change.',
+    materialLinked: 'auto',
+    materialUnlink: 'Link to vowel strength',
     format: 'Format',
     formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
@@ -191,7 +199,7 @@ const TEXT = {
     cellHint: 'Click a cell to hear it right away.',
     consonantLength: 'Consonant length',
     consonantStrength: 'Consonant strength',
-    vowelLevel: 'Vowel naturalness',
+    vowelLevel: 'Vowel strength',
     followBank: 'Follows the bank setting',
     transition: 'Transition speed',
     vowelLength: 'Vowel length',
@@ -216,14 +224,18 @@ const TEXT = {
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、自然さの強さを選び、聴いて、日本語単独音・CVVC の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、母音・素材の強さを選び、聴いて、日本語単独音・CVVC の音源 ZIP を受け取ります。',
     vowelSource: '母音ソース (必須)',
     consonantSource: '子音ソース (任意)',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
-    level: '自然さの強さ',
-    levelHint: '0 は素材そのまま (ピッチのみ合わせ、子音が聞こえるよう子音の直後だけ短くフォルマントをかける)、5 は素材に母音フォルマントを最大にかけます。',
+    level: '母音の強さ',
+    levelHint: '母音フォルマントをどれだけかけるか。0 は素材そのまま (ピッチのみ合わせ、子音が聞こえるよう子音の直後だけ短くフォルマントをかける)、5 は母音フォルマントを最大にかけます。',
+    material: '素材の強さ',
+    materialHint: 'フォルマントをかける土台に素材をどれだけ残すか。5 は素材のみ、0 は素材 45% に声帯音を混ぜます。高いほど破裂音 (か·た·ぱ) にも素材のアタックが混ざります。母音の強さが 0 なら母音はほぼ変わりません。',
+    materialLinked: '自動',
+    materialUnlink: '母音の強さに連動',
     format: '形式',
     formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
@@ -273,7 +285,7 @@ const TEXT = {
     cellHint: 'マスを押すとすぐに試聴できます。',
     consonantLength: '子音の長さ',
     consonantStrength: '子音の強さ',
-    vowelLevel: '母音の自然さ',
+    vowelLevel: '母音の強さ',
     followBank: '全体設定に従う',
     transition: 'わたりの速さ',
     vowelLength: '母音の長さ',
@@ -683,6 +695,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
             <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
+            <div className="pt-2">
+              <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v })} />
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.materialHint}</p>
+            {settings.material !== undefined && (
+              <button data-testid="easy-material-link" onClick={() => setSettings({ material: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.materialUnlink}</button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -917,7 +936,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           ) : (
             <div className="rounded-2xl border border-dashed border-slate-300 p-4 text-xs font-bold text-slate-400">{text.cellHint}</div>
           )}
-          <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level}</p>
+          <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
         </div>
       </div>
     </div>
