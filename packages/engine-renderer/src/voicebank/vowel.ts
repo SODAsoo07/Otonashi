@@ -104,6 +104,14 @@ export function extendLoop(loop: Float32Array, length: number, sampleRate: numbe
 export const MATERIAL_SHARE = 0.45;
 /** Minimum formant amount right next to a consonant, so CV / VC transitions are heard at strength 0. */
 export const TRANSITION_WET = 0.85;
+/**
+ * Least share of the pulses in the formant path at vowel strength 5, as a fraction of what
+ * material strength 0 gives; it scales with the vowel strength (none at 0). A sparse material
+ * (a cup's few partials) has nothing near most formants, so material strength 5 alone left the
+ * vowels alike (closest pair 2.0); 0.3 brings them to 9.1 of 11.1 while the material's own
+ * partials stay as loud as the added harmonics.
+ */
+export const HARMONIC_FLOOR = 0.3;
 
 /**
  * How a vowel gets longer than the source: 'loop' repeats the source's steady stretch;
@@ -198,9 +206,11 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     };
   };
   const wetAt = boosted(wetAmount);
-  // The pulses' part of the formant path follows the material strength, with the same lift
-  // next to consonants (their cues need a voice-like excitation whatever the material).
-  const voiceAt = boosted(1 - Math.max(0, Math.min(1, (o.material ?? 5 - o.level) / 5)));
+  // The pulses' part of the formant path follows the material strength, never below
+  // HARMONIC_FLOOR x the vowel strength (formants need harmonics to shape), with the same lift
+  // next to consonants (their cues need a voice-like excitation whatever the material). The
+  // single-slider coupling (material = 5 - level) is always above the floor, so it is unchanged.
+  const voiceAt = boosted(Math.max(1 - Math.max(0, Math.min(1, (o.material ?? 5 - o.level) / 5)), HARMONIC_FLOOR * wetAmount));
   let out = dry;
   if (wetAmount > 0 || startBoost > 0 || endBoost > 0) {
     const f = o.formants;

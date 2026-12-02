@@ -300,7 +300,32 @@ console.log('both ends of the naturalness strength');
   };
   const m0 = vowelPartial(0);
   const m5 = vowelPartial(5);
-  check(m5.db > m0.db + 6, `vowel strength 5: material 5 keeps the cup's partial at ${m5.db.toFixed(1)} dB, material 0 at ${m0.db.toFixed(1)} dB`);
+  check(m5.db > m0.db + 10, `vowel strength 5: material 5 keeps the cup's partial at ${m5.db.toFixed(1)} dB, material 0 at ${m0.db.toFixed(1)} dB`);
+  // ...but not alone: a harmonic floor keeps the vowels apart on a sparse material.
+  const vowelsApart = (material: number) => {
+    const st = { ...settings, level: 5, material };
+    const pv = prepareTandoku(cup, undefined, st);
+    const feats = ['あ', 'い', 'う', 'え', 'お'].map(alias => {
+      const r = renderTandokuEntry(pv, JAPANESE_TANDOKU.find(e => e.alias === alias)!, st);
+      const v = r.phonemes.find(x => x.kind === 'vowel')!;
+      return spectrumFeatures(r.samples.subarray(v.start + Math.round(0.15 * 44100), v.start + Math.round(0.45 * 44100)), 44100);
+    });
+    let min = Infinity;
+    for (let i = 0; i < feats.length; i++) for (let j = i + 1; j < feats.length; j++) min = Math.min(min, spectrumDistance(feats[i], feats[j]));
+    return min;
+  };
+  const apart5 = vowelsApart(5);
+  const apart0 = vowelsApart(0);
+  check(apart5 > 0.75 * apart0, `vowel strength 5, material 5: the five vowels stay apart (closest ${apart5.toFixed(1)}, material 0: ${apart0.toFixed(1)})`);
+  {
+    const st = { ...settings, level: 0, material: 5 };
+    const pv = prepareTandoku(cup, undefined, st);
+    const r = renderTandokuEntry(pv, JAPANESE_TANDOKU.find(e => e.alias === 'あ')!, st);
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    const sd = r.samples.subarray(v.start + Math.round(0.15 * 44100), v.start + Math.round(0.45 * 44100));
+    const harm = (peak(sd, 5 * f0) + peak(sd, 6 * f0)) / 2;
+    check(peak(sd, 5.4 * f0) - harm > 20, `vowel strength 0: no harmonics are added (cup partial ${(peak(sd, 5.4 * f0) - harm).toFixed(1)} dB above where they would be)`);
+  }
   for (const level of [0, 3, 5]) {
     const linked = { ...settings, level };
     const explicit = { ...settings, level, material: 5 - level };
