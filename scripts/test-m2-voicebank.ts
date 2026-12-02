@@ -40,6 +40,8 @@ import {
   KOREAN_TRACT_SET,
   KOREAN_VOWEL_FORMANTS,
   KOREAN_VOWEL_SHAPES,
+  buildTandokuVoicebankAsync,
+  buildCvvcVoicebankAsync,
   type CellTract,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -786,6 +788,47 @@ console.log('Korean vowel shapes in the tract tab');
     `a Korean bank ㅏ shape set to ㅣ's: 가 and the batchim "a k" sing it (${spectrumDistance(ga, iRef).toFixed(1)} / ${spectrumDistance(ak, iRef).toFixed(1)} from ㅣ)`);
   const jaOnly = steady('ga', { ...st, vowelTracts: { a: aAsI } }).feat;
   check(spectrumDistance(jaOnly, plain.feat) < 0.01, 'Japanese bank shapes do not reach Korean vowels');
+}
+
+console.log('sliced builds (page stays responsive) and bank gender');
+{
+  const st: TandokuSettings = { ...settings, level: 3 };
+  const p = prepareTandoku(cup, undefined, st);
+  const sync = buildTandokuVoicebank(p, st, KOREAN_TANDOKU, {}, 'ko-cv');
+  let yields = 0;
+  const realSetTimeout = globalThis.setTimeout;
+  const asyncResult = await buildTandokuVoicebankAsync(p, st, KOREAN_TANDOKU, {}, 'ko-cv', { onProgress: () => { yields++; } });
+  const same = !!asyncResult && asyncResult.gain === sync.gain && asyncResult.entries.length === sync.entries.length
+    && asyncResult.entries.every((e, i) => e.samples.length === sync.entries[i].samples.length && e.samples.every((v, k) => v === sync.entries[i].samples[k]))
+    && asyncResult.check.issues.length === sync.check.issues.length;
+  check(same && yields > 3, `the sliced Korean build matches the plain one sample for sample, yielding ${yields} times on the way`);
+  check(asyncResult!.files.length === 748 && asyncResult!.files.some(f => f.path === 'oto.ini'), 'its files are made when asked for (748: wav + frq per entry, oto, character files, readme)');
+  const signal = { cancelled: false };
+  const pending = buildTandokuVoicebankAsync(p, st, KOREAN_TANDOKU, {}, 'ko-cv', { signal });
+  realSetTimeout(() => { signal.cancelled = true; }, 0);
+  check((await pending) === null, 'a change cancels a build in progress');
+  const cvvcSync = buildCvvcVoicebank(p, st);
+  const cvvcAsync = await buildCvvcVoicebankAsync(p, st);
+  check(!!cvvcAsync && cvvcAsync.gain === cvvcSync.gain && cvvcAsync.check.issues.length === cvvcSync.check.issues.length && cvvcAsync.oto.length === cvvcSync.oto.length,
+    `the sliced CVVC build matches the plain one (${cvvcAsync?.oto.length} aliases)`);
+
+  // Gender: unset and 1 are the plain bank; lower / higher move the formants down / up.
+  const a = JAPANESE_TANDOKU.find(e => e.alias === 'あ')!;
+  const vowelCentroid = (scale: number | undefined) => {
+    const s2 = { ...settings, level: 5, formantScale: scale };
+    const r = renderTandokuEntry(prepareTandoku(cup, undefined, s2), a, s2);
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    return { r, hz: spectrumFeatures(r.samples.subarray(v.start + 8000, v.start + 14000), 44100).centroidHz };
+  };
+  const plain = vowelCentroid(undefined);
+  const one = vowelCentroid(1);
+  const low = vowelCentroid(0.8);
+  const high = vowelCentroid(1.25);
+  check(plain.r.samples.every((v, i) => v === one.r.samples[i]) && low.hz < plain.hz * 0.95 && high.hz > plain.hz * 1.05,
+    `gender: x1 is the plain bank; x0.80 darker (${low.hz.toFixed(0)} Hz), x1.25 brighter (${high.hz.toFixed(0)} Hz) than ${plain.hz.toFixed(0)} Hz`);
+  const shifted = buildCvvcVoicebank(p, { ...st, formantScale: 1.2 });
+  check(shifted.check.issues.filter(i => i.severity === 'error').length === 0 && shifted.check.issues.filter(i => i.code === 'seam').length === 0,
+    `a CVVC bank at gender x1.20 checks clean, seams included (${shifted.check.issues.length} issues)`);
 }
 
 if (failures > 0) {

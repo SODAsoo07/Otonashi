@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
-  buildTandokuVoicebank,
+  buildTandokuVoicebankAsync,
   consonantLengthFactor,
   consonantLevelDb,
   consonantLoudnessMatchDb,
@@ -15,7 +15,7 @@ import {
   type PreparedTandoku,
   type TandokuSettings,
 } from '../../packages/engine-renderer/src/voicebank/build';
-import { buildCvvcVoicebank, cvvcReclist, cvvcRequiredAliases } from '../../packages/engine-renderer/src/voicebank/cvvc';
+import { buildCvvcVoicebankAsync, cvvcReclist, cvvcRequiredAliases } from '../../packages/engine-renderer/src/voicebank/cvvc';
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from '../../packages/engine-renderer/src/voicebank/vcv';
 import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vowel';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
@@ -68,6 +68,8 @@ const TEXT = {
     material: '소재 강도',
     materialHint: '포먼트를 입히는 바탕에 소재를 얼마나 남길지. 5는 소재 위주, 0은 소재 45%에 성대 음을 섞습니다. 모음 강도를 올리면 모음이 들리도록 5에서도 성대 음의 배음을 조금 깔아 줍니다(모음 강도 5에서 0일 때의 30%). 높을수록 파열음(か·た·ぱ)에도 소재의 어택이 섞입니다. 모음 강도가 0이면 모음에는 차이가 거의 없습니다.',
     materialLinked: '자동',
+    gender: '젠더 (포먼트)',
+    genderHint: '모든 모음과 자음 이음새의 포먼트를 함께 옮깁니다. 낮추면 굵고 어두운(남성적인) 목소리, 올리면 가늘고 밝은(여성적인) 목소리가 됩니다.',
     materialUnlink: '모음 강도에 연동',
     vowelShapes: '모음 모양 (음원 전체)',
     vowelShapesHint: '성도 탭에서 혀·입술로 모음 모양을 바꿉니다. 이 모음을 부르는 모든 칸과 CVVC·연속음 줄에 쓰입니다. 칸에서 따로 편집한 모음은 그 칸의 것이 쓰입니다.',
@@ -164,6 +166,8 @@ const TEXT = {
     material: 'Material strength',
     materialHint: 'How much of the material the formants shape. 5 = mostly the material, 0 = 45% material mixed with a glottal voice. As the vowel strength rises, some glottal harmonics are laid under it even at 5 so the vowels are heard (30% of what 0 gives, at vowel strength 5). Higher also puts the material’s attack into the stops (か·た·ぱ). At vowel strength 0 the vowels barely change.',
     materialLinked: 'auto',
+    gender: 'Gender (formants)',
+    genderHint: 'Moves every formant (vowels and the consonant joins) together: lower for a deeper, darker (masculine) voice, higher for a thinner, brighter (feminine) one.',
     materialUnlink: 'Link to vowel strength',
     vowelShapes: 'Vowel shapes (whole bank)',
     vowelShapesHint: 'Reshape a vowel with the tongue and lips in the tract tab. Used by every cell and CVVC / VCV line that sings it; a cell with its own vowel edit keeps its own.',
@@ -260,6 +264,8 @@ const TEXT = {
     material: '素材の強さ',
     materialHint: 'フォルマントをかける土台に素材をどれだけ残すか。5 は素材中心、0 は素材 45% に声帯音を混ぜます。母音の強さを上げると、母音が聞こえるよう 5 でも声帯音の倍音を少し敷きます (母音の強さ 5 で 0 のときの 30%)。高いほど破裂音 (か·た·ぱ) にも素材のアタックが混ざります。母音の強さが 0 なら母音はほぼ変わりません。',
     materialLinked: '自動',
+    gender: 'ジェンダー (フォルマント)',
+    genderHint: 'すべての母音と子音のつなぎ目のフォルマントをまとめて動かします。下げると太く暗い (男性的な) 声、上げると細く明るい (女性的な) 声になります。',
     materialUnlink: '母音の強さに連動',
     vowelShapes: '母音の形 (音源全体)',
     vowelShapesHint: '声道タブで舌・唇を使って母音の形を変えます。この母音を歌うすべてのマスと CVVC・連続音の行に使われます。マスで個別に編集した母音はそのマスのものが使われます。',
@@ -388,15 +394,57 @@ const monoOf = (buffer: AudioBuffer) => {
   return { samples: out, sampleRate: buffer.sampleRate };
 };
 
-const Slider: React.FC<{ label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void; testId?: string }> = ({ label, value, min, max, step, display, onChange, testId }) => (
-  <label className="block space-y-1">
-    <span className="flex items-center justify-between text-[11px] font-black text-slate-500">
-      {label}
-      <span className="font-mono text-slate-700">{display}</span>
-    </span>
-    <input data-testid={testId} type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} className="w-full h-1.5 rounded-full appearance-none bg-slate-200 accent-indigo-500" />
-  </label>
-);
+/**
+ * A slider that moves freely under the finger: the value is handed up at most every 150 ms while
+ * dragging and once more on release, since each hand-up re-renders the whole screen (slow on phones).
+ */
+const Slider: React.FC<{ label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void; testId?: string }> = ({ label, value, min, max, step, display, onChange, testId }) => {
+  const [draft, setDraft] = useState<number | null>(null);
+  const latest = useRef(value);
+  const timer = useRef<number | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  // Not dragging: follow the value from above (a reset, an undo).
+  if (draft === null && timer.current === null) latest.current = value;
+  const flush = () => {
+    if (draft === null && timer.current === null) return;
+    if (timer.current !== null) { window.clearTimeout(timer.current); timer.current = null; }
+    if (latest.current !== value) onChangeRef.current(latest.current);
+    setDraft(null);
+  };
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+  return (
+    <label className="block space-y-1">
+      <span className="flex items-center justify-between text-[11px] font-black text-slate-500">
+        {label}
+        <span className="font-mono text-slate-700">{display}</span>
+      </span>
+      <input
+        data-testid={testId}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={draft ?? value}
+        onChange={e => {
+          const v = Number(e.target.value);
+          latest.current = v;
+          setDraft(v);
+          if (timer.current === null) {
+            timer.current = window.setTimeout(() => {
+              timer.current = null;
+              onChangeRef.current(latest.current);
+            }, 150);
+          }
+        }}
+        onPointerUp={flush}
+        onKeyUp={flush}
+        onBlur={flush}
+        className="w-full h-1.5 rounded-full appearance-none bg-slate-200 accent-indigo-500"
+      />
+    </label>
+  );
+};
 
 const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
   const { language } = useLanguage();
@@ -444,9 +492,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   /** Live sound for the tract tab: a looping steady vowel for one shape, through this bank's engine. */
   const liveVowel = useCallback((vowel: string, korean: boolean) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => ({
-    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender, { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
+    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender * (settings.formantScale ?? 1), { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
     sampleRate: UTAU_SAMPLE_RATE,
-  }), [prepared, settings.material, settings.vowelRmsDb, settings.vowelMode]);
+  }), [prepared, settings.material, settings.vowelRmsDb, settings.vowelMode, settings.formantScale]);
 
   /** Opens a bank vowel's shape (every cell and line that sings it) in the tract tab. */
   const openVowelInTract = (vowel: string) => {
@@ -541,17 +589,24 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
    * yielding between them, reporting progress and stopping when `signal` is cancelled.
    */
   const buildBank = async (p: PreparedTandoku, signal?: { cancelled: boolean }) => {
+    // Every format renders in slices and yields, so the page stays responsive and a change cancels
+    // the build at once; the files (wav + frq encoding) are only made for an export.
+    const lineOf = (l: { line: { name: string; morae: TandokuEntry[] }; samples: Float32Array; otos: Array<{ oto: { alias: string } }> }): BankLine =>
+      ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) });
     if (format === 'vcv') {
       const r = await buildVcvVoicebank(p, settings, { signal, onProgress: (done, total) => setProgress([done, total]) });
       setProgress(null);
       if (!r) return null;
-      return { ...r, lines: r.lines.map(l => ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) })) };
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: () => r.files };
     }
     if (format === 'cvvc') {
-      const r = buildCvvcVoicebank(p, settings, bakedAudio);
-      return { ...r, lines: r.lines.map(l => ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) })) };
+      const r = await buildCvvcVoicebankAsync(p, settings, bakedAudio, undefined, { signal });
+      if (!r) return null;
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: () => r.files };
     }
-    return { ...buildTandokuVoicebank(p, settings, bankEntries, bakedAudio, bankLanguage === 'ko' ? 'ko-cv' : 'tandoku'), lines: [] as BankLine[] };
+    const r = await buildTandokuVoicebankAsync(p, settings, bankEntries, bakedAudio, bankLanguage === 'ko' ? 'ko-cv' : 'tandoku', { signal });
+    if (!r) return null;
+    return { check: r.check, gain: r.gain, lines: [] as BankLine[], files: () => r.files };
   };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
@@ -655,7 +710,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
       const zip = new JSZip();
       const folder = zip.folder(settings.name || `otonashi-${format}`)!;
-      for (const f of result.files) folder.file(f.path, f.bytes);
+      for (const f of result.files()) folder.file(f.path, f.bytes);
       folder.file('otonashi-easy-recipe.json', JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2));
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       const url = URL.createObjectURL(blob);
@@ -828,6 +883,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v })} />
             </div>
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.materialHint}</p>
+            <div className="pt-2">
+              <Slider testId="easy-gender" label={text.gender} value={settings.formantScale ?? 1} min={0.75} max={1.35} step={0.01} display={`x${(settings.formantScale ?? 1).toFixed(2)}`} onChange={v => setSettings({ formantScale: Math.abs(v - 1) < 0.005 ? undefined : v })} />
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.genderHint}</p>
             {settings.material !== undefined && (
               <button data-testid="easy-material-link" onClick={() => setSettings({ material: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.materialUnlink}</button>
             )}

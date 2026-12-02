@@ -183,6 +183,8 @@ export interface TandokuSettings {
    * VC / VV / VCV lines); a cell's own `tract` wins for that cell. Missing = the preset formants.
    */
   vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
+  /** Bank-wide gender (formant scale): below 1 darker / longer tract, above 1 brighter (default 1). */
+  formantScale?: number;
   /** The same for a Korean bank's monophthongs (ㅏ ㅓ ㅗ ㅜ ㅡ ㅣ ㅔ, by romanization). */
   koreanVowelTracts?: Partial<Record<'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e', CellTract>>;
 }
@@ -279,6 +281,7 @@ export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntr
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
     koreanVowelTracts: settings.koreanVowelTracts,
+    formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level),
     seed,
     transitionScale: o.transitionScale,
@@ -309,7 +312,55 @@ export function buildTandokuVoicebank(
   baked: Record<string, BakedEntry> = {},
   format: 'tandoku' | 'ko-cv' = 'tandoku',
 ): TandokuBuildResult {
-  const rendered: RenderedEntry[] = entries.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]));
+  return assembleTandoku(prepared, settings, entries.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias])), format);
+}
+
+/** Cancels a build in progress (set `cancelled`), and reports how far it got. */
+export interface BuildOptions {
+  signal?: { cancelled: boolean };
+  onProgress?: (done: number, total: number) => void;
+}
+
+/** Yields to the page so a long build does not freeze it (taps and sliders stay responsive). */
+export const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+/** How long a build renders before yielding, ms. */
+const SLICE_MS = 12;
+
+/**
+ * renderEach, yielding about every SLICE_MS: the same items as `items.map(render)`, or null when
+ * cancelled on the way.
+ */
+export async function renderSliced<T, R>(items: T[], render: (item: T, index: number) => R, options: BuildOptions = {}, progressOffset = 0, progressTotal = items.length): Promise<R[] | null> {
+  const out: R[] = [];
+  let sliceStart = Date.now();
+  for (let i = 0; i < items.length; i++) {
+    if (options.signal?.cancelled) return null;
+    out.push(render(items[i], i));
+    if (Date.now() - sliceStart > SLICE_MS) {
+      options.onProgress?.(progressOffset + i + 1, progressTotal);
+      await nextTask();
+      sliceStart = Date.now();
+    }
+  }
+  return options.signal?.cancelled ? null : out;
+}
+
+/** buildTandokuVoicebank without freezing the page: renders in slices; null when cancelled. */
+export async function buildTandokuVoicebankAsync(
+  prepared: PreparedTandoku,
+  settings: TandokuSettings,
+  entries: TandokuEntry[] = JAPANESE_TANDOKU,
+  baked: Record<string, BakedEntry> = {},
+  format: 'tandoku' | 'ko-cv' = 'tandoku',
+  options: BuildOptions = {},
+): Promise<TandokuBuildResult | null> {
+  const rendered = await renderSliced(entries, entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]), options);
+  if (!rendered) return null;
+  await nextTask();
+  return options.signal?.cancelled ? null : assembleTandoku(prepared, settings, rendered, format);
+}
+
+function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, rendered: RenderedEntry[], format: 'tandoku' | 'ko-cv'): TandokuBuildResult {
 
   // One gain for the whole bank, so consonant/vowel and entry-to-entry levels are kept.
   let peak = 0;
@@ -333,8 +384,17 @@ export function buildTandokuVoicebank(
     oto: r.oto,
   })), prepared.analysis);
 
-  const files = voicebankFiles(settings, withOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), withOto.map(r => r.oto), format);
-  return { files, entries: withOto, gain, check, analysis: prepared.analysis };
+  // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
+  let files: VoicebankFile[] | null = null;
+  return {
+    get files() {
+      return (files ??= voicebankFiles(settings, withOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), withOto.map(r => r.oto), format));
+    },
+    entries: withOto,
+    gain,
+    check,
+    analysis: prepared.analysis,
+  };
 }
 
 const BANK_FORMATS = {
@@ -390,7 +450,7 @@ export function voicebankFiles(
   ].join('\n')) });
   files.push({ path: 'readme.txt', bytes: utf8([
     `${settings.name} - ${meta.label} voicebank made with OTONASHI easy mode.`,
-    `Pitch: ${settings.targetHz.toFixed(1)} Hz. Formant: ${settings.level}/5. Material: ${settings.material ?? 5 - settings.level}/5. Seed: ${settings.seed}.`,
+    `Pitch: ${settings.targetHz.toFixed(1)} Hz. Formant: ${settings.level}/5. Material: ${settings.material ?? 5 - settings.level}/5. Gender (formant scale): x${(settings.formantScale ?? 1).toFixed(2)}. Seed: ${settings.seed}.`,
     `Files: 44.1 kHz mono 16-bit wav, .frq per wav, oto.ini (${sjis ? 'Shift_JIS' : 'UTF-8'}).`,
     '',
   ].join('\r\n')) });

@@ -6,8 +6,11 @@ import {
   consonantLengthFactor,
   consonantLevelDb,
   renderTandokuEntry,
+  renderSliced,
+  nextTask,
   scaleConsonantBody,
   voicebankFiles,
+  type BuildOptions,
   type PreparedTandoku,
   type RenderedEntry,
   type TandokuSettings,
@@ -229,6 +232,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
+    formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
     seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
   });
@@ -258,7 +262,7 @@ export function bankVowelReferences(prepared: PreparedTandoku, settings: Tandoku
       { kind: 'rest', ms: 50 },
       v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, ms: 1500 },
       { kind: 'rest', ms: 50 },
-    ], { vowelSource: prepared.vowelSource, level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, seed: settings.seed });
+    ], { vowelSource: prepared.vowelSource, level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
     const voiced = r.phonemes[1];
     // Skip the source attack (a vowel after silence starts with it) and the fade-out.
     const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
@@ -276,6 +280,27 @@ export function buildCvvcVoicebank(
 ): CvvcBuildResult {
   const cv = JAPANESE_TANDOKU.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]));
   const rendered = reclist.map((line, i) => renderCvvcLine(prepared, line, settings, i));
+  return assembleCvvc(prepared, settings, reclist, cv, rendered);
+}
+
+/** buildCvvcVoicebank without freezing the page: renders in slices; null when cancelled. */
+export async function buildCvvcVoicebankAsync(
+  prepared: PreparedTandoku,
+  settings: TandokuSettings,
+  baked: Record<string, BakedEntry> = {},
+  reclist: CvvcLine[] = cvvcReclist(),
+  options: BuildOptions = {},
+): Promise<CvvcBuildResult | null> {
+  const total = JAPANESE_TANDOKU.length + reclist.length;
+  const cv = await renderSliced(JAPANESE_TANDOKU, entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]), options, 0, total);
+  if (!cv) return null;
+  const rendered = await renderSliced(reclist, (line, i) => renderCvvcLine(prepared, line, settings, i), options, cv.length, total);
+  if (!rendered) return null;
+  await nextTask();
+  return options.signal?.cancelled ? null : assembleCvvc(prepared, settings, reclist, cv, rendered);
+}
+
+function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, reclist: CvvcLine[], cv: RenderedEntry[], rendered: RenderedLine[]): CvvcBuildResult {
 
   // One gain for CV files and lines alike, so VC/VV aliases join CVs at the same loudness.
   let peak = 0;
@@ -336,13 +361,18 @@ export function buildCvvcVoicebank(
     issues,
   };
 
-  const files = voicebankFiles(
-    settings,
-    [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))],
-    oto,
-    'cvvc',
-  );
-  // The recording list, for anyone re-recording or checking the bank by hand.
-  files.push({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
-  return { files, cv: cvWithOto, lines, oto, gain, check };
+  // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
+  let files: VoicebankFile[] | null = null;
+  const makeFiles = () => {
+    const out = voicebankFiles(
+      settings,
+      [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))],
+      oto,
+      'cvvc',
+    );
+    // The recording list, for anyone re-recording or checking the bank by hand.
+    out.push({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
+    return out;
+  };
+  return { get files() { return (files ??= makeFiles()); }, cv: cvWithOto, lines, oto, gain, check };
 }
