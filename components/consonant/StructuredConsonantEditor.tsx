@@ -17,6 +17,9 @@ import {
   type VowelLinkedHz,
 } from '../../packages/engine-renderer/src/consonant';
 import { randomSeed } from '../../packages/engine-renderer/src/random';
+import { analyzeSource } from '../../packages/engine-renderer/src/voicebank/analysis';
+import { prepareVowelSource } from '../../packages/engine-renderer/src/voicebank/vowel';
+import { voicedExcitation } from '../../packages/engine-renderer/src/voicebank/sequence';
 import type { ConsonantEditRequest } from '../easy/recipe';
 import ConsonantFitPanel from './ConsonantFitPanel';
 
@@ -66,6 +69,7 @@ const TEXT = {
     reset: '프리셋으로 되돌리기',
     segments: '세그먼트',
     duration: '길이 (ms)',
+    dragHint: '파형 위 경계선을 끌어 타이밍을 바꿉니다. 가운데 경계는 양옆 세그먼트 길이를 나눠 갖고, 오른쪽 끝 경계는 마지막 세그먼트 길이(전체 길이)를 바꿉니다.',
     level: '레벨 (dB, 모음 대비)',
     voiceBar: '유성 바',
     shape: '스펙트럼 형태',
@@ -108,6 +112,7 @@ const TEXT = {
     reset: 'Reset to preset',
     segments: 'Segments',
     duration: 'Length (ms)',
+    dragHint: 'Drag the boundaries on the waveform to change the timing. An inner boundary trades length between its two segments; the right edge changes the last segment (the whole length).',
     level: 'Level (dB vs vowel)',
     voiceBar: 'Voice bar',
     shape: 'Spectral shape',
@@ -150,6 +155,7 @@ const TEXT = {
     reset: 'プリセットに戻す',
     segments: 'セグメント',
     duration: '長さ (ms)',
+    dragHint: '波形上の境界線をドラッグしてタイミングを変えます。中の境界は両隣のセグメントで長さを分け合い、右端の境界は最後のセグメントの長さ (全体の長さ) を変えます。',
     level: 'レベル (dB, 母音比)',
     voiceBar: 'ボイスバー',
     shape: 'スペクトル形状',
@@ -258,15 +264,95 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     return buffer ? buffer.getChannelData(0) : undefined;
   };
 
+  // The voice source as the bank engine uses it: the file's steady stretch at the F0 here, mixed
+  // with pulses (voicedExcitation). Read from sample 0, a file with a silent lead made a short
+  // voiced segment silent.
+  const voiceExcitation = useMemo(() => {
+    if (!audioContext || !voiceFileId) return undefined;
+    const raw = channelOf(voiceFileId);
+    if (!raw || raw.length === 0) return undefined;
+    const sr = audioContext.sampleRate;
+    try {
+      const prepared = prepareVowelSource(raw, analyzeSource(raw, sr), Math.max(40, f0), { flattenPitch: false });
+      return prepared.loop.length >= 64 ? voicedExcitation(prepared, Math.round(sr * 2)) : raw;
+    } catch {
+      return raw;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioContext, voiceFileId, files, f0]);
+
   const result: ConsonantRenderResult | null = useMemo(() => {
     if (!audioContext) return null;
     return renderConsonant(
       spec,
       { sampleRate: audioContext.sampleRate, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: Math.max(40, f0), vowelRmsDb: VOWEL_RMS_DB, seed },
-      { noise: noiseFileId ? channelOf(noiseFileId) : undefined, voice: voiceFileId ? channelOf(voiceFileId) : undefined },
+      { noise: noiseFileId ? channelOf(noiseFileId) : undefined, voice: voiceExcitation },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioContext, spec, vowel, f0, seed, noiseFileId, voiceFileId, files]);
+  }, [audioContext, spec, vowel, f0, seed, noiseFileId, voiceExcitation, files]);
+
+  // Segment boundaries dragged on the waveform. While a drag is on, the time axis stays where it
+  // was (the right edge gets room to grow), so the boundary follows the pointer.
+  const totalMs = spec.segments.reduce((a, sg) => a + sg.durationMs, 0);
+  const dragRef = useRef<{ edge: number; axisMs: number; startX: number; width: number; durations: number[] } | null>(null);
+  const [dragAxisMs, setDragAxisMs] = useState<number | null>(null);
+  const [activeEdge, setActiveEdge] = useState<number | null>(null);
+  const axisMs = Math.max(1, dragAxisMs ?? totalMs);
+  const edgeNear = (clientX: number, rect: DOMRect, pointerType: string): number | null => {
+    const at = ((clientX - rect.left) / rect.width) * axisMs;
+    const tolerance = ((pointerType === 'touch' ? 16 : 8) / rect.width) * axisMs;
+    let best: number | null = null;
+    let bestDistance = tolerance;
+    let end = 0;
+    spec.segments.forEach((sg, k) => {
+      end += sg.durationMs;
+      const d = Math.abs(at - end);
+      if (d <= bestDistance) { best = k; bestDistance = d; }
+    });
+    return best;
+  };
+  const setDurations = (durations: number[]) => setEdits(prev => {
+    const base = clone(prev[consonantId] ?? findConsonantPreset(consonantId)!);
+    base.segments = base.segments.map((sg, k) => ({ ...sg, durationMs: durations[k] ?? sg.durationMs }) as ConsonantSegment);
+    return { ...prev, [consonantId]: base };
+  });
+  const onCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge = edgeNear(e.clientX, rect, e.pointerType);
+    if (edge === null) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const last = edge === spec.segments.length - 1;
+    const axis = last ? Math.max(totalMs * 1.5, totalMs + 40) : totalMs;
+    dragRef.current = { edge, axisMs: axis, startX: e.clientX, width: rect.width, durations: spec.segments.map(sg => sg.durationMs) };
+    setDragAxisMs(axis);
+    setActiveEdge(edge);
+  };
+  const onCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag) {
+      if (e.pointerType === 'mouse') setActiveEdge(edgeNear(e.clientX, e.currentTarget.getBoundingClientRect(), e.pointerType));
+      return;
+    }
+    const delta = ((e.clientX - drag.startX) / drag.width) * drag.axisMs;
+    const next = drag.durations.slice();
+    const k = drag.edge;
+    if (k === next.length - 1) {
+      next[k] = Math.max(1, Math.round(drag.durations[k] + delta));
+    } else {
+      // An inner boundary: the two segments trade length, the whole stays the same.
+      const pair = drag.durations[k] + drag.durations[k + 1];
+      next[k] = Math.max(1, Math.min(pair - 1, Math.round(drag.durations[k] + delta)));
+      next[k + 1] = pair - next[k];
+    }
+    if (next.some((d, i) => d !== spec.segments[i]?.durationMs)) setDurations(next);
+  };
+  const endCanvasDrag = () => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setDragAxisMs(null);
+    setActiveEdge(null);
+  };
 
   const toAudioBuffer = useCallback((r: ConsonantRenderResult) => {
     const buffer = audioContext.createBuffer(1, r.samples.length, r.sampleRate);
@@ -317,36 +403,60 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     ctx.fillRect(0, 0, w, h);
     if (!result || result.samples.length === 0) return;
     const total = result.samples.length;
-    for (const seg of result.segments) {
-      const x0 = (seg.startSample / total) * w;
-      const x1 = (seg.endSample / total) * w;
+    const axis = Math.max(total, Math.round((axisMs / 1000) * result.sampleRate));
+    const xOf = (sample: number) => (sample / axis) * w;
+    result.segments.forEach((seg, k) => {
+      const x0 = xOf(seg.startSample);
+      const x1 = xOf(seg.endSample);
       ctx.fillStyle = `${SEGMENT_COLORS[seg.kind]}33`;
       ctx.fillRect(x0, 0, x1 - x0, h);
       ctx.fillStyle = SEGMENT_COLORS[seg.kind];
       ctx.fillRect(x0, h - 6, x1 - x0, 6);
       ctx.font = 'bold 20px sans-serif';
       ctx.fillText(text.kinds[seg.kind], x0 + 6, 26);
-    }
+      ctx.font = 'bold 18px monospace';
+      ctx.fillText(`${spec.segments[k]?.durationMs ?? 0} ms`, x0 + 6, 50);
+    });
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(xOf(total), h / 2);
+    ctx.stroke();
     const data = result.samples;
     let peak = 0;
     for (const v of data) peak = Math.max(peak, Math.abs(v));
     const scale = peak > 0 ? 0.45 / peak : 1;
-    const step = Math.max(1, Math.ceil(total / w));
     ctx.strokeStyle = '#22d3ee';
     ctx.lineWidth = 2;
     ctx.beginPath();
+    // Each pixel covers its share of the axis (less than a sample when the consonant is short).
     for (let x = 0; x < w; x++) {
+      const j0 = Math.floor((x * axis) / w);
+      if (j0 >= total) break;
+      const j1 = Math.min(total, Math.max(j0 + 1, Math.floor(((x + 1) * axis) / w)));
       let min = 0;
       let max = 0;
-      for (let j = x * step; j < Math.min(total, (x + 1) * step); j++) {
+      for (let j = j0; j < j1; j++) {
         if (data[j] < min) min = data[j];
         if (data[j] > max) max = data[j];
       }
-      ctx.moveTo(x, h / 2 - max * scale * h);
-      ctx.lineTo(x, h / 2 - min * scale * h);
+      // At least a pixel tall, so a quiet stretch still shows.
+      const top = h / 2 - max * scale * h;
+      const bottom = h / 2 - min * scale * h;
+      ctx.moveTo(x, Math.min(top, h / 2 - 1));
+      ctx.lineTo(x, Math.max(bottom, h / 2 + 1));
     }
     ctx.stroke();
-  }, [result, text]);
+    // Boundaries (each segment's end), the dragged or hovered one brighter.
+    result.segments.forEach((seg, k) => {
+      const x = Math.min(w - 2, xOf(seg.endSample));
+      const on = activeEdge === k;
+      ctx.fillStyle = on ? '#f8fafc' : 'rgba(248, 250, 252, 0.45)';
+      ctx.fillRect(x - (on ? 2 : 1), 0, on ? 4 : 2, h);
+      ctx.fillRect(x - 6, h / 2 - 18, 12, 36);
+    });
+  }, [result, text, axisMs, activeEdge, spec]);
 
   const peakChoice = (value: VowelLinkedHz) => (typeof value === 'number' ? 'hz' : value);
 
@@ -550,8 +660,22 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
             </div>
 
             <div className="relative h-56 overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-inner">
-              <canvas ref={canvasRef} width={1400} height={448} className="h-full w-full" data-testid="structured-consonant-canvas" />
+              <canvas
+                ref={canvasRef}
+                width={1400}
+                height={448}
+                className="h-full w-full"
+                style={{ touchAction: 'pan-y', cursor: activeEdge !== null ? 'col-resize' : 'default' }}
+                data-testid="structured-consonant-canvas"
+                onPointerDown={onCanvasPointerDown}
+                onPointerMove={onCanvasPointerMove}
+                onPointerUp={endCanvasDrag}
+                onPointerCancel={endCanvasDrag}
+                onLostPointerCapture={endCanvasDrag}
+                onPointerLeave={() => { if (!dragRef.current) setActiveEdge(null); }}
+              />
             </div>
+            <p className="-mt-2 text-[10px] font-bold leading-snug text-slate-400">{text.dragHint}</p>
 
             <div className="flex flex-wrap gap-3">
               <button data-testid="structured-consonant-play" onClick={play} className="flex items-center gap-2 rounded-xl bg-indigo-500 px-6 py-2.5 text-sm font-black text-white hover:bg-indigo-600">
