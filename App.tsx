@@ -9,7 +9,8 @@ import AdvancedTractTab from './components/AdvancedTractTab';
 import ConsonantGeneratorTab from './components/ConsonantGeneratorTab';
 import VocoderTab from './components/VocoderTab';
 import EasyModeScreen from './components/easy/EasyModeScreen';
-import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe } from './components/easy/recipe';
+import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe, type TractCellEditRequest } from './components/easy/recipe';
+import { isDefaultCellTract } from './packages/engine-renderer/src/voicebank/tractVowel';
 import { alignBakedPhonemes } from './packages/engine-renderer/src/voicebank/bake';
 import { resamplePcm, UTAU_SAMPLE_RATE } from './packages/engine-renderer/src/utauPcm';
 import type { ConsonantSpec } from './packages/engine-renderer/src/consonant/types';
@@ -265,6 +266,7 @@ const AppContent: React.FC = () => {
     const [appMode, setAppModeState] = useState<AppMode>(readAppMode);
     const [easyRecipe, setEasyRecipe] = useState<EasyRecipe>(createDefaultEasyRecipe);
     const [consonantEditRequest, setConsonantEditRequest] = useState<ConsonantEditRequest | null>(null);
+    const [tractCellRequest, setTractCellRequest] = useState<TractCellEditRequest | null>(null);
     const [bakeRequest, setBakeRequest] = useState<BakeRequest | null>(null);
     const setAppMode = useCallback((mode: AppMode) => {
         setAppModeState(mode);
@@ -946,6 +948,11 @@ const AppContent: React.FC = () => {
                                 setActiveTab('generator');
                                 setAppMode('advanced');
                             }}
+                            onOpenInTract={request => {
+                                setTractCellRequest({ ...request, token: Date.now() });
+                                setActiveTab('sim');
+                                setAppMode('advanced');
+                            }}
                             isActive={appMode === 'easy'}
                             monitorGainValue={monitorGainValue}
                         />
@@ -1011,6 +1018,23 @@ const AppContent: React.FC = () => {
                             monitorGainValue={monitorGainValue}
                             onSendToStudio={sendSimToStudio}
                             onSendToVocoder={sendSimToVocoder}
+                            cellEdit={tractCellRequest}
+                            onCellEditReturn={(tract, level) => {
+                                const request = tractCellRequest;
+                                if (request) {
+                                    setEasyRecipe(prev => {
+                                        const own = prev.settings.overrides[request.alias] ?? {};
+                                        const next = { ...own };
+                                        // An untouched vowel keeps no tract; a strength left as opened is not pinned.
+                                        if (isDefaultCellTract(tract, request.vowel)) delete next.tract; else next.tract = tract;
+                                        if (level !== request.level) next.level = level;
+                                        return { ...prev, settings: { ...prev.settings, overrides: { ...prev.settings.overrides, [request.alias]: next } } };
+                                    });
+                                }
+                                setTractCellRequest(null);
+                                setAppMode('easy');
+                            }}
+                            onCellEditCancel={() => { setTractCellRequest(null); setAppMode('easy'); }}
                         />
                     </div>
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>

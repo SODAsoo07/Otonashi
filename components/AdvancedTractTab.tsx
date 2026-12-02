@@ -18,6 +18,9 @@ import TimelineEditor from './TimelineEditor';
 import ParamInput from './ui/ParamInput';
 import EditorModeBar from './ui/EditorModeBar';
 import KoreanVowelSynth from './KoreanVowelSynth';
+import type { TractCellEditRequest } from './easy/recipe';
+import { CELL_TRACT_TRACKS, fromCellTract, toCellTract, type CellTract } from '../packages/engine-renderer/src/voicebank/tractVowel';
+import { TRACT_VOWEL_PRESETS } from '../packages/engine-renderer/src/tract';
 import type { VowelSynthFrame, CustomConsonantProfile, SavedVowelSourceState } from './KoreanVowelSynth';
 
 interface AdvancedTractTabProps {
@@ -29,6 +32,10 @@ interface AdvancedTractTabProps {
     onSendToStudio?: (buffer: AudioBuffer, name: string) => void;
     onSendToVocoder?: (buffer: AudioBuffer, name: string) => void;
     preferredSidebarTab?: 'settings' | 'eq' | 'vowel';
+    /** An easy-mode cell's vowel to edit: its tracks, previewed through the easy-mode engine. */
+    cellEdit?: TractCellEditRequest | null;
+    onCellEditReturn?: (tract: CellTract, level: number) => void;
+    onCellEditCancel?: () => void;
 }
 
 const ADVANCED_TRACT_TEXT = {
@@ -355,7 +362,7 @@ const createDefaultAdvTracks = (
     ];
 };
 
-const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab }) => {
+const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab, cellEdit = null, onCellEditReturn, onCellEditCancel }) => {
     const { language } = useLanguage();
     const text = ADVANCED_TRACT_TEXT[language];
     const waveBlendLabel = language === 'ko' ? '파형 블렌드' : language === 'ja' ? '波形ブレンド' : 'Wave Blend';
@@ -440,6 +447,67 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
 
     const [advTracks, setAdvTracks] = useState<AdvTrack[]>(() => createDefaultAdvTracks(language));
 
+    // Easy-mode cell editing: the cell's vowel tracks replace the timeline (the user's own timeline
+    // is put aside and restored), and playback renders through the easy-mode engine.
+    const [cellLevel, setCellLevel] = useState(0);
+    const [cellTiming, setCellTiming] = useState<{ durationSec: number; vowelStartSec: number } | null>(null);
+    const stashedTimelineRef = useRef<{ tracks: AdvTrack[]; duration: number } | null>(null);
+    const cellTracks = useMemo(() => cellEdit ? advTracks.filter(t => CELL_TRACT_TRACKS.has(t.id)) : advTracks, [cellEdit, advTracks]);
+    const setCellTracks: React.Dispatch<React.SetStateAction<AdvTrack[]>> = useCallback(next => {
+        setAdvTracks(prev => {
+            if (!cellEdit) return typeof next === 'function' ? next(prev) : next;
+            const shown = prev.filter(t => CELL_TRACT_TRACKS.has(t.id));
+            const edited = typeof next === 'function' ? next(shown) : next;
+            const byId = new Map(edited.map(t => [t.id, t]));
+            return prev.map(t => byId.get(t.id) ?? t);
+        });
+    }, [cellEdit]);
+
+    // Open (a new token) or close a cell: load its tracks on the cell's own length, or restore.
+    const cellToken = cellEdit?.token ?? null;
+    useEffect(() => {
+        if (!cellEdit) {
+            const stash = stashedTimelineRef.current;
+            if (stash) {
+                setAdvTracks(stash.tracks);
+                setAdvDuration(stash.duration);
+                stashedTimelineRef.current = null;
+            }
+            setCellTiming(null);
+            lastRenderedRef.current = null;
+            return;
+        }
+        if (!stashedTimelineRef.current) stashedTimelineRef.current = { tracks: advTracks, duration: advDuration };
+        const r = cellEdit.render(cellEdit.tract, cellEdit.level);
+        const durationSec = r.samples.length / r.sampleRate;
+        setCellLevel(cellEdit.level);
+        setCellTiming({ durationSec, vowelStartSec: r.vowelStartSec });
+        setAdvDuration(durationSec);
+        setAdvTracks(fromCellTract(cellEdit.tract, createDefaultAdvTracks(language), durationSec, r.vowelStartSec));
+        setSelectedTrackId('tongueX');
+        setPlayheadPos(0);
+        simPauseOffsetRef.current = 0;
+        lastRenderedRef.current = null;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cellToken]);
+
+    /** A new vowel strength can change the consonant's length, so the vowel moves: keep the keys on it. */
+    const changeCellLevel = (level: number) => {
+        if (!cellEdit || !cellTiming) return;
+        const tract = toCellTract(advTracks, advDuration, cellTiming.vowelStartSec);
+        const r = cellEdit.render(tract, level);
+        const durationSec = r.samples.length / r.sampleRate;
+        setCellLevel(level);
+        setCellTiming({ durationSec, vowelStartSec: r.vowelStartSec });
+        setAdvDuration(durationSec);
+        setAdvTracks(prev => fromCellTract(tract, prev, durationSec, r.vowelStartSec));
+    };
+
+    const returnCell = () => {
+        if (!cellEdit || !cellTiming) return;
+        onCellEditReturn?.(toCellTract(advTracks, advDuration, cellTiming.vowelStartSec), cellLevel);
+    };
+
     const getValueAtTime = useCallback((trackId: string, t: number, tracks: AdvTrack[] = advTracks) => {
         const track = tracks.find(tr => tr.id === trackId);
         return track ? sampleKeyframeTrack(track, t) : 0;
@@ -484,16 +552,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     const previewDebounceRef = useRef<number | null>(null);
 
     const applyVowelPreset = (v: 'A' | 'E' | 'I' | 'O' | 'U' | 'W' | 'Y') => {
-        const presets = {
-            // Core vowels tuned for clearer formant contrast (semi-vowels W/Y unchanged)
-            'A': { x: 0.24, y: 0.12, lips: 0.86, lipLen: 0.38, nasal: 0.0, throat: 0.16 },
-            'E': { x: 0.74, y: 0.62, lips: 0.56, lipLen: 0.36, nasal: 0.0, throat: 0.24 },
-            'I': { x: 0.95, y: 0.90, lips: 0.20, lipLen: 0.24, nasal: 0.0, throat: 0.16 },
-            'O': { x: 0.20, y: 0.46, lips: 0.34, lipLen: 0.70, nasal: 0.0, throat: 0.42 },
-            'U': { x: 0.12, y: 0.84, lips: 0.14, lipLen: 0.90, nasal: 0.0, throat: 0.48 },
-            'W': { x: 0.0, y: 0.9, lips: 0.0, lipLen: 1.0, nasal: 0.0, throat: 0.4 }, // Labio-velar (extreme U)
-            'Y': { x: 1.0, y: 0.9, lips: 0.8, lipLen: 0.1, nasal: 0.0, throat: 0.2 }  // Palatal (extreme I)
-        };
+        // Shared with the easy-mode engine, whose vowels start from these shapes.
+        const presets = TRACT_VOWEL_PRESETS;
         const p = presets[v];
         setLiveTract({ ...liveTract, ...p });
         updateLiveAudio(p.x, p.y, p.lips, p.throat, p.lipLen, p.nasal, manualPitch, manualGender);
@@ -909,7 +969,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     }, [advDuration, autoExtendAdvDuration, commitChange, formantToTract, getValueAtTime, playHeadPos, vowelConsonantLabels]);
 
     const startLivePreview = useCallback(() => {
-        if (!audioContext || liveAudioRef.current) return;
+        // While editing an easy-mode cell the sound comes from the easy-mode engine only.
+        if (!audioContext || liveAudioRef.current || cellEdit) return;
         let sNode: any;
         let nNode: any;
         let sourceNode: AudioNode | null = null;
@@ -1004,7 +1065,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         sourceNodes.forEach(node => node.start());
         nNode.start();
         liveAudioRef.current = { sNode, sourceOscillators, sourceNodes, nNode, nG, f1, f2, f3, nasF };
-    }, [audioContext, tractSourceType, tractSourceFileId, files, larynxParams, synthWaveform, synthBlend, manualPitch, eqBands, getValueAtTime, playHeadPos, simIntensity, monitorGainValue]);
+    }, [audioContext, tractSourceType, tractSourceFileId, files, larynxParams, synthWaveform, synthBlend, manualPitch, eqBands, getValueAtTime, playHeadPos, simIntensity, monitorGainValue, cellEdit]);
 
     const stopLivePreview = useCallback(() => {
         if (liveAudioRef.current) {
@@ -1153,12 +1214,19 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     }, [audioContext, advDuration, advTracks, tractSourceType, tractSourceFileId, files, larynxParams, fadeOutDuration, synthWaveform, synthBlend, eqBands, getValueAtTime, simIntensity, consonantBoostOn, resolveConsonantOverlay, blendTract, customConsonantNoiseBuffers, vowelConsonantLabels, tractSeed]);
 
     const renderAdvancedAudio = useCallback(async () => {
+        if (cellEdit && cellTiming) {
+            const r = cellEdit.render(toCellTract(advTracks, advDuration, cellTiming.vowelStartSec), cellLevel);
+            const buffer = audioContext.createBuffer(1, Math.max(1, r.samples.length), r.sampleRate);
+            buffer.copyToChannel(r.samples, 0);
+            lastRenderedRef.current = buffer;
+            return buffer;
+        }
         const input = buildTractRenderInput();
         if (!input) return null;
         const renderedBuffer = await renderTract(input.params, input.sources);
         lastRenderedRef.current = renderedBuffer;
         return renderedBuffer;
-    }, [buildTractRenderInput]);
+    }, [buildTractRenderInput, cellEdit, cellTiming, advTracks, advDuration, cellLevel, audioContext]);
 
     useEffect(() => {
         if (previewDebounceRef.current) window.clearTimeout(previewDebounceRef.current);
@@ -1374,6 +1442,35 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     return (
         <div className="flex-1 flex flex-col p-2 gap-2 animate-in fade-in overflow-hidden h-full">
             {showAnalyzer && <FormantAnalyzer files={files} audioContext={audioContext} onClose={() => setShowAnalyzer(false)} onApply={handleAnalyzerApply} />}
+            {cellEdit && (
+                <div data-testid="tract-cell-bar" className="mx-1 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 px-4 py-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-black text-orange-800">
+                            {language === 'ko' ? `간편 모드 「${cellEdit.alias}」 칸의 모음을 편집하고 있습니다.` : language === 'ja' ? `簡単モード「${cellEdit.alias}」マスの母音を編集しています。` : `Editing the vowel of easy-mode cell 「${cellEdit.alias}」.`}
+                        </p>
+                        <p className="text-[10px] font-bold leading-snug text-orange-700">
+                            {language === 'ko'
+                                ? '혀·입술·목·비강·성별 트랙이 그대로 칸에 저장됩니다. 재생은 간편 모드 엔진으로 들리며(음원에 들어갈 소리), 소스·EQ·숨소리·피치·자음 트랙은 쓰이지 않습니다. 모음 강도가 0이면 자음 바로 뒤 말고는 모음 모양이 거의 들리지 않습니다.'
+                                : language === 'ja'
+                                    ? '舌・唇・喉・鼻腔・性別のトラックがそのままマスに保存されます。再生は簡単モードのエンジンで鳴り(音源に入る音)、ソース・EQ・息・ピッチ・子音トラックは使われません。母音の強さが 0 だと子音の直後以外は母音の形がほぼ聞こえません。'
+                                    : 'The tongue, lips, throat, nasal and gender tracks are saved into the cell as they are. Playback uses the easy-mode engine (the sound the bank gets); the source, EQ, breath, pitch and consonant tracks are not used. At vowel strength 0 the vowel shape is barely heard outside the consonant transition.'}
+                        </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                        <label className="flex items-center gap-2 text-[11px] font-black text-orange-800">
+                            {language === 'ko' ? '모음 강도' : language === 'ja' ? '母音の強さ' : 'Vowel strength'}
+                            <input data-testid="tract-cell-level" type="range" min={0} max={5} step={1} value={cellLevel} onChange={e => changeCellLevel(Number(e.target.value))} className="h-1.5 w-24 accent-orange-500" />
+                            <span className="w-8 font-mono">{cellLevel} / 5</span>
+                        </label>
+                        <button onClick={() => onCellEditCancel?.()} className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-black text-orange-700">
+                            {language === 'ko' ? '취소' : language === 'ja' ? 'キャンセル' : 'Cancel'}
+                        </button>
+                        <button data-testid="tract-cell-return" onClick={returnCell} className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-black text-white">
+                            {language === 'ko' ? '간편 모드로 돌려보내기' : language === 'ja' ? '簡単モードに戻す' : 'Back to easy mode'}
+                        </button>
+                    </div>
+                </div>
+            )}
             <EditorModeBar
                 title={modeTitle}
                 hint={modeHint}
@@ -1707,8 +1804,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                 </div>
                 {isTimelineOpen && (
                 <TimelineEditor
-                    advTracks={advTracks}
-                    setAdvTracks={setAdvTracks}
+                    advTracks={cellTracks}
+                    setAdvTracks={setCellTracks}
                     selectedTrackId={selectedTrackId}
                     setSelectedTrackId={setSelectedTrackId}
                     playHeadPos={playHeadPos}

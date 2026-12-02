@@ -1,5 +1,6 @@
 import { Resonator, glottalSource } from '../consonant/render.js';
 import type { VowelFormants } from '../consonant/types.js';
+import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
 import { pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
 import type { SourceAnalysis } from './analysis.js';
 import { flattenPitch, type FlattenResult } from './texture.js';
@@ -156,6 +157,12 @@ export interface VowelRenderOptions {
   endTransitionMs?: number;
   /** Loop the steady stretch (default) or stretch the whole sound after the attack. */
   mode?: VowelMode;
+  /**
+   * Formants changing over time (a vowel edited in the tract tab), ms from this piece's start;
+   * replaces `formants` as the target the transitions glide to and from, and may add the tract's
+   * nasal low-pass. `formants` still gives the bandwidths.
+   */
+  formantsAt?: (ms: number) => { formants: VowelFormants; lowpassHz: number | null };
   /** Edge fades; defaults 5 ms in (0 with the source attack) and 30 ms out. */
   fadeInMs?: number;
   fadeOutMs?: number;
@@ -236,7 +243,8 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
       return v * (1 - pulseShare) + pulseGain * shaped[i] * pulseShare;
     });
     const wet = new Float32Array(length);
-    for (let i = 0; i < length; i++) {
+    if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
+    else for (let i = 0; i < length; i++) {
       if (transition > 0 && i <= transition && i % 16 === 0) {
         const p = i / transition;
         const ease = p * p * (3 - 2 * p);
@@ -292,4 +300,61 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     for (let i = 0; i < length; i++) out[i] *= g;
   }
   return out;
+}
+
+/**
+ * The formant path for a vowel whose target moves (tract-tab edits): every 16 samples the target
+ * is read from `formantsAt`, the CV / VV glide in and the VC glide out are applied to it as for a
+ * fixed vowel, and the tract's nasal low-pass follows when it is closed.
+ */
+function renderMovingFormants(
+  wet: Float32Array, excitation: Float32Array, o: VowelRenderOptions, formantsAt: NonNullable<VowelRenderOptions['formantsAt']>,
+  rs: Resonator[], bws: number[], transition: number, endTransition: number, sr: number,
+): void {
+  const length = wet.length;
+  const endFrom = length - endTransition;
+  let lowpass: BiquadFilter | null = null;
+  let lowpassHz = 0;
+  for (let i = 0; i < length; i++) {
+    if (i % 16 === 0) {
+      const at = formantsAt((i / sr) * 1000);
+      const f = at.formants;
+      let f1 = f.f1;
+      let f2 = f.f2;
+      let f3 = f.f3;
+      if (transition > 0 && i <= transition) {
+        const p = i / transition;
+        const ease = p * p * (3 - 2 * p);
+        if (o.fromFormants) {
+          f1 = o.fromFormants.f1 + (f1 - o.fromFormants.f1) * ease;
+          f2 = o.fromFormants.f2 + (f2 - o.fromFormants.f2) * ease;
+          f3 = o.fromFormants.f3 + (f3 - o.fromFormants.f3) * ease;
+        } else if (o.locusF2 !== undefined) {
+          f2 = o.locusF2 + (f2 - o.locusF2) * ease;
+          f1 = f1 * (0.75 + 0.25 * ease);
+        }
+      }
+      if (endTransition > 0 && i >= endFrom && o.endLocusF2 !== undefined) {
+        const p = (i - endFrom) / endTransition;
+        const ease = p * p * (3 - 2 * p);
+        f2 = f2 + (o.endLocusF2 - f2) * ease;
+        f1 = f1 * (1 - 0.25 * ease);
+      }
+      rs[0].set(f1, bws[0]);
+      rs[1].set(f2, bws[1]);
+      rs[2].set(f3, bws[2]);
+      rs[3].set(f.f4, bws[3]);
+      if (at.lowpassHz !== null) {
+        const hz = Math.min(at.lowpassHz, sr * 0.45);
+        if (!lowpass) lowpass = new BiquadFilter(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+        else if (Math.abs(hz - lowpassHz) > 1) lowpass.setCoefficients(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+        lowpassHz = hz;
+      } else {
+        lowpassHz = 0;
+      }
+    }
+    let v = excitation[i];
+    for (let r = 0; r < 4; r++) v = rs[r].process(v);
+    wet[i] = lowpass && lowpassHz > 0 ? lowpass.process(v) : v;
+  }
 }

@@ -2,6 +2,7 @@ import { DEFAULT_TANDOKU_SETTINGS, type TandokuSettings } from '../../packages/e
 import type { ConsonantSpec } from '../../packages/engine-renderer/src/consonant/types';
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import type { PhonemeBoundary } from '../../packages/engine-renderer/src/voicebank/sequence';
+import type { CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 
 /**
  * "Open in advanced": one easy-mode cell's consonant handed to the consonant generator's
@@ -24,6 +25,31 @@ export interface ConsonantEditRequest {
    */
   bankLengthFactor: number;
   bankLevelDb: number;
+}
+
+/**
+ * "Open in the tract tab": one cell's vowel as tract-tab articulator tracks. The tract tab edits
+ * the tracks and previews through the easy-mode engine (`render`), so what it plays is what the
+ * bank gets; the tracks come back as the cell's `tract` override (parameters, not audio).
+ */
+export interface TractCellEditRequest {
+  /** Changes on every open, so reopening the same cell reloads it. */
+  token: number;
+  alias: string;
+  vowel: JapaneseVowel;
+  /** The cell's vowel tracks (its override, or the vowel's preset shape). */
+  tract: CellTract;
+  /** The cell's vowel strength (its override or the bank's), editable in the tract tab. */
+  level: number;
+  /** Renders the cell with these tracks and strength through the bank's engine (44.1 kHz, before bank gain). */
+  render: (tract: CellTract, level: number) => TractCellRender;
+}
+
+export interface TractCellRender {
+  samples: Float32Array;
+  sampleRate: number;
+  /** Where the vowel starts in `samples`, seconds (keyframe ms are counted from here). */
+  vowelStartSec: number;
 }
 
 /**

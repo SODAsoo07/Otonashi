@@ -86,6 +86,11 @@ export class BiquadFilter {
 
   constructor(private coeffs: BiquadCoefficients) {}
 
+  /** New coefficients, state kept (for a corner that moves over time). */
+  setCoefficients(coeffs: BiquadCoefficients): void {
+    this.coeffs = coeffs;
+  }
+
   process(input: number): number {
     const out = this.coeffs.b0 * input + this.z1;
     this.z1 = this.coeffs.b1 * input - this.coeffs.a1 * out + this.z2;

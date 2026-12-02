@@ -3,6 +3,7 @@ import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { rotatedNoise } from './texture.js';
+import { cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
@@ -12,7 +13,8 @@ import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type
 export type Phoneme =
   | { kind: 'rest'; ms: number }
   | { kind: 'consonant'; id: string; spec?: ConsonantSpec }
-  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number }
+  /** `tract`: the vowel as edited in the tract tab (keyframe ms from the vowel's start). */
+  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract }
   /** Moraic nasal ん: a sustained nasal murmur on the vowel source. */
   | { kind: 'moraic-nasal'; ms: number };
 
@@ -135,6 +137,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
+      formantsAt: ph.tract ? shiftedFormantsAt(cellTractFormantsAt(ph.tract, ph.vowel), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
     });
     pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });
@@ -173,6 +176,11 @@ export function voicedExcitation(source: PreparedVowelSource, length: number): F
   const out = new Float32Array(length);
   for (let i = 0; i < length; i++) out[i] = loop[i] * MATERIAL_SHARE + pulses[i] * g * (1 - MATERIAL_SHARE);
   return out;
+}
+
+/** A tract's formants on the vowel piece's own clock, which starts `leadMs` before the vowel does. */
+function shiftedFormantsAt(at: FormantsAt, leadMs: number): FormantsAt {
+  return ms => at(ms - leadMs);
 }
 
 /** Linear fade over the first / last `n` samples, for crossfading overlapped pieces. */

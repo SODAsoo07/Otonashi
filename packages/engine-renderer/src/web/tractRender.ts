@@ -3,16 +3,9 @@ import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { generateNoise, type NoiseColor } from '../noise.js';
 import { createPrng, type Prng } from '../oscillator.js';
 import { connectEqChain, sumInto, type EqBandParams } from './types.js';
+import { tractFormants, tractNasalLowpassHz, type TractShape } from '../tract.js';
 
-/** Articulator positions, each 0..1 (the tract visualizer's state). */
-export interface TractShape {
-  x: number;
-  y: number;
-  lips: number;
-  lipLen: number;
-  throat: number;
-  nasal: number;
-}
+export { tractFormants, type TractShape } from '../tract.js';
 
 /** One automation sample of the timeline, already resolved (consonant overlays blended in). */
 export interface TractFrame {
@@ -96,17 +89,6 @@ function noiseBuffer(ctx: BaseAudioContext, length: number, color: NoiseColor, p
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   buffer.copyToChannel(generateNoise(length, color, prng), 0);
   return buffer;
-}
-
-/** F1-F3 of a tract shape, the same mapping the renderer's formant filters follow. */
-export function tractFormants(tract: TractShape, gender: number): [number, number, number] {
-  const lF = 1.0 - tract.lipLen * 0.3;
-  const lipF = 0.5 + tract.lips * 0.5;
-  return [
-    Math.max(50, 200 + (1 - tract.y) * 600 - tract.throat * 50) * lF * lipF * gender,
-    (800 + tract.x * 1400) * lF * lipF * gender,
-    (2000 + tract.lips * 1500) * lF * gender,
-  ];
 }
 
 const UPPER_FORMANTS = { f4: 3500, f5: 4500, b1: 80, b2: 100, b3: 150, b4: 250, b5: 300 };
@@ -273,7 +255,7 @@ async function renderTractGraph(p: TractRenderParams, sources: TractRenderSource
     f1.frequency.linearRampToValueAtTime(hz1, time);
     f2.frequency.linearRampToValueAtTime(hz2, time);
     f3.frequency.linearRampToValueAtTime(hz3, time);
-    nasF.frequency.linearRampToValueAtTime(Math.max(400, 10000 - tract.nasal * 9000) * g, time);
+    nasF.frequency.linearRampToValueAtTime(tractNasalLowpassHz(tract.nasal, g), time);
     nG.gain.linearRampToValueAtTime(frame.breath, time);
   });
 

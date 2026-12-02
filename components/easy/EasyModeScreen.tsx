@@ -22,7 +22,8 @@ import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-rende
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
-import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe } from './recipe';
+import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe, type TractCellEditRequest } from './recipe';
+import { defaultCellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
 const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length };
@@ -45,6 +46,8 @@ interface EasyModeScreenProps {
   isActive: boolean;
   monitorGainValue?: number;
   onOpenInAdvanced: (request: Omit<ConsonantEditRequest, 'token'>) => void;
+  /** Opens the cell's vowel in the tract tab, as articulator tracks previewed by this engine. */
+  onOpenInTract?: (request: Omit<TractCellEditRequest, 'token'>) => void;
   /** Exports the cell (at bank loudness) to the rack and opens it in the studio. */
   onOpenInStudio: (cell: { alias: string; samples: Float32Array; gain: number; phonemes: BakeRequest['phonemes']; original: Float32Array }) => void;
 }
@@ -119,6 +122,8 @@ const TEXT = {
     vowelLength: '모음 길이',
     rerollCell: '이 칸 다시 뽑기',
     openAdvanced: '고급에서 열기',
+    openTract: '성도 탭에서 모음 편집',
+    editedInTract: '성도 탭에서 편집한 모음을 쓰는 중',
     openStudio: '스튜디오에서 편집 (굽기)',
     bakedNote: '구운 칸입니다. 스튜디오에서 편집한 파형을 그대로 쓰고, 다시 뽑기나 자연스러움 강도 변경에서 빠집니다.',
     bakedMissing: '구운 파일이 보관함에 없어 다시 렌더한 소리를 쓰고 있습니다.',
@@ -205,6 +210,8 @@ const TEXT = {
     vowelLength: 'Vowel length',
     rerollCell: 'Re-roll this cell',
     openAdvanced: 'Open in advanced',
+    openTract: 'Edit the vowel in the tract tab',
+    editedInTract: 'Uses a vowel edited in the tract tab',
     openStudio: 'Edit in studio (bake)',
     bakedNote: 'Baked: this cell uses the waveform edited in the studio and is skipped by re-rolls and naturalness changes.',
     bakedMissing: 'The baked file is no longer in the rack, so the rendered sound is used.',
@@ -291,6 +298,8 @@ const TEXT = {
     vowelLength: '母音の長さ',
     rerollCell: 'このマスを引き直し',
     openAdvanced: '詳細で開く',
+    openTract: '声道タブで母音を編集',
+    editedInTract: '声道タブで編集した母音を使用中',
     openStudio: 'スタジオで編集 (焼き込み)',
     bakedNote: '焼き込み済みのマスです。スタジオで編集した波形をそのまま使い、引き直しや自然さの変更の対象外です。',
     bakedMissing: '焼き込んだファイルがラックにないため、再レンダーした音を使っています。',
@@ -349,7 +358,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
   </label>
 );
 
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const { settings } = recipe;
@@ -924,7 +933,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <Wand2 size={12} /> {text.openAdvanced}
                 </button>
               )}
+              {!o.baked && selectedEntry.vowel && prepared && onOpenInTract && (
+                <button
+                  data-testid="easy-cell-open-tract"
+                  onClick={() => {
+                    const entry = selectedEntry;
+                    const base = settings;
+                    onOpenInTract({
+                      alias: entry.alias,
+                      vowel: entry.vowel!,
+                      tract: o.tract ?? defaultCellTract(entry.vowel!),
+                      level: o.level ?? base.level,
+                      render: (tract, level) => {
+                        const own = base.overrides[entry.alias] ?? {};
+                        const st = { ...base, overrides: { ...base.overrides, [entry.alias]: { ...own, tract, level } } };
+                        const r = renderTandokuEntry(prepared, entry, st);
+                        const v = r.phonemes.find(ph => ph.kind === 'vowel');
+                        return { samples: r.samples, sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: (v?.start ?? 0) / UTAU_SAMPLE_RATE };
+                      },
+                    });
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 py-1.5 text-[11px] font-black text-orange-700"
+                >
+                  <Wand2 size={12} /> {text.openTract}
+                </button>
+              )}
               {o.consonant && <p data-testid="easy-cell-advanced-note" className="text-[10px] font-bold text-indigo-600">{text.editedInAdvanced}</p>}
+              {o.tract && <p data-testid="easy-cell-tract-note" className="text-[10px] font-bold text-orange-600">{text.editedInTract}</p>}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button data-testid="easy-cell-reroll" onClick={() => setOverride(selectedEntry.alias, { seed: Math.floor(Math.random() * 1e9) })} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600"><Dices size={12} /> {text.rerollCell}</button>
                 <button onClick={() => setOverride(selectedEntry.alias, null)} disabled={!settings.overrides[selectedEntry.alias]} className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600 disabled:opacity-40"><RotateCcw size={12} /> {text.resetCell}</button>

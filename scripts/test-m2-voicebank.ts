@@ -23,7 +23,17 @@ import {
   spectrumFeatures,
   type MonoSource,
   type TandokuSettings,
+  JAPANESE_VOWEL_FORMANTS,
+  JAPANESE_VOWEL_SHAPES,
+  TRACT_VOWEL_PRESETS,
+  defaultCellTract,
+  isDefaultCellTract,
+  tractVowelFormants,
+  fromCellTract,
+  toCellTract,
+  type CellTract,
 } from '../packages/engine-renderer/src/index.js';
+
 
 let failures = 0;
 function check(condition: unknown, message: string): void {
@@ -563,6 +573,56 @@ console.log('material texture in consonants, pitch wobble, advanced hand-off');
     `the editor shows か as the bank renders it (aspiration ${asp(shown).durationMs} ms, ${asp(shown).levelDb} dB)`);
   check(back.segments.every((sg, i) => Math.abs(sg.durationMs - k.segments[i].durationMs) < 0.2 && Math.abs(sg.levelDb - k.segments[i].levelDb) < 0.11),
     'returning it unchanged gives back the cell\'s own spec');
+}
+
+console.log('vowels edited in the tract tab (cell tract)');
+{
+  // The tract tab's presets are the vowels' starting shapes, calibrated to the bank's formants.
+  const exact = (['a', 'i', 'u', 'e', 'o'] as const).every(v => {
+    const f = tractVowelFormants(JAPANESE_VOWEL_SHAPES[v], 1, JAPANESE_VOWEL_FORMANTS[v]);
+    const t = JAPANESE_VOWEL_FORMANTS[v];
+    return Math.abs(f.f1 - t.f1) < 0.5 && Math.abs(f.f2 - t.f2) < 0.5 && Math.abs(f.f3 - t.f3) < 0.5;
+  });
+  check(exact && JAPANESE_VOWEL_SHAPES.i === TRACT_VOWEL_PRESETS.I, "each vowel at its tract-tab preset gives the bank's own F1-F3");
+
+  const st: TandokuSettings = { ...settings, level: 5 };
+  const p = prepareTandoku(cup, undefined, st);
+  const ka = JAPANESE_TANDOKU.find(e => e.alias === 'か')!;
+  const withTract = (tract: CellTract | undefined) => renderTandokuEntry(p, ka, { ...st, overrides: { か: { tract } } });
+  const plain = withTract(undefined);
+  const untouched = withTract(defaultCellTract('a'));
+  let maxDiff = 0;
+  for (let i = 0; i < plain.samples.length; i++) maxDiff = Math.max(maxDiff, Math.abs(plain.samples[i] - untouched.samples[i]));
+  check(plain.samples.length === untouched.samples.length && maxDiff < 1e-3, `an untouched tract renders as the plain cell (largest difference ${maxDiff.toExponential(1)})`);
+
+  // A glide from あ's shape to い's over the vowel: the start sounds like あ, the end like い.
+  const I = TRACT_VOWEL_PRESETS.I;
+  const glide = defaultCellTract('a');
+  const keys: Array<[keyof typeof glide.tracks, number]> = [['tongueX', I.x], ['tongueY', I.y], ['lips', I.lips], ['lipLen', I.lipLen], ['throat', I.throat]];
+  for (const [id, to] of keys) glide.tracks[id] = { points: [{ ms: 150, v: glide.tracks[id].points[0].v }, { ms: 300, v: to }], interpolation: 'linear' };
+  const g = withTract(glide);
+  const vowelFeat = (r: typeof g, fromMs: number, toMs: number) => {
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    return spectrumFeatures(r.samples.subarray(v.start + Math.round(fromMs * 44.1), v.start + Math.round(toMs * 44.1)), 44100);
+  };
+  const ref = (alias: string) => renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === alias)!, st);
+  const aRef = vowelFeat(ref('あ'), 350, 450);
+  const iRef = vowelFeat(ref('い'), 350, 450);
+  const early = vowelFeat(g, 60, 140);
+  const late = vowelFeat(g, 350, 450);
+  check(spectrumDistance(early, aRef) < spectrumDistance(early, iRef) && spectrumDistance(late, iRef) < spectrumDistance(late, aRef),
+    `か with an あ->い glide drawn in the tract tab: starts as あ (${spectrumDistance(early, aRef).toFixed(1)} vs ${spectrumDistance(early, iRef).toFixed(1)}), ends as い (${spectrumDistance(late, iRef).toFixed(1)} vs ${spectrumDistance(late, aRef).toFixed(1)})`);
+
+  // The tract tab's timeline round trip keeps every key; an untouched vowel is recognised.
+  const tracks = ['tongueX', 'tongueY', 'lips', 'lipLen', 'throat', 'nasal', 'gender', 'pitch'].map(id => ({ id, name: id, group: 'adj' as const, color: '', points: [{ t: 0, v: 0.5 }], min: 0, max: 1, interpolation: 'curve' as const }));
+  const vowelStart = g.phonemes.find(x => x.kind === 'vowel')!.start / 44100;
+  const dur = g.samples.length / 44100;
+  const shown = fromCellTract(glide, tracks, dur, vowelStart);
+  const back = toCellTract(shown, dur, vowelStart);
+  const same = (['tongueX', 'lips'] as const).every(id => back.tracks[id].points.length === 2 && back.tracks[id].points.every((q: { ms: number; v: number }, k: number) => Math.abs(q.ms - glide.tracks[id].points[k].ms) < 0.05 && q.v === glide.tracks[id].points[k].v));
+  check(same && shown.find(t => t.id === 'pitch')!.points[0].v === 0.5, 'tract-tab timeline round trip keeps the keys (times relative to the vowel start) and leaves other tracks alone');
+  const flatBack = toCellTract(fromCellTract(defaultCellTract('e'), tracks, dur, vowelStart), dur, vowelStart);
+  check(isDefaultCellTract(flatBack, 'e') && !isDefaultCellTract(glide, 'a'), 'an untouched vowel comes back as untouched (the cell keeps no tract)');
 }
 
 if (failures > 0) {

@@ -9,5 +9,6 @@ export * from './oto.js';
 export * from './sequence.js';
 export * from './sjis.js';
 export * from './texture.js';
+export * from './tractVowel.js';
 export * from './vcv.js';
 export * from './vowel.js';

@@ -1,0 +1,165 @@
+import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
+import type { VowelFormants } from '../consonant/types.js';
+import { interpolateKeyframes, type KeyframeInterpolation } from '../keyframes.js';
+import { TRACT_VOWEL_PRESETS, tractFormants, tractNasalLowpassHz, type TractShape } from '../tract.js';
+
+/**
+ * A bank cell's vowel as tract-tab parameters (articulator tracks plus the formant scale), so it
+ * can be opened in the tract tab, edited there and kept as parameters, not as baked audio.
+ *
+ * Keyframe times are milliseconds from the vowel's start (negative = inside the consonant), so
+ * they stay on the vowel when the consonant or vowel length changes.
+ */
+export type CellTractTrackId = 'tongueX' | 'tongueY' | 'lips' | 'lipLen' | 'throat' | 'nasal' | 'gender';
+export const CELL_TRACT_TRACK_IDS: readonly CellTractTrackId[] = ['tongueX', 'tongueY', 'lips', 'lipLen', 'throat', 'nasal', 'gender'];
+
+export interface CellTractKey {
+  ms: number;
+  v: number;
+}
+
+export interface CellTractTrack {
+  points: CellTractKey[];
+  interpolation: KeyframeInterpolation;
+}
+
+export interface CellTract {
+  tracks: Record<CellTractTrackId, CellTractTrack>;
+}
+
+/** Each Japanese vowel's starting shape: the tract tab's own preset, so its preset buttons land on it. */
+export const JAPANESE_VOWEL_SHAPES: Record<JapaneseVowel, TractShape> = {
+  a: TRACT_VOWEL_PRESETS.A,
+  i: TRACT_VOWEL_PRESETS.I,
+  u: TRACT_VOWEL_PRESETS.U,
+  e: TRACT_VOWEL_PRESETS.E,
+  o: TRACT_VOWEL_PRESETS.O,
+};
+
+const SHAPE_KEY: Record<Exclude<CellTractTrackId, 'gender'>, keyof TractShape> = {
+  tongueX: 'x', tongueY: 'y', lips: 'lips', lipLen: 'lipLen', throat: 'throat', nasal: 'nasal',
+};
+
+/** A cell vowel held at its preset shape, formant scale 1. */
+export function defaultCellTract(vowel: JapaneseVowel): CellTract {
+  const shape = JAPANESE_VOWEL_SHAPES[vowel];
+  const flat = (v: number): CellTractTrack => ({ points: [{ ms: 0, v }], interpolation: 'curve' });
+  return {
+    tracks: {
+      tongueX: flat(shape.x), tongueY: flat(shape.y), lips: flat(shape.lips), lipLen: flat(shape.lipLen),
+      throat: flat(shape.throat), nasal: flat(shape.nasal), gender: { points: [{ ms: 0, v: 1 }], interpolation: 'linear' },
+    },
+  };
+}
+
+/** Shape and formant scale at `ms` from the vowel start. */
+export function cellTractAt(tract: CellTract, ms: number): { shape: TractShape; gender: number } {
+  const at = (id: CellTractTrackId, fallback: number) => {
+    const t = tract.tracks[id];
+    if (!t || t.points.length === 0) return fallback;
+    const points = [...t.points].sort((a, b) => a.ms - b.ms).map(p => ({ t: p.ms, v: p.v }));
+    return interpolateKeyframes(points, t.interpolation, ms);
+  };
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  const shape = {} as TractShape;
+  for (const id of Object.keys(SHAPE_KEY) as Array<keyof typeof SHAPE_KEY>) shape[SHAPE_KEY[id]] = clamp(at(id, 0.5));
+  return { shape, gender: Math.max(0.5, Math.min(2, at('gender', 1))) };
+}
+
+/**
+ * Formants for a tract shape in the bank's vowel model. The tract mapping cannot reach every
+ * Japanese vowel (its F1 and F3 move together through the lips), so it is calibrated: at each
+ * vowel's preset shape the bank's own formants come out exactly, and in between the correction is
+ * blended by distance to the presets. Edits move the formants the way they move in the tract tab.
+ * Bandwidths and F4 / F5 come from `base` (the cell's vowel), the upper formants scaled by gender.
+ */
+export function tractVowelFormants(shape: TractShape, gender: number, base: VowelFormants): VowelFormants {
+  const raw = tractFormants(shape, 1);
+  const ratio = [0, 0, 0];
+  let total = 0;
+  for (const v of Object.keys(JAPANESE_VOWEL_SHAPES) as JapaneseVowel[]) {
+    const p = JAPANESE_VOWEL_SHAPES[v];
+    const d2 = (shape.x - p.x) ** 2 + (shape.y - p.y) ** 2 + (shape.lips - p.lips) ** 2 + (shape.lipLen - p.lipLen) ** 2 + (shape.throat - p.throat) ** 2;
+    const w = 1 / (d2 * d2 + 1e-9);
+    const ref = tractFormants(p, 1);
+    const target = JAPANESE_VOWEL_FORMANTS[v];
+    ratio[0] += w * (target.f1 / ref[0]);
+    ratio[1] += w * (target.f2 / ref[1]);
+    ratio[2] += w * (target.f3 / ref[2]);
+    total += w;
+  }
+  return {
+    ...base,
+    f1: raw[0] * (ratio[0] / total) * gender,
+    f2: raw[1] * (ratio[1] / total) * gender,
+    f3: raw[2] * (ratio[2] / total) * gender,
+    f4: base.f4 * gender,
+    f5: base.f5 * gender,
+  };
+}
+
+/** The vowel's formants (and nasal low-pass, Hz, null when open) at `ms` from its start. */
+export type FormantsAt = (ms: number) => { formants: VowelFormants; lowpassHz: number | null };
+
+export function cellTractFormantsAt(tract: CellTract, vowel: JapaneseVowel): FormantsAt {
+  const base = JAPANESE_VOWEL_FORMANTS[vowel];
+  return ms => {
+    const { shape, gender } = cellTractAt(tract, ms);
+    return {
+      formants: tractVowelFormants(shape, gender, base),
+      lowpassHz: shape.nasal > 0.001 ? tractNasalLowpassHz(shape.nasal, gender) : null,
+    };
+  };
+}
+
+/** Whether a tract is still the vowel's untouched default (then a cell keeps no tract). */
+export function isDefaultCellTract(tract: CellTract, vowel: JapaneseVowel): boolean {
+  const d = defaultCellTract(vowel);
+  return CELL_TRACT_TRACK_IDS.every(id => {
+    const a = tract.tracks[id]?.points ?? [];
+    const b = d.tracks[id].points;
+    const va = new Set(a.map(p => Math.round(p.v * 1e4)));
+    return va.size === 1 && va.has(Math.round(b[0].v * 1e4));
+  });
+}
+
+/** A tract-tab timeline track as far as a cell needs it (the tab's AdvTrack fits it). */
+export interface TimelineTrackLike {
+  id: string;
+  points: Array<{ t: number; v: number }>;
+  interpolation?: 'linear' | 'curve';
+}
+
+/** Tract-tab tracks that belong to a bank cell's vowel (the rest are hidden while editing a cell). */
+export const CELL_TRACT_TRACKS: ReadonlySet<string> = new Set(CELL_TRACT_TRACK_IDS);
+
+/**
+ * The tract tab's tracks (time 0..1 over `durationSec`) as a cell tract (ms from the vowel's
+ * start). Keyframes are kept one for one, so a round trip gives the same timeline back.
+ */
+export function toCellTract(tracks: TimelineTrackLike[], durationSec: number, vowelStartSec: number): CellTract {
+  const out = {} as CellTract['tracks'];
+  for (const id of CELL_TRACT_TRACK_IDS) {
+    const track = tracks.find(t => t.id === id);
+    out[id] = {
+      points: (track?.points ?? []).map(p => ({ ms: Math.round((p.t * durationSec - vowelStartSec) * 1e5) / 1e2, v: p.v })),
+      interpolation: track?.interpolation ?? 'linear',
+    };
+  }
+  return { tracks: out };
+}
+
+/** A cell tract on the tract tab's timeline: the cell's tracks get its keys, the others stay as they are. */
+export function fromCellTract<T extends TimelineTrackLike>(tract: CellTract, tracks: T[], durationSec: number, vowelStartSec: number): T[] {
+  return tracks.map(track => {
+    if (!CELL_TRACT_TRACKS.has(track.id)) return track;
+    const cell = tract.tracks[track.id as CellTractTrackId];
+    if (!cell || cell.points.length === 0) return track;
+    const points = cell.points
+      .map(p => ({ t: Math.max(0, Math.min(1, (vowelStartSec + p.ms / 1000) / Math.max(1e-6, durationSec))), v: p.v }))
+      .sort((a, b) => a.t - b.t);
+    // A single key (an untouched vowel) is drawn as a flat line across the whole cell.
+    const drawn = points.length === 1 ? [{ t: 0, v: points[0].v }, { t: 1, v: points[0].v }] : points;
+    return { ...track, points: drawn, interpolation: cell.interpolation === 'step' ? 'linear' : cell.interpolation };
+  });
+}

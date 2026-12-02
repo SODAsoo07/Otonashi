@@ -13,6 +13,7 @@ import { renderPhonemeSequence, type Phoneme, type PhonemeBoundary } from './seq
 import { encodeShiftJis, isShiftJisSafe } from './sjis.js';
 import { aWeightedOffsetDb, speechVowelOffsetDb } from './loudness.js';
 import { materialTintedNoise } from './texture.js';
+import type { CellTract } from './tractVowel.js';
 import { prepareVowelSource, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
 
@@ -43,6 +44,8 @@ export interface EntryOverride {
   level?: number;
   /** Easy edit: CV transition length multiplier. */
   transitionScale?: number;
+  /** The vowel edited in the tract tab, kept as its articulator tracks (see tractVowel.ts). */
+  tract?: CellTract;
   /**
    * The cell is baked: its audio is a file-rack file edited by hand, used as is (see bake.ts).
    * `gain` is the bank gain it was exported at (divided out so the bank levels it again);
@@ -234,7 +237,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
     const spec = cellConsonantSpec(entry, o);
     line.push({ kind: 'consonant', id: entry.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, o.level ?? settings.level)) });
   }
-  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
+  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs, tract: o.tract } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
   return line;
 }
