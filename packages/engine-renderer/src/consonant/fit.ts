@@ -1,5 +1,6 @@
 import { rmsOf, spectrumDistance, spectrumFeatures, type ConsonantMeasurement, type SpectrumFeatures } from './measure.js';
 import { renderConsonant } from './render.js';
+import { sanitizeConsonantSpec } from './custom.js';
 import type { BurstSegment, ConsonantSegment, ConsonantSpec, FricationSegment, ResonatorGains, VoicingSegment, VowelLinkedHz } from './types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from './vowels.js';
 
@@ -271,7 +272,7 @@ export function sanitizePresetPack(value: unknown): ConsonantPresetPack | null {
   if (!value || typeof value !== 'object') return null;
   const p = value as Partial<ConsonantPresetPack>;
   if (p.schema !== 'otonashi-consonant-presets-1' || !Array.isArray(p.consonants)) return null;
-  const consonants = p.consonants.filter((c): c is ConsonantSpec =>
-    !!c && typeof c === 'object' && typeof (c as ConsonantSpec).id === 'string' && Array.isArray((c as ConsonantSpec).segments));
+  // Every spec is rebuilt field by field (custom consonants included), so a bad file can't break rendering.
+  const consonants = p.consonants.map(sanitizeConsonantSpec).filter((c): c is ConsonantSpec => c !== null);
   return { schema: 'otonashi-consonant-presets-1', source: typeof p.source === 'string' ? p.source : '', consonants };
 }

@@ -15,6 +15,10 @@ import {
   powerSpectrum,
   renderConsonant,
   sanitizePresetPack,
+  sanitizeConsonantSpec,
+  checkConsonantName,
+  newSegment,
+  SEGMENT_KINDS,
   spectrumDistance,
   spectrumFeatures,
   spliceOntoReference,
@@ -219,6 +223,37 @@ console.log('A/B splice and preset packs');
   const pack = sanitizePresetPack({ schema: 'otonashi-consonant-presets-1', source: 'test', consonants: [fit.spec, { bad: true }] });
   check(pack !== null && pack.consonants.length === 1 && pack.consonants[0].id === 'k', 'preset pack keeps valid consonants and drops broken ones');
   check(sanitizePresetPack({ schema: 'other', consonants: [] }) === null, 'a file that is not a preset pack is rejected');
+}
+
+console.log('custom consonants');
+{
+  // Any segments in any order render, and a pack keeps them field for field.
+  const custom: ConsonantSpec = { id: 'tx', family: 'affricate', segments: [newSegment('voicing'), newSegment('closure'), newSegment('burst'), newSegment('frication'), newSegment('aspiration')] };
+  const r = renderConsonant(custom, { sampleRate: 44100, vowel: JAPANESE_VOWEL_FORMANTS.a, f0: 150, vowelRmsDb: -14, seed: 1 });
+  check(r.segments.map(x => x.kind).join(',') === 'voicing,closure,burst,frication,aspiration' && r.samples.every(Number.isFinite), 'a custom consonant with every segment kind, in its own order, renders');
+  const pack = sanitizePresetPack({ schema: 'otonashi-consonant-presets-1', source: 'test', consonants: [custom] });
+  check(JSON.stringify(pack?.consonants[0]) === JSON.stringify(custom), 'a preset pack keeps a custom consonant unchanged');
+  check(SEGMENT_KINDS.every(k => JSON.stringify(sanitizeConsonantSpec({ id: 'q', family: 'sonorant', segments: [newSegment(k)] })?.segments[0]) === JSON.stringify(newSegment(k))), 'every new segment passes the sanitizer as it is');
+
+  // Broken or hostile values are clamped or dropped, so they can't break rendering.
+  const bad = sanitizeConsonantSpec({ id: ' zz ', family: 'nope', segments: [
+    { kind: 'voicing', durationMs: -5, levelDb: 'loud', formants: [1, 2] },
+    { kind: 'frication', durationMs: 1e9, gains: { a2: 'x', a6: 999 }, voiceBarDb: null },
+    { kind: 'mystery', durationMs: 10 },
+    null,
+  ] });
+  check(bad !== null && bad.id === 'zz' && bad.family === 'sonorant' && bad.segments.length === 2, 'a broken spec keeps its usable segments, a trimmed name and a valid family');
+  const v = bad!.segments[0];
+  const f = bad!.segments[1];
+  check(v.kind === 'voicing' && v.durationMs === 1 && v.levelDb === newSegment('voicing').levelDb && Array.isArray(v.formants), 'bad numbers fall back or clamp (length >= 1 ms, formants from the template)');
+  check(f.kind === 'frication' && f.durationMs === 1000 && f.gains.a6 === 24 && f.gains.a2 === (newSegment('frication') as typeof f).gains.a2, 'frication lengths and gains are clamped');
+  check(sanitizeConsonantSpec({ id: 'e', segments: [{ kind: 'mystery' }] }) === null && sanitizeConsonantSpec({ id: '', segments: [newSegment('burst')] }) === null, 'a spec with no usable segment or no name is rejected');
+  const rb = renderConsonant(bad!, { sampleRate: 44100, vowel: JAPANESE_VOWEL_FORMANTS.i, f0: 200, vowelRmsDb: -14, seed: 3 });
+  check(rb.samples.every(Number.isFinite), 'the cleaned spec renders without NaN');
+
+  const taken = (id: string) => id === 'k';
+  check('id' in checkConsonantName(' kw ', taken) && (checkConsonantName(' kw ', taken) as { id: string }).id === 'kw', 'names are trimmed');
+  check(['', 'k', 'a b', 'abcdefghijklm'].map(n => checkConsonantName(n, taken)).map(x => ('error' in x ? x.error : 'ok')).join(',') === 'empty,taken,space,long', 'empty, taken, spaced and long names are refused');
 }
 
 if (failures > 0) {

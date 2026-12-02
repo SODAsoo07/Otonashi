@@ -1,11 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Dices, Play, RotateCcw, Save, Square, Wand2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, Dices, Play, Plus, RotateCcw, Save, Square, Trash2, Wand2, X } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
+  CONSONANT_FAMILIES,
   JAPANESE_CONSONANTS,
   JAPANESE_VOWEL_FORMANTS,
+  KOREAN_CODAS,
+  KOREAN_ONSETS,
+  MAX_CONSONANT_SEGMENTS,
+  SEGMENT_KINDS,
+  blankCustomConsonant,
+  checkConsonantName,
   findConsonantPreset,
+  newSegment,
+  sanitizeConsonantSpec,
   renderConsonant,
   type ConsonantFamily,
   type ConsonantRenderResult,
@@ -91,6 +100,20 @@ const TEXT = {
     editingCell: (alias: string, id: string) => `간편 모드의 「${alias}」 칸 자음(${id})을 편집하고 있습니다.`,
     editReturn: '간편 모드로 돌려보내기',
     editCancel: '취소',
+    customGroup: '커스텀',
+    newCustom: '새 자음',
+    copyCustom: '이 자음 복사',
+    customName: '이름',
+    customFamily: '종류',
+    deleteCustom: '삭제',
+    deleteConfirm: (id: string) => `커스텀 자음 「${id}」을 지울까요? 되돌릴 수 없습니다.`,
+    nameErrors: { empty: '이름을 입력하세요.', long: '이름은 12자까지입니다.', space: '이름에 공백을 쓸 수 없습니다.', taken: '이미 있는 자음 이름입니다.' },
+    customHint: '커스텀 자음은 세그먼트를 자유롭게 넣고 빼서 만듭니다. 이 브라우저에 저장되고, 프리셋 팩 내보내기에 함께 들어갑니다.',
+    addSegment: '세그먼트 추가',
+    moveUp: '위로',
+    moveDown: '아래로',
+    removeSegment: '세그먼트 삭제',
+    useCustomInCell: (id: string) => `돌려보내면 이 칸에 커스텀 자음 「${id}」이 들어갑니다.`,
   },
   en: {
     title: 'Consonant Generator',
@@ -134,6 +157,20 @@ const TEXT = {
     editingCell: (alias: string, id: string) => `Editing the consonant (${id}) of easy-mode cell 「${alias}」.`,
     editReturn: 'Send back to easy mode',
     editCancel: 'Cancel',
+    customGroup: 'Custom',
+    newCustom: 'New consonant',
+    copyCustom: 'Copy this one',
+    customName: 'Name',
+    customFamily: 'Type',
+    deleteCustom: 'Delete',
+    deleteConfirm: (id: string) => `Delete the custom consonant 「${id}」? This can't be undone.`,
+    nameErrors: { empty: 'Enter a name.', long: 'Names are up to 12 characters.', space: 'Names can\'t contain spaces.', taken: 'A consonant with this name exists.' },
+    customHint: 'Custom consonants are built from any segments you add, remove and reorder. They are kept in this browser and go into preset pack exports.',
+    addSegment: 'Add segment',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
+    removeSegment: 'Remove segment',
+    useCustomInCell: (id: string) => `Sending back puts the custom consonant 「${id}」 in this cell.`,
   },
   ja: {
     title: '子音生成',
@@ -177,10 +214,49 @@ const TEXT = {
     editingCell: (alias: string, id: string) => `簡単モードの「${alias}」マスの子音 (${id}) を編集しています。`,
     editReturn: '簡単モードに戻す',
     editCancel: 'キャンセル',
+    customGroup: 'カスタム',
+    newCustom: '新しい子音',
+    copyCustom: 'この子音をコピー',
+    customName: '名前',
+    customFamily: '種類',
+    deleteCustom: '削除',
+    deleteConfirm: (id: string) => `カスタム子音「${id}」を削除しますか? 元に戻せません。`,
+    nameErrors: { empty: '名前を入力してください。', long: '名前は 12 文字までです。', space: '名前に空白は使えません。', taken: '同じ名前の子音があります。' },
+    customHint: 'カスタム子音はセグメントを自由に追加・削除・並べ替えて作ります。このブラウザに保存され、プリセットパックの書き出しにも入ります。',
+    addSegment: 'セグメント追加',
+    moveUp: '上へ',
+    moveDown: '下へ',
+    removeSegment: 'セグメント削除',
+    useCustomInCell: (id: string) => `戻すとこのマスにカスタム子音「${id}」が入ります。`,
   },
 } as const;
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+
+/** Custom consonants and preset edits, kept in this browser between visits. */
+const WORKBENCH_KEY = 'otonashi-consonant-workbench-v1';
+interface Workbench { customs: ConsonantSpec[]; edits: Record<string, ConsonantSpec> }
+const isPresetId = (id: string) => Boolean(findConsonantPreset(id) || KOREAN_ONSETS[id] || KOREAN_CODAS[id]);
+function loadWorkbench(): Workbench {
+  try {
+    const raw = window.localStorage.getItem(WORKBENCH_KEY);
+    if (!raw) return { customs: [], edits: {} };
+    const v = JSON.parse(raw) as Partial<Workbench>;
+    const customs: ConsonantSpec[] = [];
+    for (const c of Array.isArray(v.customs) ? v.customs : []) {
+      const spec = sanitizeConsonantSpec(c);
+      if (spec && !isPresetId(spec.id) && !customs.some(x => x.id === spec.id)) customs.push(spec);
+    }
+    const edits: Record<string, ConsonantSpec> = {};
+    for (const c of Object.values(v.edits && typeof v.edits === 'object' ? v.edits : {})) {
+      const spec = sanitizeConsonantSpec(c);
+      if (spec && findConsonantPreset(spec.id)) edits[spec.id] = spec;
+    }
+    return { customs, edits };
+  } catch {
+    return { customs: [], edits: {} };
+  }
+}
 
 const NumberField: React.FC<{ label: string; value: number; step?: number; min?: number; max?: number; onChange: (v: number) => void }> = ({ label, value, step = 1, min, max, onChange }) => (
   <label className="flex items-center justify-between gap-2 text-[10px] font-black text-slate-500">
@@ -213,7 +289,12 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const [seed, setSeed] = useState(randomSeed);
   const [noiseFileId, setNoiseFileId] = useState('');
   const [voiceFileId, setVoiceFileId] = useState('');
-  const [edits, setEdits] = useState<Record<string, ConsonantSpec>>({});
+  const [workbench] = useState(loadWorkbench);
+  const [edits, setEdits] = useState<Record<string, ConsonantSpec>>(workbench.edits);
+  const [customs, setCustoms] = useState<ConsonantSpec[]>(workbench.customs);
+  const [newSegmentKind, setNewSegmentKind] = useState<SegmentKind>('voicing');
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -242,15 +323,82 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     setVoiceFileId(editRequest.voiceSourceId ?? '');
   }, [editRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const spec = edits[consonantId] ?? findConsonantPreset(consonantId)!;
-  const isEdited = Boolean(edits[consonantId]);
+  const custom = customs.find(c => c.id === consonantId);
+  const spec = custom ?? edits[consonantId] ?? findConsonantPreset(consonantId) ?? customs[0] ?? findConsonantPreset('k')!;
+  const isEdited = !custom && Boolean(edits[consonantId]);
 
-  const updateSegment = (index: number, patch: Partial<ConsonantSegment>) => {
+  // Saved in this browser: the editor's own edits (a cell being edited is not one of them).
+  useEffect(() => {
+    const stash = stashedEditRef.current;
+    const own = { ...edits };
+    if (stash) { if (stash.spec) own[stash.id] = stash.spec; else delete own[stash.id]; }
+    try { window.localStorage.setItem(WORKBENCH_KEY, JSON.stringify({ customs, edits: own })); } catch { /* storage unavailable */ }
+  }, [customs, edits]);
+
+  /** Changes the consonant on show: a custom one in place, a preset as an edit. */
+  const mutateSpec = (fn: (s: ConsonantSpec) => void) => {
+    if (custom) {
+      setCustoms(prev => prev.map(c => {
+        if (c.id !== consonantId) return c;
+        const next = clone(c);
+        fn(next);
+        return next;
+      }));
+      return;
+    }
     setEdits(prev => {
       const base = clone(prev[consonantId] ?? findConsonantPreset(consonantId)!);
-      base.segments[index] = { ...base.segments[index], ...patch } as ConsonantSegment;
+      fn(base);
       return { ...prev, [consonantId]: base };
     });
+  };
+
+  const updateSegment = (index: number, patch: Partial<ConsonantSegment>) =>
+    mutateSpec(s => { s.segments[index] = { ...s.segments[index], ...patch } as ConsonantSegment; });
+  const moveSegment = (index: number, by: -1 | 1) => mutateSpec(s => {
+    const to = index + by;
+    if (to < 0 || to >= s.segments.length) return;
+    [s.segments[index], s.segments[to]] = [s.segments[to], s.segments[index]];
+  });
+  const removeSegment = (index: number) => mutateSpec(s => { if (s.segments.length > 1) s.segments.splice(index, 1); });
+  const addSegment = () => mutateSpec(s => { if (s.segments.length < MAX_CONSONANT_SEGMENTS) s.segments.push(newSegment(newSegmentKind)); });
+
+  const takenName = (id: string) => isPresetId(id) || customs.some(c => c.id === id);
+  const freeName = (base: string) => {
+    const stem = base.slice(0, 8);
+    for (let n = 1; ; n++) if (!takenName(`${stem}-${n}`)) return `${stem}-${n}`;
+  };
+  const createCustom = (copy: boolean) => {
+    stop();
+    const id = freeName(copy ? spec.id : 'new');
+    const made = copy ? { ...clone(spec), id } : blankCustomConsonant(id);
+    setCustoms(prev => [...prev, made]);
+    setConsonantId(id);
+    setNameDraft(null);
+    setNameError(null);
+  };
+  const commitName = () => {
+    if (!custom || nameDraft === null) return;
+    const checked = checkConsonantName(nameDraft, id => id !== custom.id && takenName(id));
+    if ('error' in checked) { setNameError(text.nameErrors[checked.error]); return; }
+    setNameError(null);
+    setNameDraft(null);
+    if (checked.id === custom.id) return;
+    setCustoms(prev => prev.map(c => (c.id === custom.id ? { ...c, id: checked.id } : c)));
+    setConsonantId(checked.id);
+  };
+  const deleteCustom = () => {
+    if (!custom || !window.confirm(text.deleteConfirm(custom.id))) return;
+    stop();
+    setCustoms(prev => prev.filter(c => c.id !== custom.id));
+    setConsonantId(editRequest?.consonantId ?? 'k');
+  };
+  const importSpecs = (specs: ConsonantSpec[]) => {
+    const clean = specs.map(sanitizeConsonantSpec).filter((x): x is ConsonantSpec => x !== null);
+    const presets = clean.filter(x => findConsonantPreset(x.id));
+    const own = clean.filter(x => !isPresetId(x.id));
+    if (presets.length) setEdits(prev => ({ ...prev, ...Object.fromEntries(presets.map(x => [x.id, x])) }));
+    if (own.length) setCustoms(prev => [...prev.filter(c => !own.some(x => x.id === c.id)), ...own]);
   };
 
   const resetSpec = () => setEdits(prev => {
@@ -311,10 +459,8 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     });
     return best;
   };
-  const setDurations = (durations: number[]) => setEdits(prev => {
-    const base = clone(prev[consonantId] ?? findConsonantPreset(consonantId)!);
-    base.segments = base.segments.map((sg, k) => ({ ...sg, durationMs: durations[k] ?? sg.durationMs }) as ConsonantSegment);
-    return { ...prev, [consonantId]: base };
+  const setDurations = (durations: number[]) => mutateSpec(s => {
+    s.segments = s.segments.map((sg, k) => ({ ...sg, durationMs: durations[k] ?? sg.durationMs }) as ConsonantSegment);
   });
   const onCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -590,12 +736,15 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
         </div>
         {editRequest && (
           <div data-testid="structured-edit-request" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5">
-            <span className="text-xs font-black text-indigo-800">{text.editingCell(editRequest.label ?? editRequest.alias, editRequest.consonantLabel ?? editRequest.consonantId)}</span>
+            <span className="text-xs font-black text-indigo-800">
+              {text.editingCell(editRequest.label ?? editRequest.alias, editRequest.consonantLabel ?? editRequest.consonantId)}
+              {custom && <span data-testid="structured-edit-custom" className="mt-0.5 block text-[11px] text-indigo-600">{text.useCustomInCell(custom.id)}</span>}
+            </span>
             <span className="flex gap-2">
               <button onClick={() => { stop(); onEditCancel?.(); }} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-black text-indigo-700">{text.editCancel}</button>
               <button
                 data-testid="structured-edit-return"
-                onClick={() => { stop(); onEditReturn?.(edits[editRequest.consonantId] ?? findConsonantPreset(editRequest.consonantId)!); }}
+                onClick={() => { stop(); onEditReturn?.(custom ? clone(custom) : edits[editRequest.consonantId] ?? findConsonantPreset(editRequest.consonantId)!); }}
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-black text-white"
               >
                 {text.editReturn}
@@ -625,6 +774,26 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
                 </div>
               </div>
             ))}
+            <div data-testid="structured-custom-group" className="space-y-1.5 border-t border-slate-200 pt-3">
+              <span className="text-[10px] font-black uppercase tracking-wide text-slate-400">{text.customGroup}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {customs.map(c => (
+                  <button
+                    key={c.id}
+                    data-testid={`structured-custom-${c.id}`}
+                    onClick={() => { stop(); setConsonantId(c.id); setNameDraft(null); setNameError(null); }}
+                    className={`h-8 min-w-[2rem] rounded-lg border px-2 text-xs font-black transition-all ${consonantId === c.id ? 'border-violet-400 bg-violet-500 text-white' : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'}`}
+                  >
+                    {c.id}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button data-testid="structured-custom-new" onClick={() => createCustom(false)} className="flex h-8 items-center gap-1 rounded-lg border border-dashed border-violet-300 bg-white px-2.5 text-[11px] font-black text-violet-700 hover:bg-violet-50"><Plus size={12} /> {text.newCustom}</button>
+                <button data-testid="structured-custom-copy" onClick={() => createCustom(true)} className="flex h-8 items-center gap-1 rounded-lg border border-dashed border-violet-300 bg-white px-2.5 text-[11px] font-black text-violet-700 hover:bg-violet-50"><Copy size={12} /> {text.copyCustom} ({spec.id})</button>
+              </div>
+              <p className="text-[10px] font-bold leading-snug text-slate-400">{text.customHint}</p>
+            </div>
           </div>
 
           <div className="flex min-w-0 flex-1 flex-col gap-4">
@@ -695,22 +864,53 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
               files={files}
               consonantId={consonantId}
               spec={spec}
-              edits={edits}
+              edits={{ ...edits, ...Object.fromEntries(customs.map(c => [c.id, c])) }}
               monitorGainValue={monitorGainValue}
-              onApply={fitted => setEdits(prev => ({ ...prev, [consonantId]: clone(fitted) }))}
-              onImport={specs => setEdits(prev => ({ ...prev, ...Object.fromEntries(specs.filter(x => findConsonantPreset(x.id)).map(x => [x.id, clone(x)])) }))}
+              onApply={fitted => mutateSpec(s => { s.family = fitted.family; s.segments = clone(fitted.segments); })}
+              onImport={importSpecs}
               onBeforePlay={stop}
             />
           </div>
 
           <div className="flex w-full flex-col gap-3 xl:w-80 xl:shrink-0">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-slate-600">{text.segments} · {consonantId}{isEdited ? ` (${text.edited})` : ''}</span>
-              <button onClick={resetSpec} disabled={!isEdited} className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-black text-slate-600 disabled:opacity-40"><RotateCcw size={12} /> {text.reset}</button>
-            </div>
+            {custom ? (
+              <div data-testid="structured-custom-panel" className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
+                <label className="flex items-center justify-between gap-2 text-[10px] font-black text-violet-700">
+                  {text.customName}
+                  <input
+                    data-testid="structured-custom-name"
+                    value={nameDraft ?? custom.id}
+                    onChange={e => { setNameDraft(e.target.value); setNameError(null); }}
+                    onBlur={commitName}
+                    onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setNameDraft(null); setNameError(null); } }}
+                    className="w-32 rounded border border-violet-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-900"
+                  />
+                </label>
+                {nameError && <p data-testid="structured-custom-name-error" className="text-[10px] font-black text-rose-600">{nameError}</p>}
+                <label className="flex items-center justify-between gap-2 text-[10px] font-black text-violet-700">
+                  {text.customFamily}
+                  <select data-testid="structured-custom-family" value={custom.family} onChange={e => mutateSpec(s => { s.family = e.target.value as ConsonantFamily; })} className="rounded border border-violet-300 bg-white px-1 py-0.5 text-[11px] text-slate-900">
+                    {CONSONANT_FAMILIES.map(f => <option key={f} value={f}>{text.families[f]}</option>)}
+                  </select>
+                </label>
+                <button data-testid="structured-custom-delete" onClick={deleteCustom} className="flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[10px] font-black text-rose-600 hover:bg-rose-50"><Trash2 size={12} /> {text.deleteCustom}</button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-slate-600">{text.segments} · {consonantId}{isEdited ? ` (${text.edited})` : ''}</span>
+                <button onClick={resetSpec} disabled={!isEdited} className="flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-black text-slate-600 disabled:opacity-40"><RotateCcw size={12} /> {text.reset}</button>
+              </div>
+            )}
             {spec.segments.map((seg, index) => (
               <div key={`${consonantId}-${index}`} data-testid={`structured-segment-${seg.kind}`} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3" style={{ borderLeft: `4px solid ${SEGMENT_COLORS[seg.kind]}` }}>
-                <div className="text-xs font-black" style={{ color: SEGMENT_COLORS[seg.kind] }}>{index + 1}. {text.kinds[seg.kind]}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black" style={{ color: SEGMENT_COLORS[seg.kind] }}>{index + 1}. {text.kinds[seg.kind]}</span>
+                  <span className="flex gap-0.5">
+                    <button data-testid={`structured-seg-up-${index}`} title={text.moveUp} aria-label={text.moveUp} disabled={index === 0} onClick={() => moveSegment(index, -1)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"><ChevronUp size={14} /></button>
+                    <button data-testid={`structured-seg-down-${index}`} title={text.moveDown} aria-label={text.moveDown} disabled={index === spec.segments.length - 1} onClick={() => moveSegment(index, 1)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"><ChevronDown size={14} /></button>
+                    <button data-testid={`structured-seg-remove-${index}`} title={text.removeSegment} aria-label={text.removeSegment} disabled={spec.segments.length <= 1} onClick={() => removeSegment(index)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"><X size={14} /></button>
+                  </span>
+                </div>
                 <NumberField label={text.duration} value={seg.durationMs} min={1} onChange={v => updateSegment(index, { durationMs: Math.max(1, v) })} />
                 {!(seg.kind === 'closure' && !seg.voiceBar) && (
                   <NumberField label={text.level} value={seg.levelDb} step={0.5} onChange={v => updateSegment(index, { levelDb: v })} />
@@ -718,6 +918,12 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
                 {renderSegmentFields(seg, index)}
               </div>
             ))}
+            <div className="flex items-center gap-2">
+              <select data-testid="structured-seg-kind" value={newSegmentKind} onChange={e => setNewSegmentKind(e.target.value as SegmentKind)} className="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900">
+                {SEGMENT_KINDS.map(k => <option key={k} value={k}>{text.kinds[k]}</option>)}
+              </select>
+              <button data-testid="structured-seg-add" onClick={addSegment} disabled={spec.segments.length >= MAX_CONSONANT_SEGMENTS} className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-black text-slate-700 hover:bg-slate-50 disabled:opacity-40"><Plus size={14} /> {text.addSegment}</button>
+            </div>
           </div>
         </div>
       </div>

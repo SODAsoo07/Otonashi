@@ -6,3 +6,4 @@ export * from './types.js';
 export * from './vowels.js';
 export * from './fit.js';
 export * from './measure.js';
+export * from './custom.js';

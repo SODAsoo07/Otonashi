@@ -27,6 +27,11 @@ if (!pack) {
   process.exit(1);
 }
 
+// Custom consonants (names that are not presets) stay in the app; only presets are baked.
+const customs = pack.consonants.filter(c => !BASE_JAPANESE_CONSONANTS.some(b => b.id === c.id));
+if (customs.length) console.warn(`skipped ${customs.length} custom consonant(s): ${customs.map(c => c.id).join(', ')}`);
+pack.consonants = pack.consonants.filter(c => !customs.includes(c));
+
 const problems = [];
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 for (const spec of pack.consonants) {
