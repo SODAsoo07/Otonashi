@@ -66,6 +66,13 @@ export const KOREAN_VOWELS: VowelSpelling[] = [
   { jamo: 'ㅢ', roman: 'eui', tail: 'i', glide: 'eu' },
 ];
 
+/** A Korean vowel spelling (KOREAN_VOWELS roman) as the engine sings it, or null if unknown. */
+export function koreanVowelFields(roman: string): { vowel: JapaneseVowel; formants: VowelFormants; glide?: VowelFormants; korean: KoreanVowel } | null {
+  const v = KOREAN_VOWELS.find(x => x.roman === roman);
+  if (!v) return null;
+  return { vowel: NEAREST_JA[v.tail], formants: KOREAN_VOWEL_FORMANTS[v.tail], glide: v.glide ? GLIDE_FORMANTS[v.glide] : undefined, korean: v.tail };
+}
+
 // Korean consonants built from the bank's (tuned) Japanese presets: lenis stops with a moderate
 // breathy release, aspirated ones with a long strong one, tense ones with a longer closure, a
 // sharp burst and almost none.

@@ -34,7 +34,9 @@ const HELP_TEXT = {
       consonant: {
         title: '자모음 합성기',
         items: [
-          '모음 파일 하나와 자음 파일 여러 개를 시간축에 겹쳐 CV 소리 하나로 합칩니다.',
+          '엔진 합성: 모음 파일과 자음(생성기 프리셋·커스텀 자음, 또는 아무 녹음 파일)을 간편 모드 엔진으로 이어 붙입니다. 모음은 일본어 5개, 한국어 17개(이중모음 포함), 직접 만든 커스텀 모음(F1–F2 판과 F1–F3 슬라이더) 중에서 고릅니다.',
+          '엔진 합성에서 모음을 "파일 그대로"로 두면 모음 파일을 무음만 잘라 녹음된 그대로 쓰고, 녹음 자음과 함께 쓰면 두 파일을 원래 크기 비율대로 이음새 겹침만큼 겹쳐 잇습니다.',
+          '수동 믹스: 모음 파일 하나와 자음 파일 여러 개를 시간축에 겹쳐 CV 소리 하나로 합칩니다.',
           '이동 모드에서는 파형을 끌어 시작 위치(오프셋)를 맞추고, 볼륨 모드에서는 트랙마다 볼륨 곡선을 그립니다. 늘이기로 길이를 바꿉니다.',
           '무성/유성 자음 프리셋으로 오프셋과 볼륨 곡선을 한 번에 넣고, 마스터 EQ로 톤을 정리합니다.',
         ],
@@ -104,7 +106,9 @@ const HELP_TEXT = {
       consonant: {
         title: 'C-V Mixer',
         items: [
-          'Layers one vowel file and several consonant files on a timeline into one CV sound.',
+          'Engine mode: joins a vowel file and a consonant (a generator preset or custom consonant, or any recording) with the easy-mode engine. The vowel is one of 5 Japanese, 17 Korean (diphthongs included) or your own custom vowels (an F1-F2 chart and F1-F3 sliders).',
+          'With the vowel set to "File as is", the vowel file is only trimmed of silence and used as recorded; with a recorded consonant, the two files keep their level ratio and overlap by the join length.',
+          'Manual mix: layers one vowel file and several consonant files on a timeline into one CV sound.',
           'In move mode, drag a waveform to set its offset; in volume mode, draw a volume curve per track. Stretch changes the length.',
           'Voiced/unvoiced presets set offsets and volume curves in one go, and the master EQ shapes the tone.',
         ],
@@ -174,7 +178,9 @@ const HELP_TEXT = {
       consonant: {
         title: 'C-V ミキサー',
         items: [
-          '母音ファイル1つと子音ファイル複数をタイムラインに重ね、1つの CV の音にまとめます。',
+          'エンジン合成: 母音ファイルと子音 (生成器のプリセット・カスタム子音、または任意の録音ファイル) を簡単モードのエンジンでつなぎます。母音は日本語5つ、韓国語17個 (二重母音を含む)、自作のカスタム母音 (F1-F2 図と F1-F3 スライダー) から選びます。',
+          '母音を「ファイルそのまま」にすると、母音ファイルは無音を切るだけで録音のまま使い、録音の子音と合わせると2つのファイルを元の音量比のまま、つなぎ目の重なりの長さだけ重ねてつなぎます。',
+          '手動ミックス: 母音ファイル1つと子音ファイル複数をタイムラインに重ね、1つの CV の音にまとめます。',
           '移動モードでは波形をドラッグして開始位置 (オフセット) を合わせ、音量モードではトラックごとに音量カーブを描きます。伸縮で長さを変えます。',
           '無声/有声プリセットでオフセットと音量カーブを一度に入れ、マスター EQ でトーンを整えます。',
         ],

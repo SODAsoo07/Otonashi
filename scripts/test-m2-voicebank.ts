@@ -46,6 +46,11 @@ import {
   renderCvSynth,
   placeOfConsonant,
   prepareConsonantClip,
+  prepareVowelRecording,
+  customVowelFormants,
+  nearestJapaneseVowel,
+  sanitizeCustomVowel,
+  koreanVowelFields,
   newSegment,
   type CvSynthSettings,
 } from '../packages/engine-renderer/src/index.js';
@@ -932,6 +937,60 @@ console.log('C-V synth with a recorded consonant (any file)');
   const tailRms = (y: Float32Array, end: number) => rmsDb(y.subarray(end - 220, end));
   check(tailRms(smooth.samples, sc.end - 1323) > -200 && smooth.samples.every(Number.isFinite), 'a 30 ms crossfade into the vowel renders');
   check(renderCvSynth(p, { ...base, place: 'none' }).samples.some((y, i) => y !== r.samples[i]), 'the place still shapes the vowel after a clip');
+}
+
+console.log('C-V synth: Korean, custom and recorded vowels');
+{
+  const p = prepareTandoku(cup, undefined, { ...settings, targetHz: 261.63 });
+  const base: CvSynthSettings = { consonant: findConsonantPreset('k')!, place: 'auto', vowel: 'a', level: 3, targetHz: 261.63, seed: 5, vowelMs: 400 };
+  const sr = p.vowelSource.sampleRate;
+  const rmsDb = (y: Float32Array) => 10 * Math.log10(y.reduce((a, v) => a + v * v, 0) / Math.max(1, y.length) + 1e-20);
+
+  // Korean: ㅓ is its own vowel (not the nearest Japanese o), ㅑ glides from y.
+  const eo = koreanVowelFields('eo')!;
+  check(eo.vowel === 'o' && eo.korean === 'eo' && eo.formants.f1 === KOREAN_VOWEL_FORMANTS.eo.f1 && !eo.glide, 'ㅓ: Korean formants, nearest Japanese o for the transition');
+  check(!!koreanVowelFields('ya')?.glide && koreanVowelFields('zz') === null, 'ㅑ has a glide; unknown spellings give null');
+  const ko = renderCvSynth(p, { ...base, vowel: eo.vowel, vowelFormants: eo.formants, koreanVowel: eo.korean, vowelLabel: 'ㅓ' });
+  const jo = renderCvSynth(p, { ...base, vowel: 'o' });
+  check(ko.phonemes.some(x => x.kind === 'vowel' && x.label === 'ㅓ'), `the vowel is labelled with its own name (${ko.phonemes.map(x => x.label).join(' ')})`);
+  const v0 = ko.phonemes.find(x => x.kind === 'vowel')!;
+  check(ko.samples.length === jo.samples.length && ko.samples.slice(v0.start + 4410, v0.start + 8820).some((y, i) => Math.abs(y - jo.samples[v0.start + 4410 + i]) > 1e-3), 'ㅓ sounds different from Japanese o');
+  const ya = koreanVowelFields('ya')!;
+  const withGlide = renderCvSynth(p, { ...base, consonant: null, vowel: ya.vowel, vowelFormants: ya.formants, vowelGlide: ya.glide, koreanVowel: ya.korean });
+  const plainA = renderCvSynth(p, { ...base, consonant: null, vowel: ya.vowel, vowelFormants: ya.formants, koreanVowel: ya.korean });
+  const g0 = withGlide.phonemes.find(x => x.kind === 'vowel')!.start;
+  check(withGlide.samples.slice(g0, g0 + 2205).some((y, i) => Math.abs(y - plainA.samples[g0 + i]) > 1e-3), 'ㅑ starts from its glide');
+
+  // Custom vowels: formants clamped and ordered, nearest Japanese vowel picked, rendered.
+  const cf = customVowelFormants({ f1: 2000, f2: 100, f3: 100 });
+  check(cf.f1 === 1200 && cf.f2 > cf.f1 && cf.f3 > cf.f2 && cf.f4 > cf.f3 && cf.f5 > cf.f4, `custom formants kept in order (${cf.f1}/${cf.f2}/${cf.f3}/${cf.f4})`);
+  check(nearestJapaneseVowel({ f1: 310, f2: 2250 }) === 'i' && nearestJapaneseVowel({ f1: 700, f2: 1150 }) === 'a' && nearestJapaneseVowel({ f1: 470, f2: 880 }) === 'o', 'nearest Japanese vowel');
+  check(sanitizeCustomVowel({ id: ' ae ', f1: 'x', f2: 99999 })?.f2 === 3200 && sanitizeCustomVowel({ id: ' ae ' })?.id === 'ae' && sanitizeCustomVowel({ f1: 500 }) === null, 'stored custom vowels are sanitized');
+  const ae = customVowelFormants({ f1: 690, f2: 1660, f3: 2490 });
+  const custom = renderCvSynth(p, { ...base, vowel: nearestJapaneseVowel(ae), vowelFormants: ae, vowelLabel: 'ae' });
+  check(custom.samples.every(Number.isFinite) && custom.phonemes.some(x => x.label === 'ae'), 'a custom vowel renders');
+
+  // The vowel file as recorded, after a spec consonant and after a recorded one.
+  const rec = prepareVowelRecording(cup);
+  const a = analyzeSource(cup.samples, cup.sampleRate);
+  check(rec.length > 0 && rec.length < cup.samples.length * (44100 / cup.sampleRate) + 10, `recorded vowel trimmed (${((rec.length / 44100) * 1000).toFixed(0)} ms)`);
+  const steady = rec.subarray(Math.round(rec.length * 0.4), Math.round(rec.length * 0.6));
+  check(Math.abs(rmsDb(steady) - DEFAULT_TANDOKU_SETTINGS.vowelRmsDb) < 3, `its steady part sits near the vowel level (${rmsDb(steady).toFixed(1)} dB)`);
+  const asIs = renderCvSynth(p, { ...base, vowelRecording: rec, joinMs: 10 });
+  const av = asIs.phonemes.find(x => x.kind === 'vowel')!;
+  const ac = asIs.phonemes.find(x => x.kind === 'consonant')!;
+  // Boundaries start a vowel where its join ends; the recording itself starts joinMs earlier.
+  const join = Math.round(0.01 * sr);
+  check(av.end - av.start === rec.length - join && av.start === ac.end && ac.label === 'k', `the vowel is the recording's length (${av.end - av.start} + ${join} join vs ${rec.length} samples), after k`);
+  // Past the join the vowel is the recording itself (times the output gain).
+  const recAt = av.start - join;
+  check([0.1, 0.3, 0.6].every(f => { const i = Math.round(rec.length * f); return Math.abs(asIs.samples[recAt + i] - rec[i] * asIs.gain) < 1e-4; }), 'the recorded vowel is used as it is');
+  const clip = prepareConsonantClip({ samples: cup.samples.subarray(a.stableStart, a.stableStart + Math.round(0.05 * cup.sampleRate)), sampleRate: cup.sampleRate }, cup);
+  const both = renderCvSynth(p, { ...base, consonant: null, consonantClip: clip, clipLabel: 'c', vowelRecording: rec, vowelLabel: 'v', joinMs: 20 });
+  const bc = both.phonemes.find(x => x.kind === 'consonant')!;
+  const bv = both.phonemes.find(x => x.kind === 'vowel')!;
+  check(bc.label === 'c' && bv.label === 'v' && bv.start === bc.end && bv.end - bv.start === rec.length - Math.round(0.02 * sr), `two recordings joined over 20 ms (vowel ${bv.end - bv.start} + 20 ms = ${rec.length} samples)`);
+  check(both.samples.every(Number.isFinite), 'renders without NaN');
 }
 
 if (failures > 0) {

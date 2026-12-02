@@ -267,12 +267,17 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
  */
 export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings, baked?: BakedEntry): RenderedEntry {
   if (baked) return { entry, samples: baked.samples.slice(), phonemes: baked.phonemes.map(p => ({ ...p })) };
+  return renderTandokuLine(prepared, entry, settings, tandokuLine(entry, settings));
+}
+
+/** renderTandokuEntry with the cell's line changed by the caller (e.g. a recorded vowel put in). */
+export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry, settings: TandokuSettings, line: Phoneme[]): RenderedEntry {
   // Japanese cells keep their seeds; others (not in that list) take one from the alias.
   const jaIndex = JAPANESE_TANDOKU.findIndex(e => e.alias === entry.alias);
   const index = jaIndex >= 0 ? jaIndex : [...entry.alias].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 100003;
   const o = settings.overrides[entry.alias] ?? {};
   const seed = o.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
-  const r = renderPhonemeSequence(tandokuLine(entry, settings), {
+  const r = renderPhonemeSequence(line, {
     vowelSource: prepared.vowelSource,
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,

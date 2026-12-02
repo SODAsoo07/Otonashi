@@ -23,7 +23,8 @@ export type Phoneme =
    * `formants`: the vowel's own (another language's vowel; tract edits then don't apply);
    * `glide`: a diphthong's starting formants, glided from as from a previous vowel.
    */
-  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract; formants?: VowelFormants; glide?: VowelFormants; korean?: KoreanVowel }
+  /** `recording`: a recorded vowel (source rate, level set) used as is; `ms` and the shaping are then ignored. */
+  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract; formants?: VowelFormants; glide?: VowelFormants; korean?: KoreanVowel; recording?: Float32Array }
   /** Moraic nasal ん: a sustained nasal murmur on the vowel source. */
   | { kind: 'moraic-nasal'; ms: number };
 
@@ -143,6 +144,8 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : scaleF(JAPANESE_VOWEL_FORMANTS.a), f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb + (ctx.consonantLevelDb ?? 0), seed,
       }, { noise: ctx.consonantNoise ?? (ctx.materialNoise ? rotatedNoise(ctx.materialNoise, seed) : undefined), voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx);
+      // Into a recorded vowel: the consonant's end fades over the join.
+      if (next?.kind === 'vowel' && next.recording) crossfadeOut(r.samples, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
       pieces.push({ samples: r.samples, overlap: 0, label: ph.id, kind: 'consonant' });
       return;
     }
@@ -161,8 +164,17 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     }
     const afterConsonant = prev?.kind === 'consonant';
     // After a recorded clip the vowel fades in over the clip's crossfade.
-    const clipJoinMs = prev?.kind === 'consonant' && prev.clip ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0;
+    const clipJoinMs = prev?.kind === 'consonant' && (prev.clip || ph.recording) ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0;
     const consonantOverlapMs = clipJoinMs || OVERLAP_MS;
+    if (ph.recording) {
+      // A recorded vowel as it is: faded in over the join (or briefly, alone), faded out at its end.
+      const x = ph.recording.slice();
+      if (afterConsonant) crossfadeIn(x, ms(consonantOverlapMs));
+      else crossfadeIn(x, ms(OVERLAP_MS));
+      crossfadeOut(x, ms(OVERLAP_MS));
+      pieces.push({ samples: x, overlap: afterConsonant ? ms(consonantOverlapMs) : 0, label: ph.vowel, kind: 'vowel' });
+      return;
+    }
     const locus = afterConsonant ? consonantLocus(prev.id, ph.vowel) : null;
     // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
     // closure cuts the vowel short; another vowel or ん crossfades into it (VV).

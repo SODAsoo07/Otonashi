@@ -3,17 +3,20 @@
  * phoneme-sequence render as an easy-mode cell, so the consonant follows the vowel, the vowel's
  * formants start from the consonant's place, and level and length are matched to the material.
  * The consonant is any spec (a preset, an edited preset, a custom one) or a recorded clip
- * (any file), which is used as recorded and crossfaded into the engine's vowel.
+ * (any file), which is used as recorded and crossfaded into the engine's vowel. The vowel is a
+ * Japanese one, a Korean one (with its glide), a custom one (the user's formants), or the vowel
+ * file itself as recorded.
  */
-import type { ConsonantSpec } from '../consonant/types.js';
-import type { JapaneseVowel } from '../consonant/vowels.js';
+import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
+import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { wsolaStretch } from '../pitchShift.js';
 import { UTAU_SAMPLE_RATE, resamplePcm } from '../utauPcm.js';
 import { analyzeSource } from './analysis.js';
-import { DEFAULT_TANDOKU_SETTINGS, renderTandokuEntry, type MonoSource, type PreparedTandoku, type TandokuSettings } from './build.js';
+import { DEFAULT_TANDOKU_SETTINGS, renderTandokuLine, tandokuLine, type MonoSource, type PreparedTandoku, type TandokuSettings } from './build.js';
 import type { VowelMode } from './vowel.js';
 import type { TandokuEntry } from './japanese.js';
-import { consonantLocus, renderPhonemeSequence, type PhonemeBoundary } from './sequence.js';
+import type { KoreanVowel } from './korean.js';
+import { consonantLocus, renderPhonemeSequence, type Phoneme, type PhonemeBoundary } from './sequence.js';
 
 /** Where the consonant is made: sets the vowel's formant transition out of it. */
 export type ConsonantPlace = 'auto' | 'labial' | 'alveolar' | 'velar' | 'palatal' | 'none';
@@ -41,7 +44,16 @@ export interface CvSynthSettings {
   /** The clip's crossfade into the vowel, ms (default 5). */
   joinMs?: number;
   place: ConsonantPlace;
+  /** The Japanese vowel, or the nearest one to the vowel below (it picks the CV transition). */
   vowel: JapaneseVowel;
+  /** The vowel's own formants (a Korean or custom vowel), a diphthong's start, the Korean monophthong. */
+  vowelFormants?: VowelFormants;
+  vowelGlide?: VowelFormants;
+  koreanVowel?: KoreanVowel;
+  /** Name shown for the vowel in the boundaries (default the Japanese vowel). */
+  vowelLabel?: string;
+  /** The vowel file as recorded (see prepareVowelRecording), used instead of the engine's vowel. */
+  vowelRecording?: Float32Array;
   /** Vowel strength 0..5 and material strength 0..5 (missing = 5 - level), as in easy mode. */
   level: number;
   material?: number;
@@ -91,6 +103,51 @@ export function prepareConsonantClip(clip: MonoSource, vowel: MonoSource, vowelR
   return trimmed;
 }
 
+/** The vowel file used as recorded: at the bank rate, silence trimmed, its steady part at `vowelRmsDb`. */
+export function prepareVowelRecording(vowel: MonoSource, vowelRmsDb = DEFAULT_TANDOKU_SETTINGS.vowelRmsDb): Float32Array {
+  return prepareConsonantClip(vowel, vowel, vowelRmsDb);
+}
+
+/** A user-made vowel: a name and its first three formants (Hz). */
+export interface CustomVowel {
+  id: string;
+  f1: number;
+  f2: number;
+  f3: number;
+}
+
+export const CUSTOM_VOWEL_RANGE = { f1: [150, 1200], f2: [500, 3200], f3: [1500, 4200] } as const;
+const clampTo = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v));
+
+/** The full formant set the renderer uses for a custom vowel (upper formants and bandwidths as the presets'). */
+export function customVowelFormants(v: Pick<CustomVowel, 'f1' | 'f2' | 'f3'>): VowelFormants {
+  const f1 = clampTo(v.f1, CUSTOM_VOWEL_RANGE.f1);
+  const f2 = Math.max(f1 + 100, clampTo(v.f2, CUSTOM_VOWEL_RANGE.f2));
+  const f3 = Math.max(f2 + 200, clampTo(v.f3, CUSTOM_VOWEL_RANGE.f3));
+  const f4 = Math.max(3500, f3 + 500);
+  return { ...JAPANESE_VOWEL_FORMANTS.a, f1, f2, f3, f4, f5: Math.max(4500, f4 + 800) };
+}
+
+/** The Japanese vowel closest to these formants (log F1/F2 distance). */
+export function nearestJapaneseVowel(f: Pick<VowelFormants, 'f1' | 'f2'>): JapaneseVowel {
+  let best: JapaneseVowel = 'a';
+  let bestD = Infinity;
+  for (const [v, r] of Object.entries(JAPANESE_VOWEL_FORMANTS) as Array<[JapaneseVowel, VowelFormants]>) {
+    const d = Math.log(f.f1 / r.f1) ** 2 + Math.log(f.f2 / r.f2) ** 2;
+    if (d < bestD) { best = v; bestD = d; }
+  }
+  return best;
+}
+
+/** A well-formed custom vowel read from storage, or null. */
+export function sanitizeCustomVowel(value: unknown): CustomVowel | null {
+  if (!value || typeof value !== 'object') return null;
+  const c = value as Record<string, unknown>;
+  if (typeof c.id !== 'string' || !c.id.trim()) return null;
+  const n = (x: unknown, fallback: number, r: readonly [number, number]) => clampTo(typeof x === 'number' && Number.isFinite(x) ? x : fallback, r);
+  return { id: c.id.trim().slice(0, 32), f1: n(c.f1, 600, CUSTOM_VOWEL_RANGE.f1), f2: n(c.f2, 1500, CUSTOM_VOWEL_RANGE.f2), f3: n(c.f3, 2600, CUSTOM_VOWEL_RANGE.f3) };
+}
+
 /** The engine settings prepareTandoku needs for this synth (pitch, source handling). */
 export function cvSynthTandokuSettings(s: CvSynthSettings): TandokuSettings {
   return {
@@ -120,9 +177,10 @@ export function renderCvSynth(prepared: PreparedTandoku, s: CvSynthSettings): Cv
   const gain = peak > 1e-9 ? Math.pow(10, -1 / 20) / peak : 1;
   const samples = new Float32Array(r.samples.length);
   for (let i = 0; i < samples.length; i++) samples[i] = r.samples[i] * gain;
-  // Boundaries are labelled with the consonant's own name.
+  // Boundaries are labelled with the consonant's and the vowel's own names.
   const name = s.consonantClip?.length ? s.clipLabel ?? 'C' : s.consonant?.id;
-  const phonemes = r.phonemes.map(p => (p.kind === 'consonant' && name ? { ...p, label: name } : p));
+  const phonemes = r.phonemes.map(p =>
+    p.kind === 'consonant' && name ? { ...p, label: name } : p.kind === 'vowel' && s.vowelLabel ? { ...p, label: s.vowelLabel } : p);
   return { samples, sampleRate: prepared.vowelSource.sampleRate, phonemes, gain };
 }
 
@@ -135,8 +193,19 @@ function placeId(place: Exclude<ConsonantPlace, 'auto'>, name: string): string {
 function renderSpecCv(prepared: PreparedTandoku, s: CvSynthSettings) {
   const place = s.consonant ? (s.place === 'auto' ? placeOfConsonant(s.consonant.id) : s.place) : 'none';
   const id = s.consonant ? placeId(place, s.consonant.id) : null;
-  const entry: TandokuEntry = { alias: ALIAS, roman: ALIAS, consonant: id, vowel: s.vowel, row: ALIAS };
-  return renderTandokuEntry(prepared, entry, cvSynthTandokuSettings(s));
+  const entry: TandokuEntry = {
+    alias: ALIAS, roman: ALIAS, consonant: id, vowel: s.vowel, row: ALIAS,
+    formants: s.vowelFormants, glide: s.vowelGlide, korean: s.koreanVowel,
+  };
+  const t = cvSynthTandokuSettings(s);
+  return renderTandokuLine(prepared, entry, t, withRecordedVowel(tandokuLine(entry, t), s));
+}
+
+/** The vowel file as recorded in place of the engine's vowel (joined over joinMs). */
+function withRecordedVowel(line: Phoneme[], s: CvSynthSettings): Phoneme[] {
+  const rec = s.vowelRecording;
+  if (!rec?.length) return line;
+  return line.map(p => p.kind === 'vowel' ? { ...p, recording: rec } : p.kind === 'consonant' ? { ...p, joinMs: s.joinMs } : p);
 }
 
 /** The clip as recorded (length and level adjustable), then the engine's vowel. */
@@ -149,12 +218,12 @@ function renderClipCv(prepared: PreparedTandoku, s: CvSynthSettings, source: Flo
   const g = Math.pow(10, (s.consonantGainDb ?? 0) / 20);
   if (g !== 1) clip = clip.map(v => v * g);
   const place = s.place === 'auto' ? 'none' : s.place;
-  return renderPhonemeSequence([
+  return renderPhonemeSequence(withRecordedVowel([
     { kind: 'rest', ms: t.leadMs },
     { kind: 'consonant', id: placeId(place, '~clip'), clip, joinMs: s.joinMs },
-    { kind: 'vowel', vowel: s.vowel, ms: t.vowelMs },
+    { kind: 'vowel', vowel: s.vowel, ms: t.vowelMs, formants: s.vowelFormants, glide: s.vowelGlide, korean: s.koreanVowel },
     { kind: 'rest', ms: t.tailMs },
-  ], {
+  ], s), {
     vowelSource: prepared.vowelSource,
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,
