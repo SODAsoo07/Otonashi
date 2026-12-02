@@ -2,6 +2,7 @@ import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels
 import type { VowelFormants } from '../consonant/types.js';
 import { interpolateKeyframes, type KeyframeInterpolation } from '../keyframes.js';
 import { TRACT_VOWEL_PRESETS, tractFormants, tractNasalLowpassHz, type TractShape } from '../tract.js';
+import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
  * A bank cell's vowel as tract-tab parameters (articulator tracks plus the formant scale), so it
@@ -112,15 +113,57 @@ export function cellTractFormantsAt(tract: CellTract, vowel: JapaneseVowel): For
   };
 }
 
-/** Whether a tract is still the vowel's untouched default (then a cell keeps no tract). */
+/**
+ * Whether two tracts sound the same: equal shape and formant scale at every 5 ms from 0.5 s
+ * before the vowel to 3 s into it (a timeline round trip redraws keys, so keys are not compared).
+ */
+export function sameCellTract(a: CellTract, b: CellTract): boolean {
+  for (let ms = -500; ms <= 3000; ms += 5) {
+    const x = cellTractAt(a, ms);
+    const y = cellTractAt(b, ms);
+    if (Math.abs(x.gender - y.gender) > 1e-4) return false;
+    for (const k of Object.keys(x.shape) as Array<keyof TractShape>) if (Math.abs(x.shape[k] - y.shape[k]) > 1e-4) return false;
+  }
+  return true;
+}
+
+/** Whether a tract is still the vowel's untouched preset (then nothing needs keeping). */
 export function isDefaultCellTract(tract: CellTract, vowel: JapaneseVowel): boolean {
-  const d = defaultCellTract(vowel);
-  return CELL_TRACT_TRACK_IDS.every(id => {
-    const a = tract.tracks[id]?.points ?? [];
-    const b = d.tracks[id].points;
-    const va = new Set(a.map(p => Math.round(p.v * 1e4)));
-    return va.size === 1 && va.has(Math.round(b[0].v * 1e4));
+  return sameCellTract(tract, defaultCellTract(vowel));
+}
+
+export interface LiveVowelOptions {
+  level: number;
+  material?: number;
+  rmsDb: number;
+  mode?: VowelMode;
+  /** Loop length, ms (default 400). */
+  ms?: number;
+}
+
+/**
+ * A short, seamlessly looping steady vowel for one tract shape: the tract tab's live sound while
+ * the articulators are dragged during a cell / bank-vowel edit (the bank's engine, no consonant).
+ */
+export function renderLiveTractVowel(source: PreparedVowelSource, vowel: JapaneseVowel, shape: TractShape, gender: number, o: LiveVowelOptions): Float32Array {
+  const sr = source.sampleRate;
+  const loopMs = o.ms ?? 400;
+  const xfade = Math.round(sr * 0.03);
+  const base = JAPANESE_VOWEL_FORMANTS[vowel];
+  const at = { formants: tractVowelFormants(shape, gender, base), lowpassHz: shape.nasal > 0.001 ? tractNasalLowpassHz(shape.nasal, gender) : null };
+  const raw = renderVowel(source, {
+    durationMs: loopMs + 60 + (xfade / sr) * 1000, formants: at.formants, formantsAt: () => at, level: o.level, material: o.material,
+    withAttack: false, fadeInMs: 0, fadeOutMs: 0, loopOffset: 0, rmsDb: o.rmsDb, mode: o.mode,
   });
+  // Skip the first 60 ms (filters settling), then fold the tail over the head so the loop has no seam.
+  const from = Math.round(sr * 0.06);
+  const n = Math.round(sr * loopMs / 1000);
+  const out = raw.slice(from, from + n);
+  for (let i = 0; i < xfade && from + n + i < raw.length; i++) {
+    const w = i / xfade;
+    out[i] = out[i] * w + raw[from + n + i] * (1 - w);
+  }
+  return out;
 }
 
 /** A tract-tab timeline track as far as a cell needs it (the tab's AdvTrack fits it). */

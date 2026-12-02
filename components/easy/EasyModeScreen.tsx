@@ -23,7 +23,8 @@ import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyRecipe, type TractCellEditRequest } from './recipe';
-import { defaultCellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
+import { defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
+import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
 const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length };
@@ -67,6 +68,9 @@ const TEXT = {
     materialHint: '포먼트를 입히는 바탕에 소재를 얼마나 남길지. 5는 소재 위주, 0은 소재 45%에 성대 음을 섞습니다. 모음 강도를 올리면 모음이 들리도록 5에서도 성대 음의 배음을 조금 깔아 줍니다(모음 강도 5에서 0일 때의 30%). 높을수록 파열음(か·た·ぱ)에도 소재의 어택이 섞입니다. 모음 강도가 0이면 모음에는 차이가 거의 없습니다.',
     materialLinked: '자동',
     materialUnlink: '모음 강도에 연동',
+    vowelShapes: '모음 모양 (음원 전체)',
+    vowelShapesHint: '성도 탭에서 혀·입술로 모음 모양을 바꿉니다. 이 모음을 부르는 모든 칸과 CVVC·연속음 줄에 쓰입니다. 칸에서 따로 편집한 모음은 그 칸의 것이 쓰입니다.',
+    vowelShapeEdited: '편집됨',
     format: '형식',
     formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
@@ -155,6 +159,9 @@ const TEXT = {
     materialHint: 'How much of the material the formants shape. 5 = mostly the material, 0 = 45% material mixed with a glottal voice. As the vowel strength rises, some glottal harmonics are laid under it even at 5 so the vowels are heard (30% of what 0 gives, at vowel strength 5). Higher also puts the material’s attack into the stops (か·た·ぱ). At vowel strength 0 the vowels barely change.',
     materialLinked: 'auto',
     materialUnlink: 'Link to vowel strength',
+    vowelShapes: 'Vowel shapes (whole bank)',
+    vowelShapesHint: 'Reshape a vowel with the tongue and lips in the tract tab. Used by every cell and CVVC / VCV line that sings it; a cell with its own vowel edit keeps its own.',
+    vowelShapeEdited: 'edited',
     format: 'Format',
     formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
@@ -243,6 +250,9 @@ const TEXT = {
     materialHint: 'フォルマントをかける土台に素材をどれだけ残すか。5 は素材中心、0 は素材 45% に声帯音を混ぜます。母音の強さを上げると、母音が聞こえるよう 5 でも声帯音の倍音を少し敷きます (母音の強さ 5 で 0 のときの 30%)。高いほど破裂音 (か·た·ぱ) にも素材のアタックが混ざります。母音の強さが 0 なら母音はほぼ変わりません。',
     materialLinked: '自動',
     materialUnlink: '母音の強さに連動',
+    vowelShapes: '母音の形 (音源全体)',
+    vowelShapesHint: '声道タブで舌・唇を使って母音の形を変えます。この母音を歌うすべてのマスと CVVC・連続音の行に使われます。マスで個別に編集した母音はそのマスのものが使われます。',
+    vowelShapeEdited: '編集済み',
     format: '形式',
     formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
@@ -381,6 +391,36 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   const vowelFile = files.find(f => f.id === recipe.vowelSourceId) ?? null;
   const consonantFile = files.find(f => f.id === recipe.consonantSourceId) ?? null;
+
+  /** Live sound for the tract tab: a looping steady vowel for one shape, through this bank's engine. */
+  const liveVowel = useCallback((vowel: JapaneseVowel) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => ({
+    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender, { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }) : new Float32Array(1),
+    sampleRate: UTAU_SAMPLE_RATE,
+  }), [prepared, settings.material, settings.vowelRmsDb, settings.vowelMode]);
+
+  /** Opens a bank vowel's shape (every cell and line that sings it) in the tract tab. */
+  const openVowelInTract = (vowel: JapaneseVowel) => {
+    if (!prepared || !onOpenInTract) return;
+    const entry = JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowel)!;
+    const base = settings;
+    onOpenInTract({
+      target: 'vowel',
+      alias: entry.alias,
+      vowel,
+      tract: base.vowelTracts?.[vowel] ?? defaultCellTract(vowel),
+      base: defaultCellTract(vowel),
+      level: base.overrides[entry.alias]?.level ?? base.level,
+      // Previewed on the vowel's own cell, without any edit of that cell's own vowel.
+      render: (tract: CellTract, level: number) => {
+        const { tract: _own, ...own } = base.overrides[entry.alias] ?? {};
+        const st = { ...base, vowelTracts: { ...base.vowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } };
+        const r = renderTandokuEntry(prepared, entry, st);
+        const v = r.phonemes.find(ph => ph.kind === 'vowel');
+        return { samples: r.samples, sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: (v?.start ?? 0) / UTAU_SAMPLE_RATE };
+      },
+      live: liveVowel(vowel),
+    });
+  };
 
   const setSettings = useCallback((patch: Partial<TandokuSettings>) => {
     onRecipeChange({ ...recipe, settings: { ...recipe.settings, ...patch } });
@@ -713,6 +753,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
+          {onOpenInTract && (
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+              <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
+              <div className="grid grid-cols-5 gap-1.5">
+                {(['a', 'i', 'u', 'e', 'o'] as const).map(v => {
+                  const kana = JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
+                  const edited = !!settings.vowelTracts?.[v];
+                  return (
+                    <button
+                      key={v}
+                      data-testid={`easy-vowel-shape-${v}`}
+                      disabled={!prepared}
+                      onClick={() => openVowelInTract(v)}
+                      className={`rounded-lg border py-1.5 text-xs font-black disabled:opacity-40 ${edited ? 'border-orange-300 bg-orange-50 text-orange-700' : 'border-slate-300 bg-white text-slate-700'}`}
+                    >
+                      {kana}{edited && <span className="block text-[9px]">{text.vowelShapeEdited}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] font-bold leading-snug text-slate-400">{text.vowelShapesHint}</p>
+              {settings.vowelTracts && Object.keys(settings.vowelTracts).length > 0 && (
+                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings({ vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
               <span className="text-[11px] font-black text-slate-500">{text.pitch}</span>
@@ -939,11 +1006,15 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   onClick={() => {
                     const entry = selectedEntry;
                     const base = settings;
+                    const bankShape = base.vowelTracts?.[entry.vowel!] ?? defaultCellTract(entry.vowel!);
                     onOpenInTract({
+                      target: 'cell',
                       alias: entry.alias,
                       vowel: entry.vowel!,
-                      tract: o.tract ?? defaultCellTract(entry.vowel!),
+                      tract: o.tract ?? bankShape,
+                      base: bankShape,
                       level: o.level ?? base.level,
+                      live: liveVowel(entry.vowel!),
                       render: (tract, level) => {
                         const own = base.overrides[entry.alias] ?? {};
                         const st = { ...base, overrides: { ...base.overrides, [entry.alias]: { ...own, tract, level } } };

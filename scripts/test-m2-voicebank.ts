@@ -31,6 +31,11 @@ import {
   tractVowelFormants,
   fromCellTract,
   toCellTract,
+  sameCellTract,
+  renderLiveTractVowel,
+  buildCvvcVoicebank,
+  cvvcReclist,
+  renderCvvcLine,
   type CellTract,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -623,6 +628,57 @@ console.log('vowels edited in the tract tab (cell tract)');
   check(same && shown.find(t => t.id === 'pitch')!.points[0].v === 0.5, 'tract-tab timeline round trip keeps the keys (times relative to the vowel start) and leaves other tracks alone');
   const flatBack = toCellTract(fromCellTract(defaultCellTract('e'), tracks, dur, vowelStart), dur, vowelStart);
   check(isDefaultCellTract(flatBack, 'e') && !isDefaultCellTract(glide, 'a'), 'an untouched vowel comes back as untouched (the cell keeps no tract)');
+}
+
+console.log('bank-wide vowel shapes (CVVC / VCV lines) and the live sound');
+{
+  const st: TandokuSettings = { ...settings, level: 5 };
+  const p = prepareTandoku(cup, undefined, st);
+  const I = TRACT_VOWEL_PRESETS.I;
+  const aAsI = defaultCellTract('a');
+  for (const [id, v] of [['tongueX', I.x], ['tongueY', I.y], ['lips', I.lips], ['lipLen', I.lipLen], ['throat', I.throat]] as const) aAsI.tracks[id] = { points: [{ ms: 0, v }], interpolation: 'curve' };
+  const shaped: TandokuSettings = { ...st, vowelTracts: { a: aAsI } };
+  const steady = (samples: Float32Array, start: number) => spectrumFeatures(samples.subarray(start + Math.round(0.2 * 44100), start + Math.round(0.3 * 44100)), 44100);
+  const cell = (alias: string, s2: TandokuSettings) => {
+    const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === alias)!, s2);
+    return steady(r.samples, r.phonemes.find(x => x.kind === 'vowel')!.start);
+  };
+  const iRef = cell('い', st);
+  const aRef = cell('あ', st);
+  const ka = cell('か', shaped);
+  check(spectrumDistance(ka, iRef) < spectrumDistance(ka, aRef), `a bank あ shape set to い's: か sings it (${spectrumDistance(ka, iRef).toFixed(1)} from い, ${spectrumDistance(ka, aRef).toFixed(1)} from あ)`);
+  const own = cell('か', { ...shaped, overrides: { か: { tract: defaultCellTract('a') } } });
+  check(spectrumDistance(own, aRef) < spectrumDistance(own, iRef), `a cell's own vowel wins over the bank's (${spectrumDistance(own, aRef).toFixed(1)} from あ)`);
+
+  // CVVC lines sing the bank shape too: the first あ of the あ line.
+  const line = cvvcReclist().find(l => l.morae[0].vowel === 'a' && !l.morae[0].consonant)!;
+  const index = cvvcReclist().indexOf(line);
+  const lineVowel = (s2: TandokuSettings) => {
+    const r = renderCvvcLine(p, line, s2, index);
+    return steady(r.samples, r.phonemes.find(x => x.kind === 'vowel')!.start);
+  };
+  const lineShaped = lineVowel(shaped);
+  check(spectrumDistance(lineShaped, iRef) < spectrumDistance(lineShaped, aRef), `CVVC line ${line.name}: its あ follows the bank shape (${spectrumDistance(lineShaped, iRef).toFixed(1)} from い)`);
+  const bank = buildCvvcVoicebank(p, shaped);
+  check(bank.check.issues.filter(i => i.severity === 'error').length === 0, `a CVVC bank with an edited vowel shape checks clean (${bank.check.issues.length} issues, ${bank.check.issues.filter(i => i.severity === 'error').length} errors)`);
+
+  // sameCellTract compares sound, not keys: one key and a flat line of two are the same.
+  const flatTwo = defaultCellTract('a');
+  for (const id of Object.keys(flatTwo.tracks) as Array<keyof typeof flatTwo.tracks>) {
+    const v = flatTwo.tracks[id].points[0].v;
+    flatTwo.tracks[id] = { points: [{ ms: -200, v }, { ms: 900, v }], interpolation: 'curve' };
+  }
+  check(sameCellTract(flatTwo, defaultCellTract('a')) && !sameCellTract(aAsI, defaultCellTract('a')), 'tracts are compared by what they sound like');
+
+  // Live sound: a seamless loop that sounds like the vowel it previews.
+  const loop = renderLiveTractVowel(p.vowelSource, 'i', I, 1, { level: 5, rmsDb: st.vowelRmsDb });
+  const n = loop.length;
+  let jump = 0, step = 0;
+  for (let i = 1; i < n; i++) step = Math.max(step, Math.abs(loop[i] - loop[i - 1]));
+  jump = Math.abs(loop[0] - loop[n - 1]);
+  const liveFeat = spectrumFeatures(loop, 44100);
+  check(n === Math.round(0.4 * 44100) && jump <= step * 1.5 && spectrumDistance(liveFeat, iRef) < spectrumDistance(liveFeat, aRef),
+    `live loop for い: ${n} samples, wrap jump ${jump.toFixed(4)} (largest step ${step.toFixed(4)}), ${spectrumDistance(liveFeat, iRef).toFixed(1)} from い`);
 }
 
 if (failures > 0) {

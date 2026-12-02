@@ -44,6 +44,8 @@ export interface SequenceContext {
   vowelMode?: VowelMode;
   /** Multiplies CV transition lengths (easy-mode "transition speed"; 1 = preset). */
   transitionScale?: number;
+  /** Bank-wide vowel shapes edited in the tract tab; a vowel's own `tract` (a cell's) wins. */
+  vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
 }
 
 export interface SequenceResult {
@@ -79,6 +81,12 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   const ms = (x: number) => Math.round((x / 1000) * sr);
   const voice = voicedExcitation(ctx.vowelSource, sr * 2);
   const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind'] }> = [];
+  // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
+  const tractOf = (ph: Phoneme | undefined) => ph?.kind === 'vowel' ? ph.tract ?? ctx.vowelTracts?.[ph.vowel] : undefined;
+  const formantsOf = (ph: Phoneme & { kind: 'vowel' }, atMs: number) => {
+    const tract = tractOf(ph);
+    return tract ? cellTractFormantsAt(tract, ph.vowel)(atMs).formants : JAPANESE_VOWEL_FORMANTS[ph.vowel];
+  };
 
   line.forEach((ph, index) => {
     const next = line[index + 1];
@@ -91,9 +99,8 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     if (ph.kind === 'consonant') {
       const spec = ph.spec ?? findConsonantPreset(ph.id);
       if (!spec) throw new Error(`no consonant preset for "${ph.id}"`);
-      const vowel = next?.kind === 'vowel' ? next.vowel : 'a';
       const r = renderConsonant(spec, {
-        sampleRate: sr, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb + (ctx.consonantLevelDb ?? 0), seed,
+        sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : JAPANESE_VOWEL_FORMANTS.a, f0: ctx.vowelSource.f0, vowelRmsDb: ctx.vowelRmsDb + (ctx.consonantLevelDb ?? 0), seed,
       }, { noise: ctx.consonantNoise ?? (ctx.materialNoise ? rotatedNoise(ctx.materialNoise, seed) : undefined), voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx);
       pieces.push({ samples: r.samples, overlap: 0, label: ph.id, kind: 'consonant' });
@@ -120,7 +127,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const endLocus = nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
     const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
-    const fromFormants = prev?.kind === 'vowel' ? JAPANESE_VOWEL_FORMANTS[prev.vowel] : prev?.kind === 'moraic-nasal' ? NASAL_FORMANTS : undefined;
+    const fromFormants = prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? NASAL_FORMANTS : undefined;
     const samples = renderVowel(ctx.vowelSource, {
       durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0),
       formants: JAPANESE_VOWEL_FORMANTS[ph.vowel],
@@ -137,7 +144,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
-      formantsAt: ph.tract ? shiftedFormantsAt(cellTractFormantsAt(ph.tract, ph.vowel), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
+      formantsAt: tractOf(ph) ? shiftedFormantsAt(cellTractFormantsAt(tractOf(ph)!, ph.vowel), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
     });
     pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });

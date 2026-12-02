@@ -3,6 +3,7 @@ import type { ConsonantSpec } from '../../packages/engine-renderer/src/consonant
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import type { PhonemeBoundary } from '../../packages/engine-renderer/src/voicebank/sequence';
 import type { CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
+import type { TractShape } from '../../packages/engine-renderer/src/tract';
 
 /**
  * "Open in advanced": one easy-mode cell's consonant handed to the consonant generator's
@@ -28,21 +29,29 @@ export interface ConsonantEditRequest {
 }
 
 /**
- * "Open in the tract tab": one cell's vowel as tract-tab articulator tracks. The tract tab edits
- * the tracks and previews through the easy-mode engine (`render`), so what it plays is what the
- * bank gets; the tracks come back as the cell's `tract` override (parameters, not audio).
+ * "Open in the tract tab": a vowel as tract-tab articulator tracks, either one cell's or the
+ * bank's shape for that vowel (every CV cell and VC / VV / VCV line that sings it). The tract tab
+ * edits the tracks and previews through the easy-mode engine (`render`, `live`), so what it plays
+ * is what the bank gets; the tracks come back as parameters (the cell's `tract` override or the
+ * bank's `vowelTracts`), not audio.
  */
 export interface TractCellEditRequest {
   /** Changes on every open, so reopening the same cell reloads it. */
   token: number;
+  target: 'cell' | 'vowel';
+  /** The cell's alias, or the vowel's kana for a bank vowel (shown in the tract tab). */
   alias: string;
   vowel: JapaneseVowel;
-  /** The cell's vowel tracks (its override, or the vowel's preset shape). */
+  /** The tracks to edit (what the cell / vowel uses now). */
   tract: CellTract;
-  /** The cell's vowel strength (its override or the bank's), editable in the tract tab. */
+  /** What it uses with nothing kept; a return equal to this keeps nothing. */
+  base: CellTract;
+  /** The cell's vowel strength; editable in the tract tab for a cell only. */
   level: number;
-  /** Renders the cell with these tracks and strength through the bank's engine (44.1 kHz, before bank gain). */
+  /** Renders the cell (or the vowel's own cell) with these tracks and strength (44.1 kHz, before bank gain). */
   render: (tract: CellTract, level: number) => TractCellRender;
+  /** A short looping steady vowel for one shape, for live sound while dragging. */
+  live: (shape: TractShape, gender: number, level: number) => { samples: Float32Array; sampleRate: number };
 }
 
 export interface TractCellRender {

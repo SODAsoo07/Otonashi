@@ -14,6 +14,7 @@ import { encodeShiftJis, isShiftJisSafe } from './sjis.js';
 import { aWeightedOffsetDb, speechVowelOffsetDb } from './loudness.js';
 import { materialTintedNoise } from './texture.js';
 import type { CellTract } from './tractVowel.js';
+import type { JapaneseVowel } from '../consonant/vowels.js';
 import { prepareVowelSource, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
 
@@ -176,6 +177,11 @@ export interface TandokuSettings {
   consonantGainDb?: number;
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
+  /**
+   * Bank-wide vowel shapes edited in the tract tab, used wherever the vowel is sung (CV cells,
+   * VC / VV / VCV lines); a cell's own `tract` wins for that cell. Missing = the preset formants.
+   */
+  vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
@@ -259,6 +265,7 @@ export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntr
     material: settings.material,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
+    vowelTracts: settings.vowelTracts,
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level),
     seed,
     transitionScale: o.transitionScale,
