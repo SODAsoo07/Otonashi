@@ -26,6 +26,8 @@ export interface TandokuEntry {
   formants?: VowelFormants;
   /** A diphthong's starting formants; the vowel glides from them. */
   glide?: VowelFormants;
+  /** The Korean monophthong the vowel settles on (its tract shapes are Korean ones). */
+  korean?: 'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e';
   /** A batchim recording ("a k"): the vowel, then this coda, no onset. */
   coda?: { id: string; spec: ConsonantSpec; sustained: boolean };
 }

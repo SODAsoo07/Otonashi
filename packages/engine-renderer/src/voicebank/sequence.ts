@@ -3,7 +3,8 @@ import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { rotatedNoise } from './texture.js';
-import { cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
+import { KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
+import type { KoreanVowel } from './korean.js';
 import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
@@ -18,7 +19,7 @@ export type Phoneme =
    * `formants`: the vowel's own (another language's vowel; tract edits then don't apply);
    * `glide`: a diphthong's starting formants, glided from as from a previous vowel.
    */
-  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract; formants?: VowelFormants; glide?: VowelFormants }
+  | { kind: 'vowel'; vowel: JapaneseVowel; ms: number; tract?: CellTract; formants?: VowelFormants; glide?: VowelFormants; korean?: KoreanVowel }
   /** Moraic nasal ん: a sustained nasal murmur on the vowel source. */
   | { kind: 'moraic-nasal'; ms: number };
 
@@ -50,6 +51,8 @@ export interface SequenceContext {
   transitionScale?: number;
   /** Bank-wide vowel shapes edited in the tract tab; a vowel's own `tract` (a cell's) wins. */
   vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
+  /** The same for Korean monophthongs (vowels with `korean` set). */
+  koreanVowelTracts?: Partial<Record<KoreanVowel, CellTract>>;
 }
 
 export interface SequenceResult {
@@ -88,11 +91,20 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   const voice = voicedExcitation(ctx.vowelSource, sr * 2);
   const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind'] }> = [];
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
-  const tractOf = (ph: Phoneme | undefined) => ph?.kind === 'vowel' && !ph.formants ? ph.tract ?? ctx.vowelTracts?.[ph.vowel] : undefined;
+  // Korean vowels (`korean`) use Korean shapes on the Korean calibration; other vowels with their
+  // own `formants` take no tract.
+  const tractOf = (ph: Phoneme | undefined) => {
+    if (ph?.kind !== 'vowel') return undefined;
+    if (ph.korean) return ph.tract ?? ctx.koreanVowelTracts?.[ph.korean];
+    return ph.formants ? undefined : ph.tract ?? ctx.vowelTracts?.[ph.vowel];
+  };
+  const tractFormantsAt = (ph: Phoneme & { kind: 'vowel' }, tract: CellTract) =>
+    ph.korean ? cellTractFormantsAt(tract, ph.korean, KOREAN_TRACT_SET) : cellTractFormantsAt(tract, ph.vowel);
   const formantsOf = (ph: Phoneme & { kind: 'vowel' }, atMs: number) => {
-    if (ph.formants) return atMs <= 0 && ph.glide ? ph.glide : ph.formants;
+    if (atMs <= 0 && ph.glide) return ph.glide;
     const tract = tractOf(ph);
-    return tract ? cellTractFormantsAt(tract, ph.vowel)(atMs).formants : JAPANESE_VOWEL_FORMANTS[ph.vowel];
+    if (tract) return tractFormantsAt(ph, tract)(atMs).formants;
+    return ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel];
   };
 
   line.forEach((ph, index) => {
@@ -152,7 +164,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
-      formantsAt: tractOf(ph) ? shiftedFormantsAt(cellTractFormantsAt(tractOf(ph)!, ph.vowel), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
+      formantsAt: tractOf(ph) ? shiftedFormantsAt(tractFormantsAt(ph, tractOf(ph)!), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
     });
     pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });

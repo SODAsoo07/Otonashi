@@ -163,6 +163,7 @@ function cvEntry(o: Onset, v: VowelSpelling): TandokuEntry {
     consonantSpec: spec ?? undefined,
     formants: KOREAN_VOWEL_FORMANTS[v.tail],
     glide: v.glide ? GLIDE_FORMANTS[v.glide] : undefined,
+    korean: v.tail,
   };
 }
 
@@ -180,6 +181,7 @@ function batchimEntry(tail: KoreanVowel, c: (typeof KOREAN_CODA_LIST)[number]): 
     label: hangul(ONSET_INDEX.indexOf('ㅇ'), VOWEL_INDEX.indexOf(KOREAN_VOWELS.find(v => v.roman === tail)!.jamo), CODA_INDEX.indexOf(c.jamo)),
     column: c.roman,
     formants: KOREAN_VOWEL_FORMANTS[tail],
+    korean: tail,
     coda: { id: c.locus, spec, sustained: c.sustained },
   };
 }

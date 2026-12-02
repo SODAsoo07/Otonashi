@@ -39,9 +39,14 @@ export interface TractCellEditRequest {
   /** Changes on every open, so reopening the same cell reloads it. */
   token: number;
   target: 'cell' | 'vowel';
-  /** The cell's alias, or the vowel's kana for a bank vowel (shown in the tract tab). */
+  /** The cell's alias (its override key), or the vowel's own cell's alias for a bank vowel. */
   alias: string;
-  vowel: JapaneseVowel;
+  /** Shown in the tract tab instead of the alias (the Hangul syllable). */
+  label?: string;
+  /** The vowel key in its language's set (Japanese a i u e o; Korean a eo o u eu i e). */
+  vowel: string;
+  /** Which language's vowels (bank shapes are kept per language). */
+  vowelSet: 'ja' | 'ko';
   /** The tracks to edit (what the cell / vowel uses now). */
   tract: CellTract;
   /** What it uses with nothing kept; a return equal to this keeps nothing. */

@@ -37,6 +37,9 @@ import {
   cvvcReclist,
   renderCvvcLine,
   KOREAN_TANDOKU,
+  KOREAN_TRACT_SET,
+  KOREAN_VOWEL_FORMANTS,
+  KOREAN_VOWEL_SHAPES,
   type CellTract,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -745,6 +748,44 @@ console.log('Korean standalone bank (OpenUtau KO CV)');
     check(Math.abs(preAt(ak) - boundary(ak)) < 1 && Math.abs(preAt(ang) - boundary(ang)) < 1 && endAt(ang) - boundary(ang) > 250 && endAt(ak) - boundary(ak) < 80,
       `batchim oto: preutterance at the coda (a k ${preAt(ak).toFixed(0)} / ${boundary(ak).toFixed(0)} ms); ㅇ held ${(endAt(ang) - boundary(ang)).toFixed(0)} ms, ㄱ closes in ${(endAt(ak) - boundary(ak)).toFixed(0)} ms`);
   }
+}
+
+console.log('Korean vowel shapes in the tract tab');
+{
+  const exact = (['a', 'eo', 'o', 'u', 'eu', 'i', 'e'] as const).every(v => {
+    const f = tractVowelFormants(KOREAN_VOWEL_SHAPES[v], 1, KOREAN_VOWEL_FORMANTS[v], KOREAN_TRACT_SET);
+    const t = KOREAN_VOWEL_FORMANTS[v];
+    return Math.abs(f.f1 - t.f1) < 0.5 && Math.abs(f.f2 - t.f2) < 0.5 && Math.abs(f.f3 - t.f3) < 0.5;
+  });
+  check(exact && KOREAN_VOWEL_SHAPES.eo === TRACT_VOWEL_PRESETS.EO && KOREAN_VOWEL_SHAPES.eu === TRACT_VOWEL_PRESETS.EU,
+    'each Korean vowel at its tract-tab preset (ㅓ / ㅡ have their own) gives the Korean formants');
+
+  const st: TandokuSettings = { ...settings, level: 5 };
+  const p = prepareTandoku(cup, undefined, st);
+  const ko = (alias: string) => KOREAN_TANDOKU.find(e => e.alias === alias)!;
+  const steady = (alias: string, s2: TandokuSettings) => {
+    const r = renderTandokuEntry(p, ko(alias), s2);
+    const v = r.phonemes.find(x => x.kind === 'vowel')!;
+    return { r, feat: spectrumFeatures(r.samples.subarray(v.start + Math.round(0.2 * 44100), v.start + Math.round(0.28 * 44100)), 44100) };
+  };
+  const plain = steady('ga', st);
+  const untouched = steady('ga', { ...st, overrides: { ga: { tract: defaultCellTract('a', KOREAN_TRACT_SET) } } });
+  let maxDiff = 0;
+  for (let i = 0; i < plain.r.samples.length; i++) maxDiff = Math.max(maxDiff, Math.abs(plain.r.samples[i] - untouched.r.samples[i]));
+  check(maxDiff < 1e-3, `an untouched Korean tract renders as the plain cell (largest difference ${maxDiff.toExponential(1)})`);
+
+  const I = TRACT_VOWEL_PRESETS.I;
+  const aAsI = defaultCellTract('a', KOREAN_TRACT_SET);
+  for (const [id, v] of [['tongueX', I.x], ['tongueY', I.y], ['lips', I.lips], ['lipLen', I.lipLen], ['throat', I.throat]] as const) aAsI.tracks[id] = { points: [{ ms: 0, v }], interpolation: 'curve' };
+  const iRef = steady('i', st).feat;
+  const aRef = steady('a', st).feat;
+  const shaped = { ...st, koreanVowelTracts: { a: aAsI } };
+  const ga = steady('ga', shaped).feat;
+  const ak = steady('a k', shaped).feat;
+  check(spectrumDistance(ga, iRef) < spectrumDistance(ga, aRef) && spectrumDistance(ak, iRef) < spectrumDistance(ak, aRef),
+    `a Korean bank ㅏ shape set to ㅣ's: 가 and the batchim "a k" sing it (${spectrumDistance(ga, iRef).toFixed(1)} / ${spectrumDistance(ak, iRef).toFixed(1)} from ㅣ)`);
+  const jaOnly = steady('ga', { ...st, vowelTracts: { a: aAsI } }).feat;
+  check(spectrumDistance(jaOnly, plain.feat) < 0.01, 'Japanese bank shapes do not reach Korean vowels');
 }
 
 if (failures > 0) {

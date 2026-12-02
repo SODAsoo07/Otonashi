@@ -1027,9 +1027,10 @@ const AppContent: React.FC = () => {
                                     const unchanged = sameCellTract(tract, request.base);
                                     setEasyRecipe(prev => {
                                         if (request.target === 'vowel') {
-                                            const vowelTracts = { ...prev.settings.vowelTracts };
-                                            if (unchanged) delete vowelTracts[request.vowel]; else vowelTracts[request.vowel] = tract;
-                                            return { ...prev, settings: { ...prev.settings, vowelTracts: Object.keys(vowelTracts).length ? vowelTracts : undefined } };
+                                            const key = request.vowelSet === 'ko' ? 'koreanVowelTracts' : 'vowelTracts';
+                                            const shapes: Record<string, typeof tract> = { ...prev.settings[key] };
+                                            if (unchanged) delete shapes[request.vowel]; else shapes[request.vowel] = tract;
+                                            return { ...prev, settings: { ...prev.settings, [key]: Object.keys(shapes).length ? shapes : undefined } };
                                         }
                                         const own = prev.settings.overrides[request.alias] ?? {};
                                         const next = { ...own };

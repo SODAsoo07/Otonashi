@@ -183,6 +183,8 @@ export interface TandokuSettings {
    * VC / VV / VCV lines); a cell's own `tract` wins for that cell. Missing = the preset formants.
    */
   vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
+  /** The same for a Korean bank's monophthongs (ㅏ ㅓ ㅗ ㅜ ㅡ ㅣ ㅔ, by romanization). */
+  koreanVowelTracts?: Partial<Record<'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e', CellTract>>;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
@@ -242,7 +244,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   const line: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
   if (entry.coda) {
     // Batchim ("a k"): the vowel, then the coda (an unreleased closure or a held murmur).
-    line.push({ kind: 'vowel', vowel: entry.vowel ?? 'a', ms: BATCHIM_VOWEL_MS, formants: entry.formants });
+    line.push({ kind: 'vowel', vowel: entry.vowel ?? 'a', ms: BATCHIM_VOWEL_MS, formants: entry.formants, korean: entry.korean, tract: o.tract });
     line.push({ kind: 'consonant', id: entry.coda.id, spec: entry.coda.spec });
     line.push({ kind: 'rest', ms: settings.tailMs });
     return line;
@@ -251,7 +253,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
     const spec = cellConsonantSpec(entry, o);
     line.push({ kind: 'consonant', id: entry.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, o.level ?? settings.level)) });
   }
-  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs, tract: o.tract, formants: entry.formants, glide: entry.glide } : { kind: 'moraic-nasal', ms: vowelMs });
+  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs, tract: o.tract, formants: entry.formants, glide: entry.glide, korean: entry.korean } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
   return line;
 }
@@ -276,6 +278,7 @@ export function renderTandokuEntry(prepared: PreparedTandoku, entry: TandokuEntr
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
+    koreanVowelTracts: settings.koreanVowelTracts,
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level),
     seed,
     transitionScale: o.transitionScale,

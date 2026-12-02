@@ -24,7 +24,7 @@ import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
-import { defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
+import { JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
@@ -123,6 +123,7 @@ const TEXT = {
     rowPlay: '행 듣기',
     cell: '선택한 칸',
     cellHint: '칸을 누르면 바로 들어볼 수 있습니다.',
+    quickListen: '바로 듣기',
     consonantLength: '자음 길이',
     consonantStrength: '자음 세기',
     vowelLevel: '모음 강도',
@@ -218,6 +219,7 @@ const TEXT = {
     rowPlay: 'Play row',
     cell: 'Selected cell',
     cellHint: 'Click a cell to hear it right away.',
+    quickListen: 'Quick listen',
     consonantLength: 'Consonant length',
     consonantStrength: 'Consonant strength',
     vowelLevel: 'Vowel strength',
@@ -313,6 +315,7 @@ const TEXT = {
     rowPlay: '行を聴く',
     cell: '選択したマス',
     cellHint: 'マスを押すとすぐに試聴できます。',
+    quickListen: 'すぐに試聴',
     consonantLength: '子音の長さ',
     consonantStrength: '子音の強さ',
     vowelLevel: '母音の強さ',
@@ -418,6 +421,14 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [checkOpen, setCheckOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('otonashi-easy-check-open') !== '0'; } catch { return true; }
   });
+  // 바로 듣기 grid open / folded, remembered the same way.
+  const [gridOpen, setGridOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('otonashi-easy-grid-open') !== '0'; } catch { return true; }
+  });
+  const toggleGrid = () => setGridOpen(open => {
+    try { localStorage.setItem('otonashi-easy-grid-open', open ? '0' : '1'); } catch { /* storage unavailable */ }
+    return !open;
+  });
   const toggleCheck = () => setCheckOpen(open => {
     try { localStorage.setItem('otonashi-easy-check-open', open ? '0' : '1'); } catch { /* storage unavailable */ }
     return !open;
@@ -432,32 +443,41 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const consonantFile = files.find(f => f.id === recipe.consonantSourceId) ?? null;
 
   /** Live sound for the tract tab: a looping steady vowel for one shape, through this bank's engine. */
-  const liveVowel = useCallback((vowel: JapaneseVowel) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => ({
-    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender, { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }) : new Float32Array(1),
+  const liveVowel = useCallback((vowel: string, korean: boolean) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => ({
+    samples: prepared ? renderLiveTractVowel(prepared.vowelSource, vowel, shape, gender, { level, material: settings.material, rmsDb: settings.vowelRmsDb, mode: settings.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
     sampleRate: UTAU_SAMPLE_RATE,
   }), [prepared, settings.material, settings.vowelRmsDb, settings.vowelMode]);
 
   /** Opens a bank vowel's shape (every cell and line that sings it) in the tract tab. */
-  const openVowelInTract = (vowel: JapaneseVowel) => {
+  const openVowelInTract = (vowel: string) => {
     if (!prepared || !onOpenInTract) return;
-    const entry = JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowel)!;
+    const korean = bankLanguage === 'ko';
+    const set = korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET;
+    const entry = korean
+      ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === vowel)!
+      : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowel)!;
     const base = settings;
+    const shapes: Partial<Record<string, CellTract>> = (korean ? base.koreanVowelTracts : base.vowelTracts) ?? {};
     onOpenInTract({
       target: 'vowel',
       alias: entry.alias,
+      label: entry.label,
       vowel,
-      tract: base.vowelTracts?.[vowel] ?? defaultCellTract(vowel),
-      base: defaultCellTract(vowel),
+      vowelSet: korean ? 'ko' : 'ja',
+      tract: shapes[vowel] ?? defaultCellTract(vowel, set),
+      base: defaultCellTract(vowel, set),
       level: base.overrides[entry.alias]?.level ?? base.level,
       // Previewed on the vowel's own cell, without any edit of that cell's own vowel.
       render: (tract: CellTract, level: number) => {
         const { tract: _own, ...own } = base.overrides[entry.alias] ?? {};
-        const st = { ...base, vowelTracts: { ...base.vowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } };
+        const st = korean
+          ? { ...base, koreanVowelTracts: { ...base.koreanVowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } }
+          : { ...base, vowelTracts: { ...base.vowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } };
         const r = renderTandokuEntry(prepared, entry, st);
         const v = r.phonemes.find(ph => ph.kind === 'vowel');
         return { samples: r.samples, sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: (v?.start ?? 0) / UTAU_SAMPLE_RATE };
       },
-      live: liveVowel(vowel),
+      live: liveVowel(vowel, korean),
     });
   };
 
@@ -813,13 +833,15 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
-          {onOpenInTract && bankLanguage === 'ja' && (
+          {onOpenInTract && (
             <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
               <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
-              <div className="grid grid-cols-5 gap-1.5">
-                {(['a', 'i', 'u', 'e', 'o'] as const).map(v => {
-                  const kana = JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
-                  const edited = !!settings.vowelTracts?.[v];
+              <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : 'grid-cols-5'}`}>
+                {(bankLanguage === 'ko' ? ['a', 'eo', 'o', 'u', 'eu', 'i', 'e'] : ['a', 'i', 'u', 'e', 'o']).map(v => {
+                  const kana = bankLanguage === 'ko'
+                    ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === v)!.label!
+                    : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
+                  const edited = !!(bankLanguage === 'ko' ? settings.koreanVowelTracts?.[v as 'a'] : settings.vowelTracts?.[v as 'a']);
                   return (
                     <button
                       key={v}
@@ -834,8 +856,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 })}
               </div>
               <p className="text-[10px] font-bold leading-snug text-slate-400">{text.vowelShapesHint}</p>
-              {settings.vowelTracts && Object.keys(settings.vowelTracts).length > 0 && (
-                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings({ vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
+              {(bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts) && Object.keys((bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts)!).length > 0 && (
+                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings(bankLanguage === 'ko' ? { koreanVowelTracts: undefined } : { vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
               )}
             </div>
           )}
@@ -934,8 +956,14 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
           ) : (
             <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
-              <p className="mb-2 text-[11px] font-bold text-slate-400">{text.cellHint}</p>
-              {grid.map(({ row, label, cells }) => (
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <button data-testid="easy-grid-toggle" aria-expanded={gridOpen} onClick={toggleGrid} className="flex items-center gap-1 text-xs font-black text-slate-700">
+                  <ChevronDown size={14} className={`transition-transform ${gridOpen ? '' : '-rotate-90'}`} /> {text.quickListen}
+                  <span className="font-bold text-slate-400">({bankEntries.length})</span>
+                </button>
+                {gridOpen && <span className="text-[11px] font-bold text-slate-400">{text.cellHint}</span>}
+              </div>
+              {gridOpen && grid.map(({ row, label, cells }) => (
                 <React.Fragment key={row}>
                 {bankLanguage === 'ko' && row === 'ko-batchim-a' && <p className="pt-2 text-[11px] font-black text-slate-500">{text.batchim}</p>}
                 <div className="flex items-center gap-1.5">
@@ -1066,21 +1094,25 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <Wand2 size={12} /> {text.openAdvanced}
                 </button>
               )}
-              {!o.baked && selectedEntry.vowel && !selectedEntry.formants && prepared && onOpenInTract && (
+              {!o.baked && selectedEntry.vowel && (!selectedEntry.formants || selectedEntry.korean) && prepared && onOpenInTract && (
                 <button
                   data-testid="easy-cell-open-tract"
                   onClick={() => {
                     const entry = selectedEntry;
                     const base = settings;
-                    const bankShape = base.vowelTracts?.[entry.vowel!] ?? defaultCellTract(entry.vowel!);
+                    const korean = entry.korean;
+                    const key = korean ?? entry.vowel!;
+                    const bankShape = (korean ? base.koreanVowelTracts?.[korean] : base.vowelTracts?.[entry.vowel!]) ?? defaultCellTract(key, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET);
                     onOpenInTract({
                       target: 'cell',
                       alias: entry.alias,
-                      vowel: entry.vowel!,
+                      label: entry.label,
+                      vowel: key,
+                      vowelSet: korean ? 'ko' : 'ja',
                       tract: o.tract ?? bankShape,
                       base: bankShape,
                       level: o.level ?? base.level,
-                      live: liveVowel(entry.vowel!),
+                      live: liveVowel(key, !!korean),
                       render: (tract, level) => {
                         const own = base.overrides[entry.alias] ?? {};
                         const st = { ...base, overrides: { ...base.overrides, [entry.alias]: { ...own, tract, level } } };

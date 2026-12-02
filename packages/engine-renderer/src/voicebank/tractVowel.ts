@@ -3,6 +3,7 @@ import type { VowelFormants } from '../consonant/types.js';
 import { interpolateKeyframes, type KeyframeInterpolation } from '../keyframes.js';
 import { TRACT_VOWEL_PRESETS, tractFormants, tractNasalLowpassHz, type TractShape } from '../tract.js';
 import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 
 /**
  * A bank cell's vowel as tract-tab parameters (articulator tracks plus the formant scale), so it
@@ -37,13 +38,32 @@ export const JAPANESE_VOWEL_SHAPES: Record<JapaneseVowel, TractShape> = {
   o: TRACT_VOWEL_PRESETS.O,
 };
 
+/** Korean monophthongs' starting shapes (ㅓ and ㅡ have presets of their own). */
+export const KOREAN_VOWEL_SHAPES: Record<KoreanVowel, TractShape> = {
+  a: TRACT_VOWEL_PRESETS.A,
+  eo: TRACT_VOWEL_PRESETS.EO,
+  o: TRACT_VOWEL_PRESETS.O,
+  u: TRACT_VOWEL_PRESETS.U,
+  eu: TRACT_VOWEL_PRESETS.EU,
+  i: TRACT_VOWEL_PRESETS.I,
+  e: TRACT_VOWEL_PRESETS.E,
+};
+
+/** A language's vowels for the tract model: their preset shapes and the bank formants they stand for. */
+export interface TractVowelSet {
+  shapes: Record<string, TractShape>;
+  formants: Record<string, VowelFormants>;
+}
+export const JAPANESE_TRACT_SET: TractVowelSet = { shapes: JAPANESE_VOWEL_SHAPES, formants: JAPANESE_VOWEL_FORMANTS };
+export const KOREAN_TRACT_SET: TractVowelSet = { shapes: KOREAN_VOWEL_SHAPES, formants: KOREAN_VOWEL_FORMANTS };
+
 const SHAPE_KEY: Record<Exclude<CellTractTrackId, 'gender'>, keyof TractShape> = {
   tongueX: 'x', tongueY: 'y', lips: 'lips', lipLen: 'lipLen', throat: 'throat', nasal: 'nasal',
 };
 
 /** A cell vowel held at its preset shape, formant scale 1. */
-export function defaultCellTract(vowel: JapaneseVowel): CellTract {
-  const shape = JAPANESE_VOWEL_SHAPES[vowel];
+export function defaultCellTract(vowel: string, set: TractVowelSet = JAPANESE_TRACT_SET): CellTract {
+  const shape = set.shapes[vowel];
   const flat = (v: number): CellTractTrack => ({ points: [{ ms: 0, v }], interpolation: 'curve' });
   return {
     tracks: {
@@ -74,16 +94,16 @@ export function cellTractAt(tract: CellTract, ms: number): { shape: TractShape; 
  * blended by distance to the presets. Edits move the formants the way they move in the tract tab.
  * Bandwidths and F4 / F5 come from `base` (the cell's vowel), the upper formants scaled by gender.
  */
-export function tractVowelFormants(shape: TractShape, gender: number, base: VowelFormants): VowelFormants {
+export function tractVowelFormants(shape: TractShape, gender: number, base: VowelFormants, set: TractVowelSet = JAPANESE_TRACT_SET): VowelFormants {
   const raw = tractFormants(shape, 1);
   const ratio = [0, 0, 0];
   let total = 0;
-  for (const v of Object.keys(JAPANESE_VOWEL_SHAPES) as JapaneseVowel[]) {
-    const p = JAPANESE_VOWEL_SHAPES[v];
+  for (const v of Object.keys(set.shapes)) {
+    const p = set.shapes[v];
     const d2 = (shape.x - p.x) ** 2 + (shape.y - p.y) ** 2 + (shape.lips - p.lips) ** 2 + (shape.lipLen - p.lipLen) ** 2 + (shape.throat - p.throat) ** 2;
     const w = 1 / (d2 * d2 + 1e-9);
     const ref = tractFormants(p, 1);
-    const target = JAPANESE_VOWEL_FORMANTS[v];
+    const target = set.formants[v];
     ratio[0] += w * (target.f1 / ref[0]);
     ratio[1] += w * (target.f2 / ref[1]);
     ratio[2] += w * (target.f3 / ref[2]);
@@ -102,12 +122,12 @@ export function tractVowelFormants(shape: TractShape, gender: number, base: Vowe
 /** The vowel's formants (and nasal low-pass, Hz, null when open) at `ms` from its start. */
 export type FormantsAt = (ms: number) => { formants: VowelFormants; lowpassHz: number | null };
 
-export function cellTractFormantsAt(tract: CellTract, vowel: JapaneseVowel): FormantsAt {
-  const base = JAPANESE_VOWEL_FORMANTS[vowel];
+export function cellTractFormantsAt(tract: CellTract, vowel: string, set: TractVowelSet = JAPANESE_TRACT_SET): FormantsAt {
+  const base = set.formants[vowel];
   return ms => {
     const { shape, gender } = cellTractAt(tract, ms);
     return {
-      formants: tractVowelFormants(shape, gender, base),
+      formants: tractVowelFormants(shape, gender, base, set),
       lowpassHz: shape.nasal > 0.001 ? tractNasalLowpassHz(shape.nasal, gender) : null,
     };
   };
@@ -128,8 +148,8 @@ export function sameCellTract(a: CellTract, b: CellTract): boolean {
 }
 
 /** Whether a tract is still the vowel's untouched preset (then nothing needs keeping). */
-export function isDefaultCellTract(tract: CellTract, vowel: JapaneseVowel): boolean {
-  return sameCellTract(tract, defaultCellTract(vowel));
+export function isDefaultCellTract(tract: CellTract, vowel: string, set: TractVowelSet = JAPANESE_TRACT_SET): boolean {
+  return sameCellTract(tract, defaultCellTract(vowel, set));
 }
 
 export interface LiveVowelOptions {
@@ -145,12 +165,12 @@ export interface LiveVowelOptions {
  * A short, seamlessly looping steady vowel for one tract shape: the tract tab's live sound while
  * the articulators are dragged during a cell / bank-vowel edit (the bank's engine, no consonant).
  */
-export function renderLiveTractVowel(source: PreparedVowelSource, vowel: JapaneseVowel, shape: TractShape, gender: number, o: LiveVowelOptions): Float32Array {
+export function renderLiveTractVowel(source: PreparedVowelSource, vowel: string, shape: TractShape, gender: number, o: LiveVowelOptions, set: TractVowelSet = JAPANESE_TRACT_SET): Float32Array {
   const sr = source.sampleRate;
   const loopMs = o.ms ?? 400;
   const xfade = Math.round(sr * 0.03);
-  const base = JAPANESE_VOWEL_FORMANTS[vowel];
-  const at = { formants: tractVowelFormants(shape, gender, base), lowpassHz: shape.nasal > 0.001 ? tractNasalLowpassHz(shape.nasal, gender) : null };
+  const base = set.formants[vowel];
+  const at = { formants: tractVowelFormants(shape, gender, base, set), lowpassHz: shape.nasal > 0.001 ? tractNasalLowpassHz(shape.nasal, gender) : null };
   const raw = renderVowel(source, {
     durationMs: loopMs + 60 + (xfade / sr) * 1000, formants: at.formants, formantsAt: () => at, level: o.level, material: o.material,
     withAttack: false, fadeInMs: 0, fadeOutMs: 0, loopOffset: 0, rmsDb: o.rmsDb, mode: o.mode,

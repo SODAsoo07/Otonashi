@@ -574,7 +574,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     const simPlaySourceRef = useRef<AudioBufferSourceNode | null>(null);
     const previewDebounceRef = useRef<number | null>(null);
 
-    const applyVowelPreset = (v: 'A' | 'E' | 'I' | 'O' | 'U' | 'W' | 'Y') => {
+    const applyVowelPreset = (v: keyof typeof TRACT_VOWEL_PRESETS) => {
         // Shared with the easy-mode engine, whose vowels start from these shapes.
         const presets = TRACT_VOWEL_PRESETS;
         const p = presets[v];
@@ -1538,8 +1538,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                     <div className="min-w-0 space-y-0.5">
                         <p className="text-xs font-black text-orange-800">
                             {cellEdit.target === 'vowel'
-                                ? (language === 'ko' ? `간편 모드 음원 전체의 「${cellEdit.alias}」 모음 모양을 편집하고 있습니다. 이 모음을 부르는 모든 칸과 줄(CVVC·연속음 포함)에 쓰입니다(칸에서 따로 편집한 모음은 제외).` : language === 'ja' ? `簡単モード音源全体の「${cellEdit.alias}」の母音の形を編集しています。この母音を歌うすべてのマスと行 (CVVC・連続音を含む) に使われます (マスで個別に編集した母音を除く)。` : `Editing the bank-wide shape of vowel 「${cellEdit.alias}」, used by every cell and line that sings it (CVVC and VCV included; cells with their own vowel edit excepted).`)
-                                : (language === 'ko' ? `간편 모드 「${cellEdit.alias}」 칸의 모음을 편집하고 있습니다.` : language === 'ja' ? `簡単モード「${cellEdit.alias}」マスの母音を編集しています。` : `Editing the vowel of easy-mode cell 「${cellEdit.alias}」.`)}
+                                ? (language === 'ko' ? `간편 모드 음원 전체의 「${cellEdit.label ?? cellEdit.alias}」 모음 모양을 편집하고 있습니다. 이 모음을 부르는 모든 칸과 줄(CVVC·연속음 포함)에 쓰입니다(칸에서 따로 편집한 모음은 제외).` : language === 'ja' ? `簡単モード音源全体の「${cellEdit.label ?? cellEdit.alias}」の母音の形を編集しています。この母音を歌うすべてのマスと行 (CVVC・連続音を含む) に使われます (マスで個別に編集した母音を除く)。` : `Editing the bank-wide shape of vowel 「${cellEdit.label ?? cellEdit.alias}」, used by every cell and line that sings it (CVVC and VCV included; cells with their own vowel edit excepted).`)
+                                : (language === 'ko' ? `간편 모드 「${cellEdit.label ?? cellEdit.alias}」 칸의 모음을 편집하고 있습니다.` : language === 'ja' ? `簡単モード「${cellEdit.label ?? cellEdit.alias}」マスの母音を編集しています。` : `Editing the vowel of easy-mode cell 「${cellEdit.label ?? cellEdit.alias}」.`)}
                         </p>
                         {cellEdit.target === 'vowel' && (
                             <p className="text-[10px] font-black leading-snug text-orange-700">
@@ -1714,6 +1714,11 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                                     <div className="flex gap-1 font-black">
                                         {(['A', 'E', 'I', 'O', 'U'] as const).map(v => (
                                             <button key={v} onClick={() => applyVowelPreset(v)} className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg text-xs font-black text-slate-700 transition-all shadow-sm">{v}</button>
+                                        ))}
+                                    </div>
+                                    <div className="flex gap-1 font-black">
+                                        {([['EO', 'ㅓ'], ['EU', 'ㅡ']] as const).map(([v, label]) => (
+                                            <button key={v} data-testid={`tract-preset-${v}`} onClick={() => applyVowelPreset(v)} className="flex-1 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-100 rounded-lg text-xs font-black text-emerald-700 transition-all shadow-sm">{label} <span className="text-[9px] opacity-60 font-bold">({v})</span></button>
                                         ))}
                                     </div>
                                     <div className="flex gap-1 font-black">
