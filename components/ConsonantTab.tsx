@@ -9,6 +9,18 @@ import EditorModeBar from './ui/EditorModeBar';
 import MultiSelectDropdown from './ui/MultiSelectDropdown';
 import { renderCvMix, type CvMixParams } from '../packages/engine-renderer/src/web/cvMix';
 import { toEqBandParams } from '../packages/engine-renderer/src/web/types';
+import EngineCvSynth from './consonant/EngineCvSynth';
+
+const SYNTH_MODE_KEY = 'otonashi-cv-synth-mode';
+type SynthMode = 'engine' | 'manual';
+const loadSynthMode = (): SynthMode => {
+    try { return window.localStorage.getItem(SYNTH_MODE_KEY) === 'manual' ? 'manual' : 'engine'; } catch { return 'engine'; }
+};
+const SYNTH_MODE_TEXT = {
+    ko: { engine: '엔진 합성', manual: '수동 믹스' },
+    en: { engine: 'Engine', manual: 'Manual mix' },
+    ja: { engine: 'エンジン合成', manual: '手動ミックス' },
+} as const;
 
 interface ConsonantTabProps {
     audioContext: AudioContext;
@@ -105,6 +117,20 @@ const yPxToVolume = (y: number, h: number) => {
 const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0 }) => {
     const { language } = useLanguage();
     const text = CONSONANT_TEXT[language];
+    // Engine: the consonant and vowel joined by the voicebank engine. Manual: clips placed by hand.
+    const [synthMode, setSynthModeState] = useState<SynthMode>(loadSynthMode);
+    const setSynthMode = (m: SynthMode) => {
+        setSynthModeState(m);
+        try { window.localStorage.setItem(SYNTH_MODE_KEY, m); } catch { /* storage unavailable */ }
+    };
+    const manualActive = isActive && synthMode === 'manual';
+    const modeSwitch = (
+        <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+            {(['engine', 'manual'] as const).map(m => (
+                <button key={m} data-testid={`cv-mode-${m}`} onClick={() => { if (sourceRef.current) { try { sourceRef.current.stop(); } catch { /* stopped */ } } setSynthMode(m); }} className={`rounded-md px-3 py-1.5 text-xs font-black ${synthMode === m ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{SYNTH_MODE_TEXT[language][m]}</button>
+            ))}
+        </div>
+    );
     const [vowelId, setVowelId] = useState("");
     const [consonantItems, setConsonantItems] = useState<ConsonantItem[]>([]);
     const [activeConsonantIndex, setActiveConsonantIndex] = useState(0);
@@ -335,7 +361,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     };
 
     useEffect(() => {
-        if (!isActive) return;
+        if (!manualActive) return;
         const handleKey = (e: KeyboardEvent) => {
             const target = e.target as HTMLElement | null;
             const isTyping = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
@@ -360,7 +386,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
         };
         window.addEventListener('keydown', handleKey);
         return () => window.removeEventListener('keydown', handleKey);
-    }, [isActive, togglePlay, handleUndo]);
+    }, [manualActive, togglePlay, handleUndo]);
 
     const getTrackVolumeGeometry = useCallback((track: 'vowel' | 'consonant', canvasW: number, canvasH: number) => {
         const vBuf = getBuffer(vowelId);
@@ -617,7 +643,11 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     }, [vowelId, consonantItems, activeConsonantIndex, vOffMs, cStretch, vStretch, vVolPts, cVolPts, selectedTrack, files, vowelGain, consonantGain, playheadTime]);
 
     return (
-        <div className="flex-1 p-3 md:p-6 flex flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold" onPointerUp={handleMouseUp}>
+        <>
+        <div className="flex-1 flex-col min-h-0" style={{ display: synthMode === 'engine' ? 'flex' : 'none' }}>
+            <EngineCvSynth audioContext={audioContext} files={files} onAddToRack={onAddToRack} isActive={isActive && synthMode === 'engine'} monitorGainValue={monitorGainValue} modeSwitch={modeSwitch} />
+        </div>
+        <div className="flex-1 p-3 md:p-6 flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold" style={{ display: synthMode === 'manual' ? 'flex' : 'none' }} onPointerUp={handleMouseUp}>
             <EditorModeBar
                 title={modeTitle}
                 hint={modeHint}
@@ -629,7 +659,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
             />
             <div className="bg-white/60 rounded-2xl md:rounded-3xl border border-slate-300 p-3 md:p-8 flex flex-col gap-4 md:gap-6 shadow-sm h-full overflow-y-auto custom-scrollbar">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4 flex-shrink-0">
-                    <div className="flex items-center gap-3"><div className="p-2 bg-indigo-500 rounded-xl text-white font-bold font-black"><Combine size={24} /></div><h2 className="text-lg md:text-xl text-slate-800 tracking-tight font-black">{text.title}</h2></div>
+                    <div className="flex items-center gap-3"><div className="p-2 bg-indigo-500 rounded-xl text-white font-bold font-black"><Combine size={24} /></div><h2 className="text-lg md:text-xl text-slate-800 tracking-tight font-black">{text.title}</h2>{modeSwitch}</div>
                     <div className="flex flex-wrap items-center gap-2 [&_button]:whitespace-nowrap">
                         <button onClick={() => applyConsonantPreset('unvoiced')} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] font-black text-slate-700 transition-all shadow-sm">{text.unvoiced}</button>
                         <button onClick={() => applyConsonantPreset('voiced')} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-[10px] font-black text-slate-700 transition-all shadow-sm">{text.voiced}</button>
@@ -716,6 +746,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
                 </div>
             </div>
         </div>
+        </>
     );
 };
 

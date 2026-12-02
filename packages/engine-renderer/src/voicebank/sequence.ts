@@ -13,7 +13,11 @@ import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type
  */
 export type Phoneme =
   | { kind: 'rest'; ms: number }
-  | { kind: 'consonant'; id: string; spec?: ConsonantSpec }
+  /**
+   * `clip`: a recorded consonant (at the source's rate, level already set) used as is instead of
+   * a rendered spec; `joinMs`: its crossfade into the following vowel (default the usual 5 ms).
+   */
+  | { kind: 'consonant'; id: string; spec?: ConsonantSpec; clip?: Float32Array; joinMs?: number }
   /** `tract`: the vowel as edited in the tract tab (keyframe ms from the vowel's start). */
   /**
    * `formants`: the vowel's own (another language's vowel; tract edits then don't apply);
@@ -126,6 +130,12 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       pieces.push({ samples: new Float32Array(ms(ph.ms)), overlap: 0, label: '_', kind: 'rest' });
       return;
     }
+    if (ph.kind === 'consonant' && ph.clip) {
+      const x = ph.clip.slice();
+      if (next?.kind === 'vowel') crossfadeOut(x, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
+      pieces.push({ samples: x, overlap: 0, label: ph.id, kind: 'consonant' });
+      return;
+    }
     if (ph.kind === 'consonant') {
       const spec = ph.spec ?? findConsonantPreset(ph.id);
       if (!spec) throw new Error(`no consonant preset for "${ph.id}"`);
@@ -150,6 +160,9 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       return;
     }
     const afterConsonant = prev?.kind === 'consonant';
+    // After a recorded clip the vowel fades in over the clip's crossfade.
+    const clipJoinMs = prev?.kind === 'consonant' && prev.clip ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0;
+    const consonantOverlapMs = clipJoinMs || OVERLAP_MS;
     const locus = afterConsonant ? consonantLocus(prev.id, ph.vowel) : null;
     // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
     // closure cuts the vowel short; another vowel or ん crossfades into it (VV).
@@ -160,7 +173,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const fromFormants = ph.glide ? scaleF(ph.glide) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? scaleF(NASAL_FORMANTS) : undefined;
     const startGlideMs = ph.glide ? GLIDE_MS : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
     const samples = renderVowel(ctx.vowelSource, {
-      durationMs: ph.ms + (afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0),
+      durationMs: ph.ms + (afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0),
       formants: scaleF(ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel]),
       level: ctx.level,
       material: ctx.material,
@@ -170,14 +183,14 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       endLocusF2: endLocus ? endLocus.f2 * fs : undefined,
       endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
       withAttack: !afterConsonant && !afterVoiced,
-      fadeInMs: afterVoiced ? VV_OVERLAP_MS : undefined,
+      fadeInMs: afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
       fadeOutMs: voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
       loopOffset: seed % Math.max(1, ctx.vowelSource.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
-      formantsAt: tractOf(ph) ? shiftedFormantsAt(scaledAt(tractFormantsAt(ph, tractOf(ph)!)), afterConsonant ? OVERLAP_MS : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
+      formantsAt: tractOf(ph) ? shiftedFormantsAt(scaledAt(tractFormantsAt(ph, tractOf(ph)!)), afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
     });
-    pieces.push({ samples, overlap: afterConsonant ? ms(OVERLAP_MS) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
+    pieces.push({ samples, overlap: afterConsonant ? ms(consonantOverlapMs) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowel, kind: 'vowel' });
   });
 
   // Lay pieces end to end; a vowel after a consonant starts `overlap` early and is summed in.

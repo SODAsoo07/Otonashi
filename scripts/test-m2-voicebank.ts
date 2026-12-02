@@ -43,6 +43,11 @@ import {
   buildTandokuVoicebankAsync,
   buildCvvcVoicebankAsync,
   type CellTract,
+  renderCvSynth,
+  placeOfConsonant,
+  prepareConsonantClip,
+  newSegment,
+  type CvSynthSettings,
 } from '../packages/engine-renderer/src/index.js';
 
 
@@ -857,6 +862,76 @@ console.log('batchim coda edits, files with progress');
   const cvvc = buildCvvcVoicebank(p, st);
   const cvvcSliced = await cvvc.filesAsync();
   check(!!cvvcSliced && cvvcSliced.length === buildCvvcVoicebank(p, st).files.length && cvvcSliced.some(f => f.path === 'reclist.txt'), 'CVVC files in slices include the reclist');
+}
+
+console.log('C-V synth through the engine');
+{
+  const base: CvSynthSettings = { consonant: findConsonantPreset('k')!, place: 'auto', vowel: 'a', level: 3, targetHz: 261.63, seed: 5, vowelMs: 400 };
+  const p = prepareTandoku(cup, undefined, { ...settings, targetHz: base.targetHz });
+  const ka = renderCvSynth(p, base);
+  let peak = 0;
+  for (const v of ka.samples) peak = Math.max(peak, Math.abs(v));
+  check(Math.abs(20 * Math.log10(peak) + 1) < 0.01, `peak at -1 dBFS (${(20 * Math.log10(peak)).toFixed(2)})`);
+  check(ka.phonemes.map(x => `${x.kind}:${x.label}`).join(' ').includes('consonant:k'), `phonemes: ${ka.phonemes.map(x => x.label).join(' ')}`);
+  check(renderCvSynth(p, base).samples.every((v, i) => v === ka.samples[i]), 'same settings render the same samples');
+
+  // A custom consonant set to the velar place renders exactly like k (the sound comes from the spec, the place from the setting).
+  const custom = { ...findConsonantPreset('k')!, id: 'my-k' };
+  check(placeOfConsonant('my-k') === 'none' && placeOfConsonant('k') === 'velar' && placeOfConsonant('m') === 'labial', 'places come from the preset table');
+  const asVelar = renderCvSynth(p, { ...base, consonant: custom, place: 'velar' });
+  check(asVelar.samples.length === ka.samples.length && asVelar.samples.every((v, i) => v === ka.samples[i]), 'a custom copy of k at the velar place = k');
+  const noPlace = renderCvSynth(p, { ...base, consonant: custom, place: 'none' });
+  const vStart = ka.phonemes.find(x => x.kind === 'vowel')!.start;
+  const diff = (a: Float32Array, b: Float32Array, from: number, to: number) => { let d = 0; for (let i = from; i < to; i++) d += Math.abs(a[i] - b[i]); return d / (to - from); };
+  check(diff(noPlace.samples, ka.samples, vStart, vStart + Math.round(0.03 * p.vowelSource.sampleRate)) > 1e-4, 'without a place the vowel starts without the velar transition');
+  check(renderCvSynth(p, { ...base, place: 'none' }).phonemes.some(x => x.kind === 'consonant' && x.label === 'k'), 'a preset with its place switched off keeps its name');
+
+  // Any custom segments, and the vowel alone.
+  const odd = renderCvSynth(p, { ...base, consonant: { id: 'zz', family: 'sonorant', segments: [newSegment('frication'), newSegment('voicing')] }, place: 'palatal' });
+  check(odd.samples.every(Number.isFinite) && odd.phonemes.some(x => x.label === 'zz'), 'a custom consonant with its own segments renders');
+  const vowelOnly = renderCvSynth(p, { ...base, consonant: null });
+  check(!vowelOnly.phonemes.some(x => x.kind === 'consonant'), 'no consonant: the vowel alone');
+  const longer = renderCvSynth(p, { ...base, consonantLength: 2 });
+  const cLen = (r: typeof ka) => { const c = r.phonemes.find(x => x.kind === 'consonant')!; return c.end - c.start; };
+  check(cLen(longer) > cLen(ka), `consonant length x2 makes it longer (${cLen(ka)} -> ${cLen(longer)} samples)`);
+}
+
+console.log('C-V synth with a recorded consonant (any file)');
+{
+  const p = prepareTandoku(cup, undefined, { ...settings, targetHz: 261.63 });
+  // 120 ms of silence, then 80 ms of noise, then silence, at 48 kHz.
+  const n = Math.round(0.4 * SR);
+  const raw = new Float32Array(n);
+  let x = 12345;
+  for (let i = Math.round(0.12 * SR); i < Math.round(0.2 * SR); i++) { x = (x * 1103515245 + 12345) >>> 0; raw[i] = ((x / 2 ** 32) - 0.5) * 0.3; }
+  const clip = prepareConsonantClip({ samples: raw, sampleRate: SR }, cup);
+  const clipMs = (clip.length / 44100) * 1000;
+  check(clipMs > 80 && clipMs < 125, `silence trimmed (frame-wise, 5 ms margins): ${clipMs.toFixed(0)} ms left of the 400 ms file`);
+
+  const rmsDb = (y: Float32Array) => 10 * Math.log10(y.reduce((a, v) => a + v * v, 0) / Math.max(1, y.length) + 1e-20);
+  const a = analyzeSource(cup.samples, cup.sampleRate);
+  const ratioIn = rmsDb(raw.subarray(Math.round(0.12 * SR), Math.round(0.2 * SR))) - rmsDb(cup.samples.subarray(a.stableStart, a.stableEnd));
+  const base: CvSynthSettings = { consonant: null, consonantClip: clip, clipLabel: 'rec', place: 'alveolar', vowel: 'a', level: 3, targetHz: 261.63, seed: 5, vowelMs: 400 };
+  const r = renderCvSynth(p, base);
+  const c = r.phonemes.find(ph => ph.kind === 'consonant')!;
+  const v = r.phonemes.find(ph => ph.kind === 'vowel')!;
+  const mid = r.samples.subarray(v.start + Math.round(0.15 * 44100), v.start + Math.round(0.3 * 44100));
+  const body = r.samples.subarray(c.start + Math.round(0.01 * 44100), c.end - Math.round(0.02 * 44100));
+  const ratioOut = rmsDb(body) - rmsDb(mid);
+  check(c.label === 'rec' && Math.abs(ratioOut - ratioIn) < 2.5, `the clip keeps its loudness against the vowel file (${ratioIn.toFixed(1)} dB in, ${ratioOut.toFixed(1)} dB out)`);
+  check(r.samples.every(Number.isFinite), 'renders without NaN');
+
+  const louder = renderCvSynth(p, { ...base, consonantGainDb: 6 });
+  const cl = louder.phonemes.find(ph => ph.kind === 'consonant')!;
+  check(rmsDb(louder.samples.subarray(cl.start, cl.end)) - rmsDb(louder.samples.subarray(louder.phonemes.find(ph => ph.kind === 'vowel')!.start + 6615, louder.phonemes.find(ph => ph.kind === 'vowel')!.start + 13230)) > ratioOut + 4, 'consonant level +6 dB raises the clip against the vowel');
+  const longer = renderCvSynth(p, { ...base, consonantLength: 1.5 });
+  const lc = longer.phonemes.find(ph => ph.kind === 'consonant')!;
+  check(lc.end - lc.start > (c.end - c.start) * 1.35, `length x1.5 stretches the clip (${c.end - c.start} -> ${lc.end - lc.start} samples)`);
+  const smooth = renderCvSynth(p, { ...base, joinMs: 30 });
+  const sc = smooth.phonemes.find(ph => ph.kind === 'consonant')!;
+  const tailRms = (y: Float32Array, end: number) => rmsDb(y.subarray(end - 220, end));
+  check(tailRms(smooth.samples, sc.end - 1323) > -200 && smooth.samples.every(Number.isFinite), 'a 30 ms crossfade into the vowel renders');
+  check(renderCvSynth(p, { ...base, place: 'none' }).samples.some((y, i) => y !== r.samples[i]), 'the place still shapes the vowel after a clip');
 }
 
 if (failures > 0) {

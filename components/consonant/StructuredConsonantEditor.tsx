@@ -6,8 +6,6 @@ import {
   CONSONANT_FAMILIES,
   JAPANESE_CONSONANTS,
   JAPANESE_VOWEL_FORMANTS,
-  KOREAN_CODAS,
-  KOREAN_ONSETS,
   MAX_CONSONANT_SEGMENTS,
   SEGMENT_KINDS,
   blankCustomConsonant,
@@ -31,6 +29,7 @@ import { prepareVowelSource } from '../../packages/engine-renderer/src/voicebank
 import { voicedExcitation } from '../../packages/engine-renderer/src/voicebank/sequence';
 import type { ConsonantEditRequest } from '../easy/recipe';
 import ConsonantFitPanel from './ConsonantFitPanel';
+import { isPresetConsonantId as isPresetId, loadWorkbench, saveWorkbench } from './workbench';
 
 interface StructuredConsonantEditorProps {
   audioContext: AudioContext;
@@ -233,30 +232,6 @@ const TEXT = {
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 
-/** Custom consonants and preset edits, kept in this browser between visits. */
-const WORKBENCH_KEY = 'otonashi-consonant-workbench-v1';
-interface Workbench { customs: ConsonantSpec[]; edits: Record<string, ConsonantSpec> }
-const isPresetId = (id: string) => Boolean(findConsonantPreset(id) || KOREAN_ONSETS[id] || KOREAN_CODAS[id]);
-function loadWorkbench(): Workbench {
-  try {
-    const raw = window.localStorage.getItem(WORKBENCH_KEY);
-    if (!raw) return { customs: [], edits: {} };
-    const v = JSON.parse(raw) as Partial<Workbench>;
-    const customs: ConsonantSpec[] = [];
-    for (const c of Array.isArray(v.customs) ? v.customs : []) {
-      const spec = sanitizeConsonantSpec(c);
-      if (spec && !isPresetId(spec.id) && !customs.some(x => x.id === spec.id)) customs.push(spec);
-    }
-    const edits: Record<string, ConsonantSpec> = {};
-    for (const c of Object.values(v.edits && typeof v.edits === 'object' ? v.edits : {})) {
-      const spec = sanitizeConsonantSpec(c);
-      if (spec && findConsonantPreset(spec.id)) edits[spec.id] = spec;
-    }
-    return { customs, edits };
-  } catch {
-    return { customs: [], edits: {} };
-  }
-}
 
 const NumberField: React.FC<{ label: string; value: number; step?: number; min?: number; max?: number; onChange: (v: number) => void }> = ({ label, value, step = 1, min, max, onChange }) => (
   <label className="flex items-center justify-between gap-2 text-[10px] font-black text-slate-500">
@@ -332,7 +307,7 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     const stash = stashedEditRef.current;
     const own = { ...edits };
     if (stash) { if (stash.spec) own[stash.id] = stash.spec; else delete own[stash.id]; }
-    try { window.localStorage.setItem(WORKBENCH_KEY, JSON.stringify({ customs, edits: own })); } catch { /* storage unavailable */ }
+    saveWorkbench({ customs, edits: own });
   }, [customs, edits]);
 
   /** Changes the consonant on show: a custom one in place, a preset as an edit. */
