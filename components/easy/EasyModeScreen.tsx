@@ -403,17 +403,28 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
   const [draft, setDraft] = useState<number | null>(null);
   const latest = useRef(value);
   const timer = useRef<number | null>(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  // Not dragging: follow the value from above (a reset, an undo).
-  if (draft === null && timer.current === null) latest.current = value;
-  const flush = () => {
-    if (draft === null && timer.current === null) return;
+  // The handler the drag began with: a value still pending goes there, even if the slider has
+  // meanwhile been handed another cell's value and handler.
+  const pending = useRef<((v: number) => void) | null>(null);
+  // Not dragging: follow the value from above (a reset, an undo, another cell).
+  if (timer.current === null && draft === null) latest.current = value;
+  const commit = () => {
     if (timer.current !== null) { window.clearTimeout(timer.current); timer.current = null; }
-    if (latest.current !== value) onChangeRef.current(latest.current);
+    const to = pending.current;
+    pending.current = null;
+    if (to) to(latest.current);
+  };
+  const flush = () => {
+    commit();
     setDraft(null);
   };
-  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
+  // Once the value from above has caught up (nothing pending), show it, not the draft: a drag
+  // that ended without a release event (touch cancelled) must not leave the handle behind.
+  useEffect(() => {
+    if (timer.current === null && pending.current === null) setDraft(null);
+  }, [value]);
+  // Unmounted mid-drag (another cell selected): the last value still reaches its own cell.
+  useEffect(() => () => commit(), []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <label className="block space-y-1">
       <span className="flex items-center justify-between text-[11px] font-black text-slate-500">
@@ -431,14 +442,19 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
           const v = Number(e.target.value);
           latest.current = v;
           setDraft(v);
+          if (!pending.current) pending.current = onChange;
           if (timer.current === null) {
             timer.current = window.setTimeout(() => {
               timer.current = null;
-              onChangeRef.current(latest.current);
+              const to = pending.current;
+              pending.current = null;
+              to?.(latest.current);
             }, 150);
           }
         }}
         onPointerUp={flush}
+        onPointerCancel={flush}
+        onTouchEnd={flush}
         onKeyUp={flush}
         onBlur={flush}
         className="w-full h-1.5 rounded-full appearance-none bg-slate-200 accent-indigo-500"
@@ -897,51 +913,6 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
-          <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
-            <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
-            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
-            <div className="pt-2">
-              <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v })} />
-            </div>
-            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.materialHint}</p>
-            <div className="pt-2">
-              <Slider testId="easy-gender" label={text.gender} value={settings.formantScale ?? 1} min={0.75} max={1.35} step={0.01} display={`x${(settings.formantScale ?? 1).toFixed(2)}`} onChange={v => setSettings({ formantScale: Math.abs(v - 1) < 0.005 ? undefined : v })} />
-            </div>
-            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.genderHint}</p>
-            {settings.material !== undefined && (
-              <button data-testid="easy-material-link" onClick={() => setSettings({ material: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.materialUnlink}</button>
-            )}
-          </div>
-
-          {onOpenInTract && (
-            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
-              <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
-              <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : 'grid-cols-5'}`}>
-                {(bankLanguage === 'ko' ? ['a', 'eo', 'o', 'u', 'eu', 'i', 'e'] : ['a', 'i', 'u', 'e', 'o']).map(v => {
-                  const kana = bankLanguage === 'ko'
-                    ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === v)!.label!
-                    : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
-                  const edited = !!(bankLanguage === 'ko' ? settings.koreanVowelTracts?.[v as 'a'] : settings.vowelTracts?.[v as 'a']);
-                  return (
-                    <button
-                      key={v}
-                      data-testid={`easy-vowel-shape-${v}`}
-                      disabled={!prepared}
-                      onClick={() => openVowelInTract(v)}
-                      className={`rounded-lg border py-1.5 text-xs font-black disabled:opacity-40 ${edited ? 'border-orange-300 bg-orange-50 text-orange-700' : 'border-slate-300 bg-white text-slate-700'}`}
-                    >
-                      {kana}{edited && <span className="block text-[9px]">{text.vowelShapeEdited}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] font-bold leading-snug text-slate-400">{text.vowelShapesHint}</p>
-              {(bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts) && Object.keys((bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts)!).length > 0 && (
-                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings(bankLanguage === 'ko' ? { koreanVowelTracts: undefined } : { vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
-              )}
-            </div>
-          )}
-
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
               <span className="text-[11px] font-black text-slate-500">{text.pitch}</span>
@@ -991,44 +962,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </span>
           </label>
 
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
-            <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
-            <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
-          </div>
-
           <button data-testid="easy-reroll" onClick={() => setSettings({ seed: Math.floor(Math.random() * 1e9) })} disabled={!prepared} className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40">
             <Dices size={14} /> {text.reroll}
           </button>
 
-          <div data-testid="easy-check" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="flex items-center justify-between gap-2">
-              <button data-testid="easy-check-toggle" aria-expanded={checkOpen} onClick={toggleCheck} className="flex items-center gap-1 text-xs font-black text-slate-700">
-                <ChevronDown size={14} className={`transition-transform ${checkOpen ? '' : '-rotate-90'}`} /> {text.check}
-              </button>
-              {checking || analyzing ? (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : progress ? text.building(progress[0], progress[1]) : text.checking}</span>
-              ) : bank ? (
-                bank.check.errors === 0 && bank.check.warnings === 0 ? (
-                  <span data-testid="easy-check-summary" className="flex items-center gap-1 text-[11px] font-black text-emerald-600"><CheckCircle2 size={13} /> {text.checkOk}</span>
-                ) : (
-                  <span data-testid="easy-check-summary" className="flex items-center gap-2 text-[11px] font-black">
-                    {bank.check.errors > 0 && <span className="text-rose-600">{text.errors(bank.check.errors)}</span>}
-                    {bank.check.warnings > 0 && <span className="text-amber-600">{text.warnings(bank.check.warnings)}</span>}
-                  </span>
-                )
-              ) : null}
-            </div>
-            {checkOpen && bankIssues.map(i => (
-              <p key={i.code} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {text.sourceNotice[i.code] ?? i.message}</p>
-            ))}
-            {checkOpen && (bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
-              <button key={k} onClick={() => setSelected(i.alias!)} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
-                {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
-                <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="min-w-0 flex-1">
@@ -1126,7 +1063,37 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           })()}
         </div>
 
-        <div className="w-full xl:w-72 xl:shrink-0">
+        {/* Right column: the bank's state and its voice, then the selected cell (left: sources and output). */}
+        <div className="flex w-full flex-col gap-4 xl:w-72 xl:shrink-0">
+          <div data-testid="easy-check" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <button data-testid="easy-check-toggle" aria-expanded={checkOpen} onClick={toggleCheck} className="flex items-center gap-1 text-xs font-black text-slate-700">
+                <ChevronDown size={14} className={`transition-transform ${checkOpen ? '' : '-rotate-90'}`} /> {text.check}
+              </button>
+              {checking || analyzing ? (
+                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : progress ? text.building(progress[0], progress[1]) : text.checking}</span>
+              ) : bank ? (
+                bank.check.errors === 0 && bank.check.warnings === 0 ? (
+                  <span data-testid="easy-check-summary" className="flex items-center gap-1 text-[11px] font-black text-emerald-600"><CheckCircle2 size={13} /> {text.checkOk}</span>
+                ) : (
+                  <span data-testid="easy-check-summary" className="flex items-center gap-2 text-[11px] font-black">
+                    {bank.check.errors > 0 && <span className="text-rose-600">{text.errors(bank.check.errors)}</span>}
+                    {bank.check.warnings > 0 && <span className="text-amber-600">{text.warnings(bank.check.warnings)}</span>}
+                  </span>
+                )
+              ) : null}
+            </div>
+            {checkOpen && bankIssues.map(i => (
+              <p key={i.code} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" /> {text.sourceNotice[i.code] ?? i.message}</p>
+            ))}
+            {checkOpen && (bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
+              <button key={k} onClick={() => setSelected(i.alias!)} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
+                {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
+                <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
+              </button>
+            ))}
+          </div>
+          <div>
           {selectedEntry && prepared ? (
             <div data-testid="easy-cell-editor" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
@@ -1144,13 +1111,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               </button>
               {!o.baked && selectedEntry.consonant && (
                 <>
-                  <Slider testId="easy-cell-consonant-length" label={text.consonantLength} value={o.consonantScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.consonantScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { consonantScale: v === 1 ? undefined : v })} />
-                  <Slider label={text.consonantStrength} value={o.consonantGainDb ?? 0} min={-12} max={12} step={0.5} display={`${(o.consonantGainDb ?? 0) >= 0 ? '+' : ''}${(o.consonantGainDb ?? 0).toFixed(1)} dB`} onChange={v => setOverride(selectedEntry.alias, { consonantGainDb: v === 0 ? undefined : v })} />
-                  <Slider label={text.transition} value={o.transitionScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.transitionScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { transitionScale: v === 1 ? undefined : v })} />
+                  <Slider key={`${selectedEntry.alias}:clen`} testId="easy-cell-consonant-length" label={text.consonantLength} value={o.consonantScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.consonantScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { consonantScale: v === 1 ? undefined : v })} />
+                  <Slider key={`${selectedEntry.alias}:cgain`} testId="easy-cell-consonant-gain" label={text.consonantStrength} value={o.consonantGainDb ?? 0} min={-12} max={12} step={0.5} display={`${(o.consonantGainDb ?? 0) >= 0 ? '+' : ''}${(o.consonantGainDb ?? 0).toFixed(1)} dB`} onChange={v => setOverride(selectedEntry.alias, { consonantGainDb: v === 0 ? undefined : v })} />
+                  <Slider key={`${selectedEntry.alias}:trans`} label={text.transition} value={o.transitionScale ?? 1} min={0.5} max={2} step={0.05} display={`x${(o.transitionScale ?? 1).toFixed(2)}`} onChange={v => setOverride(selectedEntry.alias, { transitionScale: v === 1 ? undefined : v })} />
                 </>
               )}
-              {!o.baked && <Slider label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />}
-              {!o.baked && <Slider label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />}
+              {!o.baked && <Slider key={`${selectedEntry.alias}:vlevel`} label={text.vowelLevel} value={o.level ?? settings.level} min={0} max={5} step={1} display={o.level === undefined ? text.followBank : `${o.level} / 5`} onChange={v => setOverride(selectedEntry.alias, { level: v })} />}
+              {!o.baked && <Slider key={`${selectedEntry.alias}:vlen`} label={text.vowelLength} value={o.vowelMs ?? settings.vowelMs} min={250} max={1200} step={10} display={`${o.vowelMs ?? settings.vowelMs} ms`} onChange={v => setOverride(selectedEntry.alias, { vowelMs: v === settings.vowelMs ? undefined : v })} />}
               {!o.baked && (selectedEntry.consonant || selectedEntry.coda) && (
                 <button
                   data-testid="easy-cell-open-advanced"
@@ -1228,6 +1195,56 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <div className="rounded-2xl border border-dashed border-slate-300 p-4 text-xs font-bold text-slate-400">{text.cellHint}</div>
           )}
           <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
+          </div>
+          <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
+            <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
+            <div className="pt-2">
+              <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v })} />
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.materialHint}</p>
+            <div className="pt-2">
+              <Slider testId="easy-gender" label={text.gender} value={settings.formantScale ?? 1} min={0.75} max={1.35} step={0.01} display={`x${(settings.formantScale ?? 1).toFixed(2)}`} onChange={v => setSettings({ formantScale: Math.abs(v - 1) < 0.005 ? undefined : v })} />
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-400">{text.genderHint}</p>
+            {settings.material !== undefined && (
+              <button data-testid="easy-material-link" onClick={() => setSettings({ material: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.materialUnlink}</button>
+            )}
+          </div>
+
+          {onOpenInTract && (
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+              <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
+              <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : 'grid-cols-5'}`}>
+                {(bankLanguage === 'ko' ? ['a', 'eo', 'o', 'u', 'eu', 'i', 'e'] : ['a', 'i', 'u', 'e', 'o']).map(v => {
+                  const kana = bankLanguage === 'ko'
+                    ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === v)!.label!
+                    : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
+                  const edited = !!(bankLanguage === 'ko' ? settings.koreanVowelTracts?.[v as 'a'] : settings.vowelTracts?.[v as 'a']);
+                  return (
+                    <button
+                      key={v}
+                      data-testid={`easy-vowel-shape-${v}`}
+                      disabled={!prepared}
+                      onClick={() => openVowelInTract(v)}
+                      className={`rounded-lg border py-1.5 text-xs font-black disabled:opacity-40 ${edited ? 'border-orange-300 bg-orange-50 text-orange-700' : 'border-slate-300 bg-white text-slate-700'}`}
+                    >
+                      {kana}{edited && <span className="block text-[9px]">{text.vowelShapeEdited}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] font-bold leading-snug text-slate-400">{text.vowelShapesHint}</p>
+              {(bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts) && Object.keys((bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts)!).length > 0 && (
+                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings(bankLanguage === 'ko' ? { koreanVowelTracts: undefined } : { vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
+              )}
+            </div>
+          )}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
+            <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
+            <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
+          </div>
         </div>
       </div>
     </div>

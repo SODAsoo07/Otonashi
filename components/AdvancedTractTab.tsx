@@ -397,6 +397,15 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     const [selectedTrackId, setSelectedTrackId] = useState('pitch');
 
     const [sidebarWidth, setSidebarWidth] = useState(420);
+    // Phones: the drawing and the settings stack instead of sharing a row (the 420 px sidebar left
+    // the drawing no room); the tab scrolls.
+    const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches);
+    useEffect(() => {
+        const mq = window.matchMedia('(max-width: 767px)');
+        const on = () => setIsNarrow(mq.matches);
+        mq.addEventListener('change', on);
+        return () => mq.removeEventListener('change', on);
+    }, []);
     const [isResizing, setIsResizing] = useState(false);
     const [previewBuffer, setPreviewBuffer] = useState<AudioBuffer | null>(null);
     const [sidebarTab, setSidebarTab] = useState<'settings' | 'eq'>('settings');
@@ -450,6 +459,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     // Easy-mode cell editing: the cell's vowel tracks replace the timeline (the user's own timeline
     // is put aside and restored), and playback renders through the easy-mode engine.
     const [cellLevel, setCellLevel] = useState(0);
+    const [cellDetailsOpen, setCellDetailsOpen] = useState(false);
     const [cellTiming, setCellTiming] = useState<{ durationSec: number; vowelStartSec: number } | null>(null);
     const stashedTimelineRef = useRef<{ tracks: AdvTrack[]; duration: number; undo: any[]; redo: any[] } | null>(null);
     const cellTracks = useMemo(() => cellEdit ? advTracks.filter(t => CELL_TRACT_TRACKS.has(t.id)) : advTracks, [cellEdit, advTracks]);
@@ -1541,42 +1551,49 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     }, [isActive, handleSimulationPlay, handleUndo]);
 
     return (
-        <div className="flex-1 flex flex-col p-2 gap-2 animate-in fade-in overflow-hidden h-full">
+        <div className="flex-1 flex flex-col p-2 gap-2 animate-in fade-in overflow-y-auto overflow-x-hidden h-full">
             {showAnalyzer && <FormantAnalyzer files={files} audioContext={audioContext} onClose={() => setShowAnalyzer(false)} onApply={handleAnalyzerApply} />}
             {cellEdit && (
-                <div data-testid="tract-cell-bar" className="mx-1 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 px-4 py-2.5">
-                    <div className="min-w-0 space-y-0.5">
-                        <p className="text-xs font-black text-orange-800">
+                <div data-testid="tract-cell-bar" className="mx-1 shrink-0 space-y-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="min-w-0 text-xs font-black text-orange-800">
                             {cellEdit.target === 'vowel'
-                                ? (language === 'ko' ? `간편 모드 음원 전체의 「${cellEdit.label ?? cellEdit.alias}」 모음 모양을 편집하고 있습니다. 이 모음을 부르는 모든 칸과 줄(CVVC·연속음 포함)에 쓰입니다(칸에서 따로 편집한 모음은 제외).` : language === 'ja' ? `簡単モード音源全体の「${cellEdit.label ?? cellEdit.alias}」の母音の形を編集しています。この母音を歌うすべてのマスと行 (CVVC・連続音を含む) に使われます (マスで個別に編集した母音を除く)。` : `Editing the bank-wide shape of vowel 「${cellEdit.label ?? cellEdit.alias}」, used by every cell and line that sings it (CVVC and VCV included; cells with their own vowel edit excepted).`)
-                                : (language === 'ko' ? `간편 모드 「${cellEdit.label ?? cellEdit.alias}」 칸의 모음을 편집하고 있습니다.` : language === 'ja' ? `簡単モード「${cellEdit.label ?? cellEdit.alias}」マスの母音を編集しています。` : `Editing the vowel of easy-mode cell 「${cellEdit.label ?? cellEdit.alias}」.`)}
+                                ? (language === 'ko' ? `음원 전체 「${cellEdit.label ?? cellEdit.alias}」 모음 모양 편집 중` : language === 'ja' ? `音源全体の「${cellEdit.label ?? cellEdit.alias}」母音の形を編集中` : `Editing the bank-wide 「${cellEdit.label ?? cellEdit.alias}」 vowel shape`)
+                                : (language === 'ko' ? `「${cellEdit.label ?? cellEdit.alias}」 칸 모음 편집 중` : language === 'ja' ? `「${cellEdit.label ?? cellEdit.alias}」マスの母音を編集中` : `Editing cell 「${cellEdit.label ?? cellEdit.alias}」's vowel`)}
+                            <button data-testid="tract-cell-details-toggle" onClick={() => setCellDetailsOpen(v => !v)} className="ml-2 text-[10px] font-black text-orange-600 underline">
+                                {cellDetailsOpen ? (language === 'ko' ? '접기' : language === 'ja' ? '閉じる' : 'less') : (language === 'ko' ? '자세히' : language === 'ja' ? '詳しく' : 'more')}
+                            </button>
                         </p>
-                        {cellEdit.target === 'vowel' && (
-                            <p className="text-[10px] font-black leading-snug text-orange-700">
-                                {language === 'ko' ? '음원 전체 모음은 한 가지 모양으로 저장됩니다(이음새가 맞도록). 모음 프리셋 버튼이나 혀·입술을 끌어 정하세요. 끄는 동안 소리가 납니다.' : language === 'ja' ? '音源全体の母音は一つの形で保存されます (つなぎ目が合うように)。母音プリセットか舌・唇のドラッグで決めてください。ドラッグ中は音が鳴ります。' : 'A bank vowel is kept as one shape (so the joins match). Set it with the vowel presets or by dragging the tongue and lips; dragging plays it.'}
+                        <div className="flex flex-wrap items-center gap-2">
+                            {cellEdit.target === 'cell' && <label className="flex items-center gap-2 text-[11px] font-black text-orange-800">
+                                {language === 'ko' ? '모음 강도' : language === 'ja' ? '母音の強さ' : 'Vowel strength'}
+                                <input data-testid="tract-cell-level" type="range" min={0} max={5} step={1} value={cellLevel} onChange={e => changeCellLevel(Number(e.target.value))} className="h-1.5 w-20 accent-orange-500" />
+                                <span className="w-8 font-mono">{cellLevel} / 5</span>
+                            </label>}
+                            <button onClick={() => onCellEditCancel?.()} className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-xs font-black text-orange-700">
+                                {language === 'ko' ? '취소' : language === 'ja' ? 'キャンセル' : 'Cancel'}
+                            </button>
+                            <button data-testid="tract-cell-return" onClick={returnCell} className="rounded-lg bg-orange-600 px-2.5 py-1 text-xs font-black text-white">
+                                {language === 'ko' ? '간편 모드로 돌려보내기' : language === 'ja' ? '簡単モードに戻す' : 'Back to easy mode'}
+                            </button>
+                        </div>
+                    </div>
+                    {cellDetailsOpen && (
+                        <div data-testid="tract-cell-details" className="space-y-0.5">
+                            {cellEdit.target === 'vowel' && (
+                                <p className="text-[10px] font-black leading-snug text-orange-700">
+                                    {language === 'ko' ? '이 모음을 부르는 모든 칸과 줄(CVVC·연속음 포함)에 쓰입니다(칸에서 따로 편집한 모음은 제외). 이음새가 맞도록 한 가지 모양으로 저장되니, 모음 프리셋 버튼이나 혀·입술을 끌어 정하세요. 끄는 동안 소리가 납니다.' : language === 'ja' ? 'この母音を歌うすべてのマスと行 (CVVC・連続音を含む) に使われます (マスで個別に編集した母音を除く)。つなぎ目が合うよう一つの形で保存されるので、母音プリセットか舌・唇のドラッグで決めてください。ドラッグ中は音が鳴ります。' : 'Used by every cell and line that sings this vowel (CVVC and VCV included; cells with their own vowel edit excepted). It is kept as one shape so the joins match: set it with the vowel presets or by dragging the tongue and lips; dragging plays it.'}
+                                </p>
+                            )}
+                            <p className="text-[10px] font-bold leading-snug text-orange-700">
+                                {language === 'ko'
+                                    ? '혀·입술·목·비강·성별 트랙이 그대로 저장됩니다. 재생과 혀·입술을 끌 때 나는 소리는 간편 모드 엔진으로 들리며(음원에 들어갈 소리), 소스·EQ·숨소리·피치·자음 트랙은 쓰이지 않습니다. 모음 강도가 0이면 자음 바로 뒤 말고는 모음 모양이 거의 들리지 않습니다.'
+                                    : language === 'ja'
+                                        ? '舌・唇・喉・鼻腔・性別のトラックがそのまま保存されます。再生と舌・唇のドラッグ中の音は簡単モードのエンジンで鳴り(音源に入る音)、ソース・EQ・息・ピッチ・子音トラックは使われません。母音の強さが 0 だと子音の直後以外は母音の形がほぼ聞こえません。'
+                                        : 'The tongue, lips, throat, nasal and gender tracks are saved as they are. Playback and the sound while dragging use the easy-mode engine (the sound the bank gets); the source, EQ, breath, pitch and consonant tracks are not used. At vowel strength 0 the vowel shape is barely heard outside the consonant transition.'}
                             </p>
-                        )}
-                        <p className="text-[10px] font-bold leading-snug text-orange-700">
-                            {language === 'ko'
-                                ? '혀·입술·목·비강·성별 트랙이 그대로 저장됩니다. 재생과 혀·입술을 끌 때 나는 소리는 간편 모드 엔진으로 들리며(음원에 들어갈 소리), 소스·EQ·숨소리·피치·자음 트랙은 쓰이지 않습니다. 모음 강도가 0이면 자음 바로 뒤 말고는 모음 모양이 거의 들리지 않습니다.'
-                                : language === 'ja'
-                                    ? '舌・唇・喉・鼻腔・性別のトラックがそのまま保存されます。再生と舌・唇のドラッグ中の音は簡単モードのエンジンで鳴り(音源に入る音)、ソース・EQ・息・ピッチ・子音トラックは使われません。母音の強さが 0 だと子音の直後以外は母音の形がほぼ聞こえません。'
-                                    : 'The tongue, lips, throat, nasal and gender tracks are saved as they are. Playback and the sound while dragging use the easy-mode engine (the sound the bank gets); the source, EQ, breath, pitch and consonant tracks are not used. At vowel strength 0 the vowel shape is barely heard outside the consonant transition.'}
-                        </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                        {cellEdit.target === 'cell' && <label className="flex items-center gap-2 text-[11px] font-black text-orange-800">
-                            {language === 'ko' ? '모음 강도' : language === 'ja' ? '母音の強さ' : 'Vowel strength'}
-                            <input data-testid="tract-cell-level" type="range" min={0} max={5} step={1} value={cellLevel} onChange={e => changeCellLevel(Number(e.target.value))} className="h-1.5 w-24 accent-orange-500" />
-                            <span className="w-8 font-mono">{cellLevel} / 5</span>
-                        </label>}
-                        <button onClick={() => onCellEditCancel?.()} className="rounded-lg border border-orange-200 bg-white px-3 py-1.5 text-xs font-black text-orange-700">
-                            {language === 'ko' ? '취소' : language === 'ja' ? 'キャンセル' : 'Cancel'}
-                        </button>
-                        <button data-testid="tract-cell-return" onClick={returnCell} className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-black text-white">
-                            {language === 'ko' ? '간편 모드로 돌려보내기' : language === 'ja' ? '簡単モードに戻す' : 'Back to easy mode'}
-                        </button>
-                    </div>
+                        </div>
+                    )}
                 </div>
             )}
             <EditorModeBar
@@ -1662,9 +1679,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                     </div>
                 </div>
             ) : (
-                <div className="flex-1 flex gap-0 shrink-0 min-h-0 flex-[3]">
+                <div className={`flex-1 flex shrink-0 flex-[3] ${isNarrow ? 'flex-col gap-2' : 'gap-0 min-h-0'}`}>
                 {/* Responsive Visualizer */}
-                <TractVisualizer
+                <div className={isNarrow ? 'h-[300px] shrink-0' : 'contents'}><TractVisualizer
                     liveTract={liveTract}
                     manualPitch={manualPitch}
                     manualGender={manualGender}
@@ -1679,13 +1696,13 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                     onDownload={handleDownloadResult}
                     onSaveToRack={handleSaveToRack}
                     onMouseDown={handleSimulationMouseDown}
-                />
+                /></div>
 
                 {/* Resizer Handle */}
-                <div className={`w-1.5 hover:bg-blue-400/50 cursor-col-resize transition-colors ${isResizing ? 'dynamic-primary' : ''}`} onMouseDown={(e) => { setIsResizing(true); e.preventDefault(); }} />
+                <div className={`${isNarrow ? 'hidden' : ''} w-1.5 hover:bg-blue-400/50 cursor-col-resize transition-colors ${isResizing ? 'dynamic-primary' : ''}`} onMouseDown={(e) => { setIsResizing(true); e.preventDefault(); }} />
 
                 {/* Sidebar (Settings/EQ) */}
-                <div className="bg-white/40 dynamic-radius border border-slate-300 flex flex-col overflow-hidden shrink-0 shadow-sm" style={{ width: `${sidebarWidth}px` }}>
+                <div className={`bg-white/40 dynamic-radius border border-slate-300 flex flex-col overflow-hidden shrink-0 shadow-sm ${isNarrow ? 'max-h-[70vh]' : ''}`} style={{ width: isNarrow ? '100%' : `${sidebarWidth}px` }}>
                     <div className="flex border-b border-slate-300 bg-white/40">
                         <button onClick={() => setSidebarTab('settings')} className={`flex-1 py-3 text-xs font-black transition-all ${sidebarTab === 'settings' ? 'bg-white dynamic-primary-text border-b-2 dynamic-primary-border shadow-sm' : 'text-slate-500'}`}><Settings2 size={14} className="inline mr-1" /> {text.settings}</button>
                         <button onClick={() => setSidebarTab('eq')} className={`flex-1 py-3 text-xs font-black transition-all ${sidebarTab === 'eq' ? 'bg-white text-pink-600 border-b-2 border-pink-500 shadow-sm' : 'text-slate-500'}`}><AudioLines size={14} className="inline mr-1" /> {text.eq}</button>
@@ -1887,7 +1904,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
 
             )}
             {/* Bottom Section (Timeline Editor) - Responsive Flex */}
-            <div className={`flex flex-col shrink-0 min-h-0 ${isTimelineOpen ? 'flex-[2]' : 'flex-none'}`}>
+            <div className={`flex flex-col shrink-0 ${isTimelineOpen ? (cellEdit?.target === 'vowel' ? 'flex-none' : 'flex-[2] min-h-[260px]') : 'flex-none'}`}>
                 <div className="flex items-center justify-between px-3 py-1.5 bg-slate-50 border-b border-slate-200 shrink-0 gap-2">
                     <div className="flex items-center gap-2">
                         {(onSendToStudio || onSendToVocoder) && (
@@ -1921,6 +1938,15 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                         {language === 'ko' ? (isTimelineOpen ? '키프레임 닫기' : '키프레임 열기') : language === 'ja' ? (isTimelineOpen ? 'キーフレームを隠す' : 'キーフレームを表示') : (isTimelineOpen ? 'Hide keyframes' : 'Show keyframes')}
                     </button>
                 </div>
+                {isTimelineOpen && cellEdit?.target === 'vowel' && (
+                    <p data-testid="tract-vowel-no-keyframes" className="mx-1 rounded-xl border border-dashed border-slate-300 bg-white/60 p-3 text-[11px] font-bold leading-snug text-slate-500">
+                        {language === 'ko'
+                            ? '음원 전체 모음 모양은 시간에 따라 바뀌지 않는 한 가지 모양이라 키프레임이 없습니다(바뀌면 CVVC·연속음 이음새가 어긋납니다). 위의 혀·입술을 끌거나 모음 프리셋으로 정하세요. 시간에 따라 움직이는 모음은 간편 모드 칸에서 "성도 탭에서 모음 편집"으로 키프레임을 쓸 수 있습니다.'
+                            : language === 'ja'
+                                ? '音源全体の母音の形は時間で変わらない一つの形なので、キーフレームはありません (変わると CVVC・連続音のつなぎ目がずれます)。上の舌・唇をドラッグするか母音プリセットで決めてください。時間で動く母音は、簡単モードのマスの「声道タブで母音を編集」でキーフレームを使えます。'
+                                : 'A bank-wide vowel shape is one shape that does not change over time, so it has no keyframes (a moving shape would break the CVVC / VCV joins). Set it by dragging the tongue and lips above or with the vowel presets. For a vowel that moves, edit a single cell ("Edit the vowel in the tract tab") with keyframes.'}
+                    </p>
+                )}
                 {isTimelineOpen && cellEdit?.target !== 'vowel' && (
                 <TimelineEditor
                     advTracks={cellTracks}
