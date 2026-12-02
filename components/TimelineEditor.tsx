@@ -612,9 +612,11 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     width={canvasSize.w} 
                     height={canvasSize.h} 
                     className={`w-full h-full ${cursorClass}`} 
-                    onMouseDown={handleMouseDown} 
-                    onMouseMove={handleMouseMove} 
-                    onMouseUp={handleMouseUp}
+                    onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); handleMouseDown(e); }}
+                    onPointerMove={handleMouseMove}
+                    onPointerUp={handleMouseUp}
+                    onPointerCancel={handleMouseUp}
+                    style={{ touchAction: 'none' }}
                     onContextMenu={e => e.preventDefault()} 
                 />
                 <div className="absolute top-1.5 left-1.5 bg-white/90 backdrop-blur border border-slate-200 px-2 py-1 rounded text-[10px] font-black text-slate-600 flex gap-2 pointer-events-none shadow-sm">

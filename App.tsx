@@ -267,6 +267,42 @@ const AppContent: React.FC = () => {
     const [showHelp, setShowHelp] = useState(false);
     const [appMode, setAppModeState] = useState<AppMode>(readAppMode);
     const [easyRecipe, setEasyRecipe] = useState<EasyRecipe>(createDefaultEasyRecipe);
+    // Easy mode's own undo / redo (its settings, cell edits and bake-ins), separate from the
+    // advanced tabs' file history. A burst of changes (a slider drag) is one step.
+    const easyHistoryRef = useRef<{ undo: EasyRecipe[]; redo: EasyRecipe[]; last: EasyRecipe; lastAt: number; skip: boolean }>({ undo: [], redo: [], last: easyRecipe, lastAt: 0, skip: false });
+    const [easyHistorySize, setEasyHistorySize] = useState({ undo: 0, redo: 0 });
+    useEffect(() => {
+        const h = easyHistoryRef.current;
+        if (h.last === easyRecipe) return;
+        if (h.skip) {
+            h.skip = false;
+        } else {
+            const now = Date.now();
+            if (now - h.lastAt > 700 || h.undo.length === 0) h.undo = [...h.undo.slice(-49), h.last];
+            h.lastAt = now;
+            h.redo = [];
+        }
+        h.last = easyRecipe;
+        setEasyHistorySize({ undo: h.undo.length, redo: h.redo.length });
+    }, [easyRecipe]);
+    /** A loaded project or restored autosave starts a fresh easy-mode history. */
+    const resetEasyRecipe = useCallback((recipe: EasyRecipe) => {
+        easyHistoryRef.current = { undo: [], redo: [], last: recipe, lastAt: 0, skip: false };
+        setEasyHistorySize({ undo: 0, redo: 0 });
+        setEasyRecipe(recipe);
+    }, []);
+    const stepEasyHistory = useCallback((direction: 'undo' | 'redo') => {
+        const h = easyHistoryRef.current;
+        const from = direction === 'undo' ? h.undo : h.redo;
+        if (from.length === 0) return;
+        const target = from[from.length - 1];
+        if (direction === 'undo') { h.undo = h.undo.slice(0, -1); h.redo = [...h.redo, h.last]; }
+        else { h.redo = h.redo.slice(0, -1); h.undo = [...h.undo, h.last]; }
+        h.skip = true;
+        h.lastAt = 0;
+        setEasyHistorySize({ undo: h.undo.length, redo: h.redo.length });
+        setEasyRecipe(target);
+    }, []);
     const [consonantEditRequest, setConsonantEditRequest] = useState<ConsonantEditRequest | null>(null);
     const [tractCellRequest, setTractCellRequest] = useState<TractCellEditRequest | null>(null);
     const [bakeRequest, setBakeRequest] = useState<BakeRequest | null>(null);
@@ -279,6 +315,9 @@ const AppContent: React.FC = () => {
     const [isRackOpen, setIsRackOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768);
     const [tabHistories, setTabHistories] = useState<Record<TabId, TabHistory>>(createEmptyTabHistories);
     const [pendingRecoveryTs, setPendingRecoveryTs] = useState<number | null>(null);
+    // No autosave until the stored one has been looked at and, if there is one, the user has
+    // answered the restore prompt: saving the fresh, empty start would overwrite it.
+    const [recoveryChecked, setRecoveryChecked] = useState(false);
     const [isRecovering, setIsRecovering] = useState(false);
     const [monitorVolume, setMonitorVolume] = useState(80);
     const [isResizing, setIsResizing] = useState(false);
@@ -321,6 +360,8 @@ const AppContent: React.FC = () => {
     }, [activeTab]);
 
     const handleGlobalUndo = useCallback(() => {
+        // In easy mode, undo is easy mode's own (not the rack's: that removed the source file).
+        if (appMode === 'easy') { stepEasyHistory('undo'); return; }
         const currentHistory = tabHistories[activeTab];
         if (!currentHistory || currentHistory.undo.length === 0) return;
         const prevState = currentHistory.undo[currentHistory.undo.length - 1];
@@ -337,9 +378,10 @@ const AppContent: React.FC = () => {
         });
         setFiles(prevState.files);
         setActiveFileId(prevState.activeFileId);
-    }, [tabHistories, activeTab, files, activeFileId]);
+    }, [tabHistories, activeTab, files, activeFileId, appMode, stepEasyHistory]);
 
     const handleGlobalRedo = useCallback(() => {
+        if (appMode === 'easy') { stepEasyHistory('redo'); return; }
         const currentHistory = tabHistories[activeTab];
         if (!currentHistory || currentHistory.redo.length === 0) return;
         const nextState = currentHistory.redo[currentHistory.redo.length - 1];
@@ -356,7 +398,7 @@ const AppContent: React.FC = () => {
         });
         setFiles(nextState.files);
         setActiveFileId(nextState.activeFileId);
-    }, [tabHistories, activeTab, files, activeFileId]);
+    }, [tabHistories, activeTab, files, activeFileId, appMode, stepEasyHistory]);
 
     useEffect(() => {
         const rootStyle = document.documentElement.style;
@@ -421,7 +463,7 @@ const AppContent: React.FC = () => {
         setActiveTab(normalizeTabId(data.activeTab));
         setFileCounter(typeof data.fileCounter === 'number' ? data.fileCounter : Math.max(1, importedFiles.length + 1));
         setTabHistories(createEmptyTabHistories());
-        setEasyRecipe(sanitizeEasyRecipe(data.easyRecipe) ?? createDefaultEasyRecipe());
+        resetEasyRecipe(sanitizeEasyRecipe(data.easyRecipe) ?? createDefaultEasyRecipe());
         if (data.appMode === 'easy' || data.appMode === 'advanced') setAppMode(data.appMode);
     }, [setAppMode]);
 
@@ -587,6 +629,8 @@ const AppContent: React.FC = () => {
                 if (mounted) setPendingRecoveryTs(ts);
             } catch (err) {
                 console.warn('Failed to read autosave', err);
+            } finally {
+                if (mounted) setRecoveryChecked(true);
             }
         };
         void loadRecovery();
@@ -613,7 +657,9 @@ const AppContent: React.FC = () => {
         }
     }, [buildPackedProjectBlob, autosaveSignature]);
 
+    const autosaveBlocked = !recoveryChecked || pendingRecoveryTs !== null;
     useEffect(() => {
+        if (autosaveBlocked) return;
         if (lastAutosaveSignatureRef.current === autosaveSignature) return;
         if (autosaveTimerRef.current) {
             window.clearTimeout(autosaveTimerRef.current);
@@ -627,17 +673,17 @@ const AppContent: React.FC = () => {
                 autosaveTimerRef.current = null;
             }
         };
-    }, [autosaveSignature, saveAutosaveNow]);
+    }, [autosaveSignature, saveAutosaveNow, autosaveBlocked]);
 
     useEffect(() => {
         const onBeforeUnload = () => {
-            if (lastAutosaveSignatureRef.current !== autosaveSignature) {
+            if (!autosaveBlocked && lastAutosaveSignatureRef.current !== autosaveSignature) {
                 void saveAutosaveNow();
             }
         };
         window.addEventListener('beforeunload', onBeforeUnload);
         return () => window.removeEventListener('beforeunload', onBeforeUnload);
-    }, [autosaveSignature, saveAutosaveNow]);
+    }, [autosaveSignature, saveAutosaveNow, autosaveBlocked]);
 
     const handleRecoverAutosave = useCallback(async () => {
         try {
@@ -889,10 +935,10 @@ const AppContent: React.FC = () => {
                         <span className="text-[9px] text-slate-400 font-bold">{text.monitor}</span>
                     </div>
                     <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-0.5 border border-slate-200">
-                        <button onClick={handleGlobalUndo} disabled={activeTabHistory.undo.length === 0} title={text.undo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
+                        <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : activeTabHistory.undo.length === 0} title={text.undo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
                             <Undo2 size={16} />
                         </button>
-                        <button onClick={handleGlobalRedo} disabled={activeTabHistory.redo.length === 0} title={text.redo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
+                        <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : activeTabHistory.redo.length === 0} title={text.redo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
                             <Redo2 size={16} />
                         </button>
                     </div>
@@ -937,6 +983,36 @@ const AppContent: React.FC = () => {
 
                 <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
                     <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'easy' ? 'flex' : 'none' }}>
+                        {(tractCellRequest || consonantEditRequest) && (
+                            // An edit opened from easy mode is still open in an advanced tab: say so, with a way back or out.
+                            <div data-testid="easy-open-edit-bar" className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-orange-200 bg-orange-50 px-4 py-2">
+                                <span className="text-xs font-black text-orange-800">
+                                    {(() => {
+                                        const name = tractCellRequest ? (tractCellRequest.label ?? tractCellRequest.alias) : (consonantEditRequest!.label ?? consonantEditRequest!.alias);
+                                        const where = tractCellRequest
+                                            ? (language === 'ko' ? '성도 탭' : language === 'ja' ? '声道タブ' : 'the tract tab')
+                                            : (language === 'ko' ? '자음 생성기' : language === 'ja' ? '子音ジェネレーター' : 'the consonant generator');
+                                        return language === 'ko' ? `${where}에서 「${name}」 편집이 열려 있습니다.` : language === 'ja' ? `${where}で「${name}」の編集が開いています。` : `An edit of 「${name}」 is open in ${where}.`;
+                                    })()}
+                                </span>
+                                <span className="flex gap-2">
+                                    <button
+                                        data-testid="easy-open-edit-cancel"
+                                        onClick={() => { setTractCellRequest(null); setConsonantEditRequest(null); }}
+                                        className="rounded-lg border border-orange-200 bg-white px-3 py-1 text-xs font-black text-orange-700"
+                                    >
+                                        {language === 'ko' ? '편집 취소' : language === 'ja' ? '編集をキャンセル' : 'Cancel the edit'}
+                                    </button>
+                                    <button
+                                        data-testid="easy-open-edit-go"
+                                        onClick={() => { setActiveTab(tractCellRequest ? 'sim' : 'generator'); setAppMode('advanced'); }}
+                                        className="rounded-lg bg-orange-600 px-3 py-1 text-xs font-black text-white"
+                                    >
+                                        {language === 'ko' ? '편집으로 돌아가기' : language === 'ja' ? '編集に戻る' : 'Back to the edit'}
+                                    </button>
+                                </span>
+                            </div>
+                        )}
                         <EasyModeScreen
                             audioContext={audioContext}
                             files={files}

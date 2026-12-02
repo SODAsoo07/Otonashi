@@ -16,7 +16,8 @@ interface TractVisualizerProps {
     onPlayToggle: () => void;
     onDownload: () => void;
     onSaveToRack: () => void;
-    onMouseDown: (e: React.MouseEvent, mode: 'tongue' | 'lips' | 'nasal') => void;
+    /** Pointer (mouse or touch) pressed on an articulator: the drag starts. */
+    onMouseDown: (e: React.PointerEvent, mode: 'tongue' | 'lips' | 'nasal') => void;
     size?: 'default' | 'compact';
 }
 
@@ -71,7 +72,7 @@ const TractVisualizer: React.FC<TractVisualizerProps> = ({
                             : 'h-[80%] w-auto max-w-[420px] max-h-[520px] min-w-[200px] min-h-[260px] flex items-center justify-center aspect-[14/17]'
                     }
                 >
-                    <svg viewBox="100 50 280 340" className="w-full h-full drop-shadow-lg select-none transition-all duration-300 p-2" preserveAspectRatio="xMidYMid meet">
+                    <svg viewBox="100 50 280 340" className="w-full h-full drop-shadow-lg select-none transition-all duration-300 p-2" preserveAspectRatio="xMidYMid meet" style={{ touchAction: 'none' }}>
                     {isAdvPlaying && (
                         <>
                             <circle cx="220" cy="330" r="22" fill="rgba(59,130,246,0.15)" className="animate-pulse" />
@@ -81,9 +82,9 @@ const TractVisualizer: React.FC<TractVisualizerProps> = ({
                     <path d="M 120 380 L 120 280 Q 120 180 160 120 Q 200 60 280 60 Q 340 60 360 100 L 360 140 Q 360 150 350 150" fill="none" stroke="#cbd5e1" strokeWidth="3" />
                     <path d="M 350 190 Q 360 190 360 200 L 360 230 Q 340 230 340 250 Q 340 280 310 310 L 250 330 L 120 380" fill="none" stroke="#cbd5e1" strokeWidth="3" />
                     <path d="M 220 380 L 220 250" stroke="#e2e8f0" strokeWidth={30 + (1 - liveTract.throat) * 40} strokeLinecap="round" opacity="0.6" />
-                    <path d={`M 260 140 Q 290 ${140 + nasalVelumAngle} 310 ${140 + nasalVelumAngle}`} stroke="#fbbf24" strokeWidth="6" fill="none" strokeLinecap="round" className="cursor-ns-resize" onMouseDown={e => onMouseDown(e, 'nasal')} />
-                    <path d={`M 220 350 Q ${220 + liveTract.x * 120} ${330 - liveTract.y * 140} ${250 + liveTract.x * 90} ${230 + liveTract.y * 60}`} stroke="#f43f5e" strokeWidth={25 + liveTract.throat * 8} fill="none" strokeLinecap="round" opacity="0.9" className="cursor-crosshair" onMouseDown={e => onMouseDown(e, 'tongue')} />
-                    <g transform={`translate(${lipProtrusion}, 0)`} className="cursor-move" onMouseDown={e => onMouseDown(e, 'lips')}>
+                    <path d={`M 260 140 Q 290 ${140 + nasalVelumAngle} 310 ${140 + nasalVelumAngle}`} stroke="#fbbf24" strokeWidth="6" fill="none" strokeLinecap="round" className="cursor-ns-resize" onPointerDown={e => onMouseDown(e, 'nasal')} />
+                    <path d={`M 220 350 Q ${220 + liveTract.x * 120} ${330 - liveTract.y * 140} ${250 + liveTract.x * 90} ${230 + liveTract.y * 60}`} stroke="#f43f5e" strokeWidth={25 + liveTract.throat * 8} fill="none" strokeLinecap="round" opacity="0.9" className="cursor-crosshair" onPointerDown={e => onMouseDown(e, 'tongue')} />
+                    <g transform={`translate(${lipProtrusion}, 0)`} className="cursor-move" onPointerDown={e => onMouseDown(e, 'lips')}>
                         <path d={`M 350 ${150 - lipOpening / 2} L 370 ${150 - lipOpening / 2}`} stroke="#ec4899" strokeWidth="10" strokeLinecap="round" />
                         <path d={`M 350 ${190 + lipOpening / 2} L 370 ${190 + lipOpening / 2}`} stroke="#ec4899" strokeWidth="10" strokeLinecap="round" />
                         <rect x="340" y="140" width="40" height="60" fill="transparent" />

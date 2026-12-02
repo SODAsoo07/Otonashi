@@ -451,7 +451,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     // is put aside and restored), and playback renders through the easy-mode engine.
     const [cellLevel, setCellLevel] = useState(0);
     const [cellTiming, setCellTiming] = useState<{ durationSec: number; vowelStartSec: number } | null>(null);
-    const stashedTimelineRef = useRef<{ tracks: AdvTrack[]; duration: number } | null>(null);
+    const stashedTimelineRef = useRef<{ tracks: AdvTrack[]; duration: number; undo: any[]; redo: any[] } | null>(null);
     const cellTracks = useMemo(() => cellEdit ? advTracks.filter(t => CELL_TRACT_TRACKS.has(t.id)) : advTracks, [cellEdit, advTracks]);
     const setCellTracks: React.Dispatch<React.SetStateAction<AdvTrack[]>> = useCallback(next => {
         setAdvTracks(prev => {
@@ -471,6 +471,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             if (stash) {
                 setAdvTracks(stash.tracks);
                 setAdvDuration(stash.duration);
+                setUndoStack(stash.undo);
+                setRedoStack(stash.redo);
                 stashedTimelineRef.current = null;
             }
             setCellTiming(null);
@@ -478,7 +480,11 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             stopCellLive();
             return;
         }
-        if (!stashedTimelineRef.current) stashedTimelineRef.current = { tracks: advTracks, duration: advDuration };
+        if (!stashedTimelineRef.current) stashedTimelineRef.current = { tracks: advTracks, duration: advDuration, undo: undoStack, redo: redoStack };
+        // Each opened cell starts with an empty history (undo stays inside this cell).
+        setUndoStack([]);
+        setRedoStack([]);
+        setIsVowelPage(false);
         const r = cellEdit.render(cellEdit.tract, cellEdit.level);
         const durationSec = r.samples.length / r.sampleRate;
         setCellLevel(cellEdit.level);
@@ -525,6 +531,8 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         setAdvDuration(durationSec);
         setAdvTracks(prev => fromCellTract(tract, prev, durationSec, r.vowelStartSec));
     };
+
+    const cellLockedHint = language === 'ko' ? '간편 모드 칸 편집 중에는 바꿀 수 없음' : language === 'ja' ? '簡単モードのマス編集中は変更できません' : 'locked while editing an easy-mode cell';
 
     const returnCell = () => {
         if (!cellEdit || !cellTiming) return;
@@ -1176,7 +1184,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
 
     const [controlMode, setControlMode] = useState<'tongue' | 'lips' | 'nasal' | null>(null);
 
-    const handleSimulationMouseDown = useCallback((e: React.MouseEvent, mode: 'tongue' | 'lips' | 'nasal') => {
+    // Pointer events: the same drag for a mouse and a finger (touch-action is off on the drawing).
+    const handleSimulationMouseDown = useCallback((e: React.PointerEvent, mode: 'tongue' | 'lips' | 'nasal') => {
+        e.preventDefault();
         setControlMode(mode);
         const rect = e.currentTarget.closest('svg')?.getBoundingClientRect();
         if (!rect) return;
@@ -1193,12 +1203,12 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             });
         };
         update(e); startLivePreview();
-        const mv = (me: MouseEvent) => update(me);
+        const mv = (me: PointerEvent) => update(me);
         const up = () => {
-            window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up);
+            window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
             stopLivePreview(); setControlMode(null); commitChange(`${mode} 조작`);
         };
-        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+        window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
     }, [startLivePreview, stopLivePreview, updateLiveAudio, manualPitch, manualGender, commitChange]);
 
     /** Samples the timeline into the serializable render params (curves, segments) plus the audio it needs. */
@@ -1589,7 +1599,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                             aria-selected={isVowelPage === vowelView}
                             data-testid={vowelView ? 'tract-view-vowel' : 'tract-view-sim'}
                             onClick={() => setIsVowelPage(vowelView)}
-                            className={`rounded-md px-3 py-1.5 text-xs font-black transition-colors ${isVowelPage === vowelView ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                            disabled={!!cellEdit && vowelView}
+                            title={cellEdit && vowelView ? cellLockedHint : undefined}
+                            className={`rounded-md px-3 py-1.5 text-xs font-black transition-colors disabled:opacity-40 ${isVowelPage === vowelView ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                         >
                             {vowelView ? text.viewVowel : text.viewSim}
                         </button>
@@ -1693,7 +1705,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                                         </button>
                                         <button
                                             onClick={() => tractStateInputRef.current?.click()}
-                                            className="flex-1 py-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg text-xs font-black text-indigo-700 transition-all shadow-sm flex items-center justify-center gap-1.5"
+                                            disabled={!!cellEdit}
+                                            title={cellEdit ? cellLockedHint : undefined}
+                                            className="flex-1 py-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg text-xs font-black text-indigo-700 transition-all shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-40"
                                         >
                                             <Upload size={13} />
                                             {simStateLoadLabel}
@@ -1853,7 +1867,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                                     </div>
                                 </div>
                                 <div className="space-y-4">
-                                <ParamInput label={text.duration} value={advDuration} min={0.5} max={30} step={0.1} onChange={setAdvDuration} colorClass="text-slate-500" />
+                                {cellEdit
+                                    ? <p data-testid="tract-cell-duration" className="text-[10px] font-bold text-slate-500">{text.duration}: {advDuration.toFixed(2)} ({cellLockedHint})</p>
+                                    : <ParamInput label={text.duration} value={advDuration} min={0.5} max={30} step={0.1} onChange={setAdvDuration} colorClass="text-slate-500" />}
                                     <ParamInput label={text.pitch} value={manualPitch} min={50} max={600} step={1} onChange={handleManualPitchChange} colorClass="text-amber-500" />
                                     <ParamInput label={text.gender} value={manualGender} min={0.5} max={2.0} step={0.01} onChange={setManualGender} colorClass="text-pink-500" />
                                     <div className="h-px bg-slate-200 my-1" />
