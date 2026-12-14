@@ -19,6 +19,7 @@ import {
 } from './build.js';
 import { checkSeams, checkVoicebank, type CheckIssue, type SeamSample, type VoicebankCheck } from './check.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
+import type { KoreanVowel } from './korean.js';
 import { otoProblems, standaloneCvOto, type OtoEntry } from './oto.js';
 import { renderPhonemeSequence, VV_OVERLAP_MS, type Phoneme, type PhonemeBoundary } from './sequence.js';
 
@@ -56,9 +57,14 @@ const byAlias = (alias: string): TandokuEntry => {
   return e;
 };
 
-/** Vowel name a mora ends on. */
+/** Japanese vowel name a mora ends on. */
 export function moraVowel(e: TandokuEntry): CvvcVowel {
-  return e.vowel ?? 'n';
+  return (e.vowel ?? 'n') as CvvcVowel;
+}
+
+/** Vowel name for shared CVVC rendering, including Korean's merged vowel classes. */
+export function moraKoreanVowel(e: TandokuEntry): CvvcVowel | KoreanVowel {
+  return e.korean ?? e.vowel ?? 'n';
 }
 
 /** VC class of a mora's consonant, or null for a plain vowel / ん. */
@@ -113,7 +119,8 @@ export function cvvcLinePhonemes(line: CvvcLine, settings: TandokuSettings): Pho
       const spec = cellConsonantSpec(m, settings.overrides[m.alias]);
       out.push({ kind: 'consonant', id: m.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, settings.level)) });
     }
-    out.push(m.vowel ? { kind: 'vowel', vowel: m.vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
+    out.push(m.vowel ? { kind: 'vowel', vowel: m.vowel, ms: vowelMs, formants: m.formants, glide: m.glide, korean: m.korean } : { kind: 'moraic-nasal', ms: vowelMs });
+    if (m.coda) out.push({ kind: 'consonant', id: m.coda.id, spec: m.coda.spec });
   }
   // A long tail: the ending aliases reach into the silence after the last vowel.
   out.push({ kind: 'rest', ms: Math.max(250, settings.tailMs) });
@@ -148,10 +155,15 @@ export interface CvvcOto {
   vowelFrom: number;
   vowelTo: number;
   /** The vowel that region holds. */
-  vowel: CvvcVowel;
+  vowel: CvvcVowel | KoreanVowel;
 }
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
+
+export interface CvvcAliasRules {
+  vcAlias: (previous: TandokuEntry, next: TandokuEntry) => string | null;
+  vvAliases: (previous: TandokuEntry, next: TandokuEntry) => string[];
+}
 
 /**
  * oto entries for one rendered line, from where the renderer placed each sound:
@@ -161,7 +173,7 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
  *   its end (it is the note's own sound, so it must stretch like a CV vowel).
  * - "a R": the vowel's tail into silence.
  */
-export function cvvcLineOto(filename: string, line: CvvcLine, phonemes: PhonemeBoundary[], sampleRate: number): CvvcOto[] {
+export function cvvcLineOto(filename: string, line: CvvcLine, phonemes: PhonemeBoundary[], sampleRate: number, rules?: CvvcAliasRules): CvvcOto[] {
   const ms = (samples: number) => (samples / sampleRate) * 1000;
   const smp = (msValue: number) => Math.round((msValue / 1000) * sampleRate);
   const spans = moraSpans(line, phonemes);
@@ -177,7 +189,7 @@ export function cvvcLineOto(filename: string, line: CvvcLine, phonemes: PhonemeB
   });
 
   spans.forEach((cur, k) => {
-    const v = moraVowel(cur.entry);
+    const v = moraKoreanVowel(cur.entry);
     const steadyFrom = ms(cur.voicedStart) + 80;
     const next = spans[k + 1];
     if (!next) {
@@ -187,7 +199,7 @@ export function cvvcLineOto(filename: string, line: CvvcLine, phonemes: PhonemeB
       out.push({ kind: 'end', vowel: v, vowelFrom: smp(offset), vowelTo: smp(b - 60), oto: entry(`${v} R`, offset, b + 20, b + 120, b - 60, Math.min(40, (b - 60 - offset) / 2)) });
       return;
     }
-    const cls = vcClass(next.entry);
+    const cls = rules ? rules.vcAlias(cur.entry, next.entry) : vcClass(next.entry);
     if (cls && next.consonantStart !== null) {
       const b = ms(next.consonantStart);
       const consonantMs = ms(next.voicedStart) - b;
@@ -201,17 +213,17 @@ export function cvvcLineOto(filename: string, line: CvvcLine, phonemes: PhonemeB
         oto: entry(`${v} ${cls}`, offset, b + Math.min(25, (end - b) * 0.6), end, b, Math.min(30, (b - offset) / 3)),
       });
     } else {
-      const w = moraVowel(next.entry);
+      const w = moraKoreanVowel(next.entry);
       const b = ms(next.voicedStart);
       const crossStart = b - VV_OVERLAP_MS;
       const offset = Math.max(steadyFrom, crossStart - 120);
       const nextEnd = ms(next.voicedEnd) - 60;
-      out.push({
+      for (const alias of rules ? rules.vvAliases(cur.entry, next.entry) : [`${v} ${PLAIN[w as CvvcVowel]}`]) out.push({
         kind: 'vv',
         vowel: w,
         vowelFrom: smp(b + 100),
         vowelTo: smp(Math.min(nextEnd, b + 300)),
-        oto: entry(`${v} ${PLAIN[w]}`, offset, b + 80, nextEnd, b, Math.min(40, (b - offset) / 2)),
+        oto: entry(alias, offset, b + 80, nextEnd, b, Math.min(40, (b - offset) / 2)),
       });
     }
   });
@@ -234,6 +246,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
+    koreanVowelTracts: settings.koreanVowelTracts,
     formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
     seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
@@ -355,7 +368,7 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
   const seams: SeamSample[] = lines.flatMap(l => l.otos.filter(o => o.kind !== 'end').map(o => ({
     alias: o.oto.alias,
     part: l.samples.subarray(o.vowelFrom, o.vowelTo),
-    reference: refs[o.vowel] ?? null,
+    reference: refs[o.vowel as CvvcVowel] ?? null,
     sampleRate: UTAU_SAMPLE_RATE,
   })));
   issues.push(...checkSeams(seams));

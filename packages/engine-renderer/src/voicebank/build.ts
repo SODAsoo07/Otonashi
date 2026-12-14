@@ -416,6 +416,11 @@ const BANK_FORMATS = {
     label: 'Japanese CVVC (CV + VC / VV / ending aliases)',
     phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer',
   },
+  'ko-cvvc': {
+    label: 'Korean CVVC (KO CVVC)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.KoreanCVVCPhonemizer',
+    encoding: 'utf-8',
+  },
   vcv: {
     label: 'Japanese VCV (renzokuon: "- か" / "a か" / "a R" aliases)',
     phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer',
@@ -435,7 +440,7 @@ export function voicebankFiles(
   settings: TandokuSettings,
   wavs: Array<{ stem: string; samples: Float32Array }>,
   oto: OtoEntry[],
-  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv',
+  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc',
 ): VoicebankFile[] {
   return [...wavs.flatMap(w => wavFiles(settings, w)), ...metaFiles(settings, oto, format)];
 }
@@ -445,7 +450,7 @@ export async function voicebankFilesAsync(
   settings: TandokuSettings,
   wavs: Array<{ stem: string; samples: Float32Array }>,
   oto: OtoEntry[],
-  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv',
+  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc',
   options: BuildOptions = {},
 ): Promise<VoicebankFile[] | null> {
   const encoded = await renderSliced(wavs, w => wavFiles(settings, w), options);
@@ -463,7 +468,7 @@ function wavFiles(settings: TandokuSettings, w: { stem: string; samples: Float32
 }
 
 /** oto.ini, character.txt / .yaml and the readme. */
-function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv'): VoicebankFile[] {
+function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc'): VoicebankFile[] {
   const files: VoicebankFile[] = [];
   const meta = BANK_FORMATS[format];
   // Japanese banks stay Shift_JIS (classic UTAU); Korean ones are UTF-8 (OpenUtau, Hangul names).

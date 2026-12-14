@@ -6,6 +6,7 @@ export * from './cvSynth.js';
 export * from './cvvc.js';
 export * from './japanese.js';
 export * from './korean.js';
+export * from './koreanCvvc.js';
 export * from './loudness.js';
 export * from './oto.js';
 export * from './sequence.js';

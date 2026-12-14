@@ -21,6 +21,7 @@ import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from '../../package
 import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vowel';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import { KOREAN_CODA_LIST, KOREAN_ONSET_LIST, KOREAN_TANDOKU, KOREAN_VOWELS } from '../../packages/engine-renderer/src/voicebank/korean';
+import { buildKoreanCvvcVoicebankAsync, koreanCvvcReclist } from '../../packages/engine-renderer/src/voicebank/koreanCvvc';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
@@ -29,8 +30,8 @@ import { JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTract
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
-const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length };
-const ALIAS_COUNT: Record<EasyBankFormat, number> = { tandoku: JAPANESE_TANDOKU.length, cvvc: cvvcRequiredAliases().length, vcv: vcvRequiredAliases().length };
+const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length, 'ko-cvvc': koreanCvvcReclist().length + KOREAN_CODA_LIST.length + 1 };
+const ALIAS_COUNT: Record<EasyBankFormat, number> = { tandoku: JAPANESE_TANDOKU.length, cvvc: cvvcRequiredAliases().length, vcv: vcvRequiredAliases().length, 'ko-cvvc': 0 };
 
 /** A recording line of the built bank (CVVC / VCV), at export loudness. */
 interface BankLine {
@@ -38,6 +39,7 @@ interface BankLine {
   morae: string;
   samples: Float32Array;
   aliases: string[];
+  rerollable: boolean;
 }
 
 interface EasyModeScreenProps {
@@ -58,7 +60,7 @@ interface EasyModeScreenProps {
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 모음·소재 강도를 고르고, 들어보고, 일본어(단독음·CVVC·연속음)·한국어(단독음) 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 모음·소재 강도를 고르고, 들어보고, 일본어(단독음·CVVC·연속음)·한국어(단독음·CVVC 베타) 음원 ZIP을 받습니다.',
     vowelSource: '모음 소스 (필수)',
     consonantSource: '자음 소스 (선택)',
     none: '없음 (자음 프리셋 사용)',
@@ -78,9 +80,12 @@ const TEXT = {
     format: '형식',
     bankLanguage: '언어',
     bankLanguages: { ja: '일본어', ko: '한국어' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'OpenUtau 한국어 CV 포네마이저(KO CV)용 단독음: 초성 19 × 모음 17 = 323개(ga, gga 등 로마자 별칭)와 받침 49개(a k, a n, a ng …). oto는 UTF-8입니다. 한국어 CVVC는 다음 단계에서 추가합니다.',
+    koFormatHint: 'OpenUtau 한국어 CV 포네마이저용 단독음: 초성 19 × 모음 17 = 323개와 받침 49개. oto.ini는 UTF-8입니다.',
+    koCvvcHint: 'OpenUtau의 KO CVVC 포네마이저용입니다. CV·VC·모음 연결·받침·어말 별칭을 만들며 oto.ini는 UTF-8입니다.',
+    includeCc: '받침→초성 CC 연결음 포함',
+    includeCcHint: '끄면 CC 연결 샘플을 생략합니다. OpenUtau가 CV와 받침으로 이어 부릅니다.',
     batchim: '받침',
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': '한국어 CVVC (베타)' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
     vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -156,7 +161,7 @@ const TEXT = {
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in a sound, pick vowel and material strengths, listen, and get a Japanese (standalone CV, CVVC, VCV) or Korean (standalone CV) voicebank ZIP.',
+    subtitle: 'Drop in a sound, pick vowel and material strengths, listen, and get a Japanese (standalone CV, CVVC, VCV) or Korean (standalone CV, CVVC beta) voicebank ZIP.',
     vowelSource: 'Vowel source (required)',
     consonantSource: 'Consonant source (optional)',
     none: 'None (use consonant presets)',
@@ -176,9 +181,12 @@ const TEXT = {
     format: 'Format',
     bankLanguage: 'Language',
     bankLanguages: { ja: 'Japanese', ko: 'Korean' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'Standalone CV for OpenUtau\'s Korean CV phonemizer (KO CV): 19 onsets x 17 vowels = 323 cells (romanized aliases such as ga, gga) and 49 batchim (a k, a n, a ng ...). oto.ini is UTF-8. Korean CVVC comes next.',
+    koFormatHint: 'Standalone CV for OpenUtau\'s KO CV phonemizer: 19 onsets x 17 vowels = 323 cells and 49 batchim. oto.ini is UTF-8.',
+    koCvvcHint: 'For OpenUtau\'s built-in KO CVVC phonemizer. Includes CV, VC, vowel joins, batchim, and endings. oto.ini is UTF-8.',
+    includeCc: 'Include batchim-to-onset CC transitions',
+    includeCcHint: 'When off, OpenUtau connects the CV and batchim samples without a CC transition sample.',
     batchim: 'Batchim',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'Korean CVVC (Beta)' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
     vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -254,7 +262,7 @@ const TEXT = {
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、母音・素材の強さを選び、聴いて、日本語 (単独音・CVVC・連続音)・韓国語 (単独音) の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、母音・素材の強さを選び、聴いて、日本語 (単独音・CVVC・連続音)・韓国語 (単独音・CVVC ベータ) の音源 ZIP を受け取ります。',
     vowelSource: '母音ソース (必須)',
     consonantSource: '子音ソース (任意)',
     none: 'なし (子音プリセットを使用)',
@@ -274,9 +282,12 @@ const TEXT = {
     format: '形式',
     bankLanguage: '言語',
     bankLanguages: { ja: '日本語', ko: '韓国語' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'OpenUtau の韓国語 CV フォネマイザー (KO CV) 用の単独音: 初声 19 × 母音 17 = 323 個 (ga, gga などのローマ字エイリアス) とパッチム 49 個 (a k, a n, a ng …)。oto.ini は UTF-8 です。韓国語 CVVC は次の段階で追加します。',
+    koFormatHint: 'OpenUtau の韓国語 KO CV フォネマイザー用の単独音: 初声 19 × 母音 17 = 323 個とパッチム 49 個。oto.ini は UTF-8 です。',
+    koCvvcHint: 'OpenUtau 標準の KO CVVC フォネマイザー用です。CV・VC・母音接続・パッチム・語尾 alias を作成し、oto.ini は UTF-8 です。',
+    includeCc: 'パッチム→初声の CC 接続音を含める',
+    includeCcHint: 'オフにすると CC 接続音を省略し、OpenUtau が CV とパッチムの音源を接続します。',
     batchim: 'パッチム',
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': '韓国語 CVVC (ベータ)' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
     vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -474,14 +485,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [problemOnly, setProblemOnly] = useState(false);
   const bankLanguage: EasyBankLanguage = recipe.language ?? 'ja';
-  // Korean has the standalone list only (for now).
-  const format: EasyBankFormat = bankLanguage === 'ko' ? 'tandoku' : recipe.format ?? 'tandoku';
+  // Korean supports standalone CV and the beta CVVC format.
+  const format: EasyBankFormat = bankLanguage === 'ko'
+    ? recipe.format === 'ko-cvvc' ? 'ko-cvvc' : 'tandoku'
+    : recipe.format === 'cvvc' || recipe.format === 'vcv' ? recipe.format : 'tandoku';
+  const includeCc = recipe.includeCc !== false;
   const bankEntries = bankLanguage === 'ko' ? KOREAN_TANDOKU : JAPANESE_TANDOKU;
   const grid = bankLanguage === 'ko' ? KO_GRID : GRID.map(g => ({ ...g, label: g.row }));
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
-  /** Files encoded so far during an export (a Korean bank has 372 recordings). */
+  /** Files encoded so far during an export (Korean CVVC has over 400 files). */
   const [exportProgress, setExportProgress] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   // 음원 점검 panel open / folded, remembered in this browser.
@@ -620,8 +634,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const buildBank = async (p: PreparedTandoku, signal?: { cancelled: boolean }) => {
     // Every format renders in slices and yields, so the page stays responsive and a change cancels
     // the build at once; the files (wav + frq encoding) are only made for an export.
-    const lineOf = (l: { line: { name: string; morae: TandokuEntry[] }; samples: Float32Array; otos: Array<{ oto: { alias: string } }> }): BankLine =>
-      ({ name: l.line.name, morae: l.line.morae.map(m => m.alias).join(''), samples: l.samples, aliases: l.otos.map(o => o.oto.alias) });
+    const lineOf = (l: { line: { name: string; morae: TandokuEntry[] }; samples: Float32Array; otos: Array<{ oto: { alias: string } }>; rerollable?: boolean }): BankLine =>
+      ({ name: l.line.name, morae: l.line.morae.length ? l.line.morae.map(m => m.alias).join('') : l.otos.map(o => o.oto.alias).join(' · '), samples: l.samples, aliases: l.otos.map(o => o.oto.alias), rerollable: l.rerollable !== false });
     if (format === 'vcv') {
       const r = await buildVcvVoicebank(p, settings, { signal, onProgress: (done, total) => setProgress([done, total]) });
       setProgress(null);
@@ -633,13 +647,19 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       if (!r) return null;
       return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: r.filesAsync };
     }
+    if (format === 'ko-cvvc') {
+      const r = await buildKoreanCvvcVoicebankAsync(p, settings, includeCc, bakedAudio, { signal, onProgress: (done, total) => setProgress([done, total]) });
+      setProgress(null);
+      if (!r) return null;
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineOf), files: r.filesAsync };
+    }
     const r = await buildTandokuVoicebankAsync(p, settings, bankEntries, bakedAudio, bankLanguage === 'ko' ? 'ko-cv' : 'tandoku', { signal });
     if (!r) return null;
     return { check: r.check, gain: r.gain, lines: [] as BankLine[], files: r.filesAsync };
   };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders.
-  // (A CVVC build renders 30 more lines, about a second; the standalone one is quick.)
+  // CVVC builds render transition lines in slices so the page remains responsive.
   useEffect(() => {
     if (!prepared) return;
     setChecking(true);
@@ -653,7 +673,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     }, 600);
     return () => { signal.cancelled = true; window.clearTimeout(t); setProgress(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prepared, settings, bakedAudio, format, bankLanguage]);
+  }, [prepared, settings, bakedAudio, format, bankLanguage, includeCc]);
 
   const issuesByAlias = useMemo(() => {
     const map = new Map<string, CheckIssue[]>();
@@ -848,7 +868,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   onClick={() => {
                     setSelected(null);
                     // The default name follows the language (and format); a name the user typed stays.
-                    const defaultName = (lang: EasyBankLanguage) => lang === 'ko' ? 'otonashi-ko-cv' : `otonashi-${recipe.format ?? 'tandoku'}`;
+                    const defaultName = (lang: EasyBankLanguage) => lang === 'ko'
+                      ? recipe.format === 'ko-cvvc' ? 'otonashi-ko-cvvc' : 'otonashi-ko-cv'
+                      : `otonashi-${recipe.format === 'cvvc' || recipe.format === 'vcv' ? recipe.format : 'tandoku'}`;
                     onRecipeChange({ ...recipe, language: l, settings: settings.name === defaultName(bankLanguage) ? { ...settings, name: defaultName(l) } : settings });
                   }}
                   className={`rounded-md py-1.5 text-xs font-black ${bankLanguage === l ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
@@ -860,7 +882,38 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </div>
 
           {bankLanguage === 'ko' ? (
-            <p data-testid="easy-ko-format-hint" className="rounded-xl border border-slate-200 bg-white p-3 text-[10px] font-bold leading-snug text-slate-500">{text.koFormatHint}</p>
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+              <span className="text-[11px] font-black text-slate-500">{text.format}</span>
+              <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
+                {(['tandoku', 'ko-cvvc'] as EasyBankFormat[]).map(f => (
+                  <button
+                    key={f}
+                    data-testid={`easy-format-${f}`}
+                    aria-pressed={format === f}
+                    onClick={() => onRecipeChange({
+                      ...recipe,
+                      format: f,
+                      settings: settings.name === (format === 'ko-cvvc' ? 'otonashi-ko-cvvc' : 'otonashi-ko-cv')
+                        ? { ...settings, name: f === 'ko-cvvc' ? 'otonashi-ko-cvvc' : 'otonashi-ko-cv' }
+                        : settings,
+                    })}
+                    className={`rounded-md py-1.5 text-xs font-black ${format === f ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    {text.formats[f]}
+                  </button>
+                ))}
+              </div>
+              <p data-testid="easy-ko-format-hint" className="text-[10px] font-bold leading-snug text-slate-500">{format === 'ko-cvvc' ? text.koCvvcHint : text.koFormatHint}</p>
+              {format === 'ko-cvvc' && (
+                <label className="block space-y-1 text-[11px] font-bold text-slate-600">
+                  <span className="flex items-center gap-2">
+                    <input data-testid="easy-ko-cvvc-cc" type="checkbox" checked={includeCc} onChange={e => onRecipeChange({ ...recipe, includeCc: e.target.checked })} />
+                    {text.includeCc}
+                  </span>
+                  <span className="block pl-5 text-[10px] leading-snug text-slate-400">{text.includeCcHint}</span>
+                </label>
+              )}
+            </div>
           ) : (
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.format}</span>
@@ -1046,14 +1099,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                         {issues.length > 0 && (
                           <span title={issues.map(i => `${i.alias}: ${text.codes[i.code] ?? i.code}`).join('\n')} className={`shrink-0 rounded px-1.5 text-[10px] font-black ${issues.some(i => i.severity === 'error') ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-700'}`}>{issues.length}</span>
                         )}
-                        <button
-                          data-testid={`easy-line-reroll-${l.name}`}
-                          title={text.rerollLine}
-                          onClick={() => setSettings({ lineSeeds: { ...(settings.lineSeeds ?? {}), [l.name]: Math.floor(Math.random() * 1e9) } })}
-                          className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                        >
-                          <Dices size={12} />
-                        </button>
+                        {l.rerollable && (
+                          <button
+                            data-testid={`easy-line-reroll-${l.name}`}
+                            title={text.rerollLine}
+                            onClick={() => setSettings({ lineSeeds: { ...(settings.lineSeeds ?? {}), [l.name]: Math.floor(Math.random() * 1e9) } })}
+                            className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <Dices size={12} />
+                          </button>
+                        )}
                       </div>
                     );
                   })}

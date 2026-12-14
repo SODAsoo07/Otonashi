@@ -168,6 +168,8 @@ function cvEntry(o: Onset, v: VowelSpelling): TandokuEntry {
     label: hangul(ONSET_INDEX.indexOf(o.jamo), VOWEL_INDEX.indexOf(v.jamo)),
     column: v.roman,
     consonantSpec: spec ?? undefined,
+    vc: o.roman || undefined,
+    vowelHead: v.glide === 'y' || v.glide === 'w' ? v.glide : undefined,
     formants: KOREAN_VOWEL_FORMANTS[v.tail],
     glide: v.glide ? GLIDE_FORMANTS[v.glide] : undefined,
     korean: v.tail,

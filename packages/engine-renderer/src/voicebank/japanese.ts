@@ -14,6 +14,8 @@ export interface TandokuEntry {
   vowel: JapaneseVowel | null;
   /** CVVC consonant class when this mora's onset is palatalized (e.g. きゃ → ky). */
   vc?: string;
+  /** Korean CVVC semivowel head (y/w) used by VC and CC aliases. */
+  vowelHead?: string;
   /** 50-sound grid row, for row playback in the UI ('a', 'ka', ... 'n'). */
   row: string;
   // Other languages (Korean, korean.ts). `consonant` and `vowel` are then the nearest Japanese
