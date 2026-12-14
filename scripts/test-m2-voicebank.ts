@@ -113,7 +113,7 @@ const buildMs = Date.now() - t0;
 console.log('voicebank files');
 {
   const n = JAPANESE_TANDOKU.length;
-  check(n === 71, `71 standalone entries (${n})`);
+  check(n === 104, `104 standalone entries including yōon (${n})`);
   check(bank.files.length === n * 2 + 4, `wav + frq per entry plus oto.ini, character.txt, character.yaml, readme (${bank.files.length} files, built in ${buildMs} ms)`);
   const wavs = bank.files.filter(f => f.path.endsWith('.wav'));
   const headersOk = wavs.every(f => {

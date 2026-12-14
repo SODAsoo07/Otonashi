@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   const lines = vcvReclist();
   const required = vcvRequiredAliases();
   {
-    check(required.length === 71 + 6 * 71 + 6, `${required.length} aliases required (71 starts + 6 x 71 VCV + 6 endings)`);
+    check(required.length === JAPANESE_TANDOKU.length + 6 * JAPANESE_TANDOKU.length + 6, `${required.length} aliases required (${JAPANESE_TANDOKU.length} starts + 6 x ${JAPANESE_TANDOKU.length} VCV + 6 endings)`);
     check(lines.every(l => l.morae.length >= 1 && l.morae.length <= 8), `${lines.length} lines of at most 8 morae (${lines.reduce((a, l) => a + l.morae.length, 0)} morae in all)`);
     check(new Set(lines.map(l => l.name)).size === lines.length && lines.every(l => /^vcv_\d{3}$/.test(l.name)), 'line names are unique ASCII');
     const designed = new Set<string>();
@@ -163,7 +163,7 @@ async function main(): Promise<void> {
     const seams = b!.check.issues.filter(i => i.code === 'seam').length;
     check(b!.check.errors === 0 && seams === 0, `strength ${level}: ${b!.check.errors} errors, ${seams} seam warnings`);
   }
-  check(JAPANESE_TANDOKU.length === 71, 'mora table unchanged');
+  check(JAPANESE_TANDOKU.length === 104, 'mora table includes 33 yōon');
 
   if (failures > 0) {
     console.error(`\n${failures} check(s) failed`);

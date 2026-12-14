@@ -23,7 +23,7 @@ import { encodeShiftJis } from './sjis.js';
  * the list (every V→CV pair) and the oto template differ.
  */
 
-/** Every alias a complete VCV bank has: "- か" starts, "a か" (6 vowels x 71 morae), "a R" endings. */
+/** Every alias a complete VCV bank has: "- か" starts, "a か" (6 vowels x every mora), "a R" endings. */
 export function vcvRequiredAliases(): string[] {
   const out = JAPANESE_TANDOKU.map(e => `- ${e.alias}`);
   for (const v of CVVC_VOWELS) for (const e of JAPANESE_TANDOKU) out.push(`${v} ${e.alias}`);

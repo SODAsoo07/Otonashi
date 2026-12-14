@@ -30,7 +30,7 @@ import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
 const LINE_COUNT: Record<EasyBankFormat, number> = { tandoku: 0, cvvc: cvvcReclist().length, vcv: vcvReclist().length };
-const ALIAS_COUNT: Record<EasyBankFormat, number> = { tandoku: 71, cvvc: cvvcRequiredAliases().length, vcv: vcvRequiredAliases().length };
+const ALIAS_COUNT: Record<EasyBankFormat, number> = { tandoku: JAPANESE_TANDOKU.length, cvvc: cvvcRequiredAliases().length, vcv: vcvRequiredAliases().length };
 
 /** A recording line of the built bank (CVVC / VCV), at export loudness. */
 interface BankLine {
@@ -88,7 +88,7 @@ const TEXT = {
       : `어택 뒤 소리 전체${tailMs !== null ? `(${tailMs} ms)` : ''}를 음높이는 그대로 모음 길이만큼 늘립니다. 짧은 효과음에 어울립니다.`,
     shortLoop: '반복 구간이 짧아 반복이 빠르게 들릴 수 있습니다. "통째로 늘리기"를 써 보세요.',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `단독음 71개에 VC·VV·끝음 ${aliases}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
+      ? `단독음 ${JAPANESE_TANDOKU.length}개에 VC·VV·끝음 ${aliases}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
       : format === 'vcv'
         ? `녹음 줄 ${lines}개를 한 음높이로 이어 부른 뒤 잘라 별칭 ${aliases}개(「a か」 등)를 만듭니다. OpenUtau의 일본어 VCV 포네마이저로 부릅니다.`
         : '한 음에 파일 하나. UTAU와 OpenUtau 어디서나 바로 씁니다.',
@@ -186,7 +186,7 @@ const TEXT = {
       : `Stretches everything after the attack${tailMs !== null ? ` (${tailMs} ms)` : ''} to the vowel's length, pitch kept. Suits short effects.`,
     shortLoop: 'The steady stretch is short, so the loop may repeat audibly fast. Try "Stretch whole sound".',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `Adds ${aliases} VC / VV / ending aliases (${lines} recording lines) to the 71 CVs, for OpenUtau's Japanese CVVC phonemizer.`
+      ? `Adds ${aliases} VC / VV / ending aliases (${lines} recording lines) to the ${JAPANESE_TANDOKU.length} CVs, for OpenUtau's Japanese CVVC phonemizer.`
       : format === 'vcv'
         ? `Sings ${lines} recording lines at one pitch and cuts them into ${aliases} aliases ("a か" ...), for OpenUtau's Japanese VCV phonemizer.`
         : 'One file per mora; works as is in UTAU and OpenUtau.',
@@ -284,7 +284,7 @@ const TEXT = {
       : `アタック後の音全体${tailMs !== null ? ` (${tailMs} ms)` : ''}を音高はそのまま母音の長さまで伸ばします。短い効果音に向いています。`,
     shortLoop: '繰り返し区間が短く、ループが速く聞こえることがあります。「丸ごと伸ばす」を試してください。',
     formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `単独音 71 個に VC・VV・語尾 ${aliases} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
+      ? `単独音 ${JAPANESE_TANDOKU.length} 個に VC・VV・語尾 ${aliases} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
       : format === 'vcv'
         ? `録音行 ${lines} 行を一つの音高で続けて歌い、切り分けて ${aliases} 個のエイリアス (「a か」など) を作ります。OpenUtau の日本語 VCV フォネマイザーで歌います。`
         : '1 音 1 ファイル。UTAU でも OpenUtau でもそのまま使えます。',
@@ -366,7 +366,7 @@ const SOURCE_PITCH_OPTIONS = Array.from({ length: 64 }, (_, k) => {
 
 const VOWEL_COLUMNS = ['a', 'i', 'u', 'e', 'o'] as const;
 const ROW_ORDER = ['a', 'ka', 'sa', 'ta', 'na', 'ha', 'ma', 'ya', 'ra', 'wa', 'ga', 'za', 'da', 'ba', 'pa', 'n'];
-const GRID = ROW_ORDER.map(row => ({
+const GRID = [...ROW_ORDER, ...new Set(JAPANESE_TANDOKU.filter(e => e.glide).map(e => e.row))].map(row => ({
   row,
   cells: VOWEL_COLUMNS.map(v => JAPANESE_TANDOKU.find(e => e.row === row && (e.vowel === v || (e.vowel === null && v === 'a'))) ?? null),
 }));

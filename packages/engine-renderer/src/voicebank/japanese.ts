@@ -12,6 +12,8 @@ export interface TandokuEntry {
   roman: string;
   consonant: string | null;
   vowel: JapaneseVowel | null;
+  /** CVVC consonant class when this mora's onset is palatalized (e.g. きゃ → ky). */
+  vc?: string;
   /** 50-sound grid row, for row playback in the UI ('a', 'ka', ... 'n'). */
   row: string;
   // Other languages (Korean, korean.ts). `consonant` and `vowel` are then the nearest Japanese
@@ -35,6 +37,7 @@ export interface TandokuEntry {
 type Row = [row: string, consonants: Array<string | null>, aliases: string[], romans: string[]];
 
 const VOWELS: JapaneseVowel[] = ['a', 'i', 'u', 'e', 'o'];
+const YOON_GLIDE: VowelFormants = { f1: 280, f2: 2250, f3: 3000, f4: 3500, f5: 4500, b1: 80, b2: 100, b3: 150, b4: 250, b5: 300 };
 
 const ROWS: Row[] = [
   ['a', [null, null, null, null, null], ['あ', 'い', 'う', 'え', 'お'], ['a', 'i', 'u', 'e', 'o']],
@@ -55,6 +58,14 @@ const ROWS: Row[] = [
 export const JAPANESE_TANDOKU: TandokuEntry[] = [
   ...ROWS.flatMap(([row, consonants, aliases, romans]) =>
     VOWELS.map((vowel, k) => ({ alias: aliases[k], roman: romans[k], consonant: consonants[k], vowel, row }))),
+  ...([
+    ['き', 'k', 'ky'], ['ぎ', 'g', 'gy'], ['し', 'sh', 'sh'], ['じ', 'j', 'j'], ['ち', 'ch', 'ch'],
+    ['に', 'n', 'ny'], ['ひ', 'ç', 'hy'], ['び', 'b', 'by'], ['ぴ', 'p', 'py'], ['み', 'm', 'my'], ['り', 'r', 'ry'],
+  ] as const).flatMap(([base, consonant, vc]) => (['ゃ', 'ゅ', 'ょ'] as const).map((tail, i) => {
+    const vowel = (['a', 'u', 'o'] as const)[i];
+    const alias = `${base}${tail}`;
+    return { alias, roman: `${vc}${vowel}`, consonant, vowel, row: `${base}ゃ`, vc, glide: YOON_GLIDE };
+  })),
   { alias: 'や', roman: 'ya', consonant: 'y', vowel: 'a', row: 'ya' },
   { alias: 'ゆ', roman: 'yu', consonant: 'y', vowel: 'u', row: 'ya' },
   { alias: 'よ', roman: 'yo', consonant: 'y', vowel: 'o', row: 'ya' },

@@ -64,6 +64,7 @@ export function moraVowel(e: TandokuEntry): CvvcVowel {
 /** VC class of a mora's consonant, or null for a plain vowel / ん. */
 export function vcClass(e: TandokuEntry): string | null {
   if (!e.consonant) return null;
+  if (e.vc) return e.vc;
   const special: Record<string, string> = { き: 'ky', ぎ: 'gy', に: 'ny', ひ: 'hy', み: 'my', り: 'ry', び: 'by', ぴ: 'py', し: 'sh', ち: 'ch', じ: 'j', ぢ: 'j', つ: 'ts', ふ: 'f', ず: 'z', づ: 'z' };
   return special[e.alias] ?? e.consonant;
 }
