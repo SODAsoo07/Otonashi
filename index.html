@@ -14,7 +14,13 @@
         --header-h: 3.5rem;
         --sidebar-w: 256px;
       }
-      html { font-size: 105%; }
+      @media (min-width: 768px) {
+        html { font-size: 112.5%; }
+        [class~="text-[9px]"] { font-size: 11px !important; }
+        [class~="text-[10px]"] { font-size: 12px !important; }
+        [class~="text-[11px]"] { font-size: 13px !important; }
+        [class~="text-[12px]"] { font-size: 14px !important; }
+      }
       .custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; } 
       .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
       body { font-family: 'Inter', sans-serif; }
