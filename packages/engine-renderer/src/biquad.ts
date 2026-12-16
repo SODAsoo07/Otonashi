@@ -1,4 +1,4 @@
-export type BiquadType = 'peaking' | 'lowpass' | 'highpass' | 'bandpass';
+export type BiquadType = 'peaking' | 'lowpass' | 'highpass' | 'bandpass' | 'lowshelf' | 'highshelf';
 
 export interface BiquadCoefficients {
   b0: number;
@@ -67,6 +67,32 @@ export function createBiquadCoefficients(
       1 + alpha,
       -2 * cosW0,
       1 - alpha,
+    );
+  }
+
+  if (type === 'lowshelf') {
+    const a = Math.pow(10, gainDb / 40);
+    const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
+    return normalize(
+      a * ((a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha),
+      2 * a * ((a - 1) - (a + 1) * cosW0),
+      a * ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha),
+      (a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha,
+      -2 * ((a - 1) + (a + 1) * cosW0),
+      (a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha,
+    );
+  }
+
+  if (type === 'highshelf') {
+    const a = Math.pow(10, gainDb / 40);
+    const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
+    return normalize(
+      a * ((a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha),
+      -2 * a * ((a - 1) + (a + 1) * cosW0),
+      a * ((a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha),
+      (a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha,
+      2 * ((a - 1) - (a + 1) * cosW0),
+      (a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha,
     );
   }
 

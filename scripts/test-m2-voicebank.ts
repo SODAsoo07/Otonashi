@@ -52,6 +52,8 @@ import {
   sanitizeCustomVowel,
   koreanVowelFields,
   newSegment,
+  powerSpectrum,
+  sourceFormantRichness,
   type CvSynthSettings,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -991,6 +993,122 @@ console.log('C-V synth: Korean, custom and recorded vowels');
   const bv = both.phonemes.find(x => x.kind === 'vowel')!;
   check(bc.label === 'c' && bv.label === 'v' && bv.start === bc.end && bv.end - bv.start === rec.length - Math.round(0.02 * sr), `two recordings joined over 20 ms (vowel ${bv.end - bv.start} + 20 ms = ${rec.length} samples)`);
   check(both.samples.every(Number.isFinite), 'renders without NaN');
+}
+
+console.log('slider 5 de-Klatt: adaptive pulses, HF air bypass, spectral tilt & gentler BW');
+{
+  const sr = 44100;
+  const f0 = 261.63;
+  const durSamples = Math.round(sr * 1.0);
+  const makeRichSource = (kind: 'bright' | 'warm' | 'odd'): MonoSource => {
+    const x = new Float32Array(durSamples);
+    let s = 12345;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    const maxHarm = Math.floor(11000 / f0);
+    for (let i = 0; i < durSamples; i++) {
+      const t = i / sr;
+      let v = 0;
+      for (let h = 1; h <= maxHarm; h++) {
+        if (kind === 'odd' && h % 2 === 0) continue;
+        const slope = kind === 'warm' ? 1.65 : kind === 'bright' ? 0.72 : 0.95;
+        const amp = Math.pow(h, -slope);
+        v += amp * Math.sin(2 * Math.PI * f0 * h * t + (h * 0.37));
+      }
+      // Subtle breath/air shimmer above 4.5 kHz on bright voice
+      if (kind === 'bright') v += 0.14 * rnd() * (i > 0 ? 1 : 0);
+      x[i] = v * 0.25;
+    }
+    return { samples: x, sampleRate: sr };
+  };
+  const makeNoiseSource = (): MonoSource => {
+    const x = new Float32Array(durSamples);
+    let s = 777;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    for (let i = 0; i < durSamples; i++) x[i] = rnd() * 0.25;
+    return { samples: x, sampleRate: sr };
+  };
+
+  const st5: TandokuSettings = { ...settings, targetHz: f0, level: 5, material: 0, consonantLength: 1.2, consonantGainDb: 2 };
+  const st0: TandokuSettings = { ...settings, targetHz: f0, level: 0, material: 5 };
+  const pBright = prepareTandoku(makeRichSource('bright'), undefined, st5);
+  const pWarm = prepareTandoku(makeRichSource('warm'), undefined, st5);
+  const pOdd = prepareTandoku(makeRichSource('odd'), undefined, st5);
+  const pNoise = prepareTandoku(makeNoiseSource(), undefined, st5);
+
+  const rCup = sourceFormantRichness(prepared.vowelSource);
+  const rNoise = sourceFormantRichness(pNoise.vowelSource);
+  const rBright = sourceFormantRichness(pBright.vowelSource);
+  const rWarm = sourceFormantRichness(pWarm.vowelSource);
+  const rOdd = sourceFormantRichness(pOdd.vowelSource);
+  check(rCup < 0.15 && rNoise < 0.20, `sparse cup (${rCup.toFixed(2)}) and unpitched noise (${rNoise.toFixed(2)}) keep low richness for full pulse support`);
+  check(rBright > 0.80 && rWarm > 0.65 && rOdd > 0.75, `rich pitched sources score high richness (bright ${rBright.toFixed(2)}, warm ${rWarm.toFixed(2)}, odd ${rOdd.toFixed(2)})`);
+
+  const bandEnergyDb = (x: Float32Array, loHz: number, hiHz: number) => {
+    const ps = powerSpectrum(x, 2048);
+    const binHz = sr / 2048;
+    const lo = Math.max(1, Math.floor(loHz / binHz));
+    const hi = Math.min(ps.length - 1, Math.ceil(hiHz / binHz));
+    let sum = 0;
+    let total = 0;
+    for (let k = 1; k < ps.length; k++) total += ps[k];
+    for (let k = lo; k <= hi; k++) sum += ps[k];
+    return 10 * Math.log10((sum + 1e-24) / (total + 1e-24));
+  };
+  const vowelBodyOf = (p: ReturnType<typeof prepareTandoku>, alias: string, st: TandokuSettings) => {
+    const r = renderTandokuEntry(p, JAPANESE_TANDOKU.find(e => e.alias === alias)!, st);
+    const v = r.phonemes.find(ph => ph.kind === 'vowel')!;
+    return r.samples.subarray(v.start + Math.round(0.12 * sr), v.end - Math.round(0.06 * sr));
+  };
+
+  // 1. High-frequency air/texture bypass (> 4.5 kHz) preserved at slider 5
+  const brightA0 = vowelBodyOf(pBright, 'あ', st0);
+  const brightA5 = vowelBodyOf(pBright, 'あ', st5);
+  const warmA5 = vowelBodyOf(pWarm, 'あ', st5);
+  const airBright0 = bandEnergyDb(brightA0, 4500, 12000);
+  const airBright5 = bandEnergyDb(brightA5, 4500, 12000);
+  const airWarm5 = bandEnergyDb(warmA5, 4500, 12000);
+  check(airBright5 > airBright0 - 6, `HF air bypass keeps >4.5 kHz sheen at step 5 (${airBright5.toFixed(1)} dB vs dry ${airBright0.toFixed(1)} dB)`);
+  check(airBright5 > airWarm5 + 10, `step 5 keeps bright source's air distinct from warm source (${airBright5.toFixed(1)} vs ${airWarm5.toFixed(1)} dB)`);
+
+  // 2. Spectral tilt preservation: bright source remains brighter than warm source across the formant band at step 5
+  const tiltOf = (x: Float32Array) => bandEnergyDb(x, 1100, 3500) - bandEnergyDb(x, 150, 850);
+  const tiltBright5 = tiltOf(brightA5);
+  const tiltWarm5 = tiltOf(warmA5);
+  check(tiltBright5 > tiltWarm5 + 3, `spectral tilt preserved at step 5: bright (${tiltBright5.toFixed(1)} dB) stays brighter than warm (${tiltWarm5.toFixed(1)} dB)`);
+
+  // 3. Adaptive pulses: odd-harmonic source keeps strong odd-over-even harmonic ratio at step 5 (no Rosenberg buzz takeover)
+  const oddEvenRatioDb = (x: Float32Array) => {
+    const ps = powerSpectrum(x, 4096);
+    const binHz = sr / 4096;
+    let oddSum = 0;
+    let evenSum = 0;
+    for (let h = 1; h <= 10; h++) {
+      const b = Math.round((h * f0) / binHz);
+      let pk = 0;
+      for (let d = -1; d <= 1; d++) if (b + d >= 1 && b + d < ps.length) pk = Math.max(pk, ps[b + d]);
+      if (h % 2 === 1) oddSum += pk;
+      else evenSum += pk;
+    }
+    return 10 * Math.log10((oddSum + 1e-24) / (evenSum + 1e-24));
+  };
+  const oddA5 = vowelBodyOf(pOdd, 'あ', st5);
+  const oddRatio = oddEvenRatioDb(oddA5);
+  check(oddRatio > 10, `adaptive pulses keep odd-harmonic timbre intact at step 5 (odd/even +${oddRatio.toFixed(1)} dB)`);
+  const oddNa = renderTandokuEntry(pOdd, JAPANESE_TANDOKU.find(e => e.alias === 'な')!, st5);
+  const oddNaCons = oddNa.phonemes.find(ph => ph.kind === 'consonant')!;
+  const oddNaRatio = oddEvenRatioDb(oddNa.samples.subarray(oddNaCons.start, oddNaCons.end));
+  check(oddNaRatio > 8, `adaptive voiced consonant excitation (な) preserves source harmonics (odd/even +${oddNaRatio.toFixed(1)} dB)`);
+
+  // 4. Pronunciation clarity maintained at step 5 on both bright and warm rich sources
+  for (const [label, p] of [['bright', pBright], ['warm', pWarm]] as const) {
+    const i5 = vowelBodyOf(p, 'い', st5);
+    const u5 = vowelBodyOf(p, 'う', st5);
+    const f2Contrast = bandEnergyDb(i5, 2200, 2400) - bandEnergyDb(u5, 2200, 2400);
+    const feats = ['あ', 'い', 'う', 'え', 'お'].map(a => spectrumFeatures(vowelBodyOf(p, a, st5), sr));
+    let minDist = Infinity;
+    for (let i = 0; i < feats.length; i++) for (let j = i + 1; j < feats.length; j++) minDist = Math.min(minDist, spectrumDistance(feats[i], feats[j]));
+    check(f2Contrast > 12 && minDist > 5, `step 5 maintains vowel clarity on ${label} source (い/う F2 +${f2Contrast.toFixed(1)} dB, closest vowel pair ${minDist.toFixed(1)})`);
+  }
 }
 
 if (failures > 0) {

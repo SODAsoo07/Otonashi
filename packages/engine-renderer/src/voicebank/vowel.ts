@@ -1,7 +1,8 @@
 import { Resonator, glottalSource } from '../consonant/render.js';
 import type { VowelFormants } from '../consonant/types.js';
 import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
-import { pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
+import { powerSpectrum } from '../fft.js';
+import { pitchShiftFormantPreservingPcm, pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
 import type { SourceAnalysis } from './analysis.js';
 import { flattenPitch, type FlattenResult } from './texture.js';
 
@@ -26,7 +27,15 @@ export interface PreparedVowelSource {
 export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalysis, targetHz: number, options: { flattenPitch?: boolean } = {}): PreparedVowelSource {
   const sr = analysis.sampleRate;
   const ratio = analysis.f0 ? Math.max(0.25, Math.min(4, targetHz / analysis.f0)) : 1;
-  const shift = (x: Float32Array) => (Math.abs(ratio - 1) < 0.01 ? x.slice() : pitchShiftLengthPreservingPcm(x, sr, ratio));
+  const shift = (x: Float32Array) => {
+    if (Math.abs(ratio - 1) < 0.01) return x.slice();
+    // Preserve formants/spectral envelope on large pitch shifts (> ~5 semitones, e.g. A4->C4 or C5->C4)
+    // so vowels never turn artificially dark/low-timbre or chipmunk-like when pitch-matched to targetHz.
+    if (ratio < 0.75 || ratio > 1.35) {
+      return pitchShiftFormantPreservingPcm(x, sr, ratio, analysis.f0);
+    }
+    return pitchShiftLengthPreservingPcm(x, sr, ratio);
+  };
   // The steady part and everything after the attack; their remaining pitch wobble is evened out
   // when asked (the attack keeps its own pitch movement).
   let loop = shift(samples.subarray(analysis.stableStart, analysis.stableEnd));
@@ -78,12 +87,12 @@ export function flattenEnvelope(x: Float32Array, sampleRate: number): Float32Arr
 
 /**
  * Trims `loop` by at most 16 ms so that `period = loop.length - fade` aligns in phase with
- * `loop[0 .. fade)`, eliminating out-of-phase crossfade cancellation ("buzzing / ringing") while
+ * `loop[0 .. fade)`, eliminating out-of-phase crossfade cancellation ("buzzing / gurgling") while
  * keeping `extendLoop`'s period equal to `loop.length - fade`.
  */
-function trimToSeamlessLoop(loop: Float32Array, sampleRate: number, f0Hz = 220): Float32Array {
-  // Long steady loops (>= 600 ms) rarely wrap audibly on typical notes; only snap short loops that repeat fast.
-  if (loop.length >= Math.round(sampleRate * 0.6)) return loop;
+export function trimToSeamlessLoop(loop: Float32Array, sampleRate: number, f0Hz = 220, force = false): Float32Array {
+  // Very long steady loops (>= 950 ms) rarely wrap on standard UTAU notes unless forced (e.g. post-pitch-shift loops).
+  if (!force && loop.length >= Math.round(sampleRate * 0.95)) return loop;
   const fade = Math.min(Math.round(sampleRate * 0.03), Math.floor(loop.length / 3));
   if (fade < 4) return loop;
   const maxPeriod = loop.length - fade;
@@ -136,7 +145,11 @@ function trimToSeamlessLoop(loop: Float32Array, sampleRate: number, f0Hz = 220):
   return targetLen < loop.length ? loop.slice(0, targetLen) : loop;
 }
 
-/** Loops `loop` to `length` samples with equal-power crossfades, starting at `offset` into the loop. */
+/**
+ * Loops `loop` to `length` samples with correlation-compensated crossfades, starting at `offset` into the loop.
+ * Uses exact `1 / sqrt(a^2 + b^2 + 2*a*b*rho)` normalization so both in-phase pitched voices (`rho -> 1`)
+ * and noisy textures (`rho -> 0`) crossfade with 0.0 dB loudness swell/dip ("끄르륵" loop thump).
+ */
 export function extendLoop(loop: Float32Array, length: number, sampleRate: number, offset = 0): Float32Array {
   const out = new Float32Array(length);
   if (loop.length === 0) return out;
@@ -147,13 +160,26 @@ export function extendLoop(loop: Float32Array, length: number, sampleRate: numbe
   }
   // Each pass plays loop[0 .. L-fade) and crossfades its last `fade` samples into the next pass's start.
   const period = loop.length - fade;
+  let dot = 0;
+  let e1 = 0;
+  let e2 = 0;
+  for (let i = 0; i < fade; i++) {
+    const x = loop[period + i];
+    const y = loop[i];
+    dot += x * y;
+    e1 += x * x;
+    e2 += y * y;
+  }
+  const rho = e1 > 1e-12 && e2 > 1e-12 ? Math.max(0, Math.min(1, dot / Math.sqrt(e1 * e2))) : 0;
+
   for (let i = 0; i < length; i++) {
     const pos = (offset + i) % period;
     if (pos < fade && offset + i >= period) {
       const w = pos / fade;
       const a = Math.cos((w * Math.PI) / 2);
       const b = Math.sin((w * Math.PI) / 2);
-      out[i] = loop[period + pos] * a + loop[pos] * b;
+      const norm = Math.sqrt(a * a + b * b + 2 * a * b * rho);
+      out[i] = (loop[period + pos] * a + loop[pos] * b) / norm;
     } else {
       out[i] = loop[pos];
     }
@@ -173,6 +199,119 @@ export const TRANSITION_WET = 0.85;
  * partials stay as loud as the added harmonics.
  */
 export const HARMONIC_FLOOR = 0.3;
+/**
+ * Minimum adaptive multiplier on synthetic glottal pulse injection when the original source
+ * already carries rich pitched harmonics across F1-F3 (e.g. human voice, UTAU banks, instruments).
+ * Sparse found sounds (richness -> 0) keep 1.0x pulse support; rich sources drop to 0.06x (~3% pulse
+ * at step 5) so Klatt buzz never overwrites the original timbre.
+ */
+export const ADAPTIVE_PULSE_MIN = 0.06;
+/** Share of the original source's high-frequency air/texture (> ~3.5 kHz) restored above the Klatt cascade. */
+export const AIR_BYPASS_GAIN = 0.88;
+/**
+ * Subtle steady-body dry floor on harmonically rich sources at maximum clarity (level 5),
+ * softening formant valleys without blurring F1-F3 vowel clarity while keeping CV/VC transitions sharp.
+ */
+export const STEADY_VALLEY_DRY_FLOOR = 0.04;
+
+/** Cached spectral profile of a vowel loop used to adapt Klatt processing to the source's natural timbre. */
+export interface VowelTimbreProfile {
+  /**
+   * 0..1 harmonic richness in the F1-F3 formant range (250-3500 Hz).
+   * 0 = sparse partials (cup, sine) or unpitched broadband noise; 1 = harmonically rich pitched voice/instrument.
+   */
+  richness: number;
+  /** Macro spectral tilt in dB: 10*log10(power(1100..3500 Hz) / power(150..850 Hz)), clamped to [-30, 12]. */
+  tiltDb: number;
+}
+
+const timbreCache = new WeakMap<Float32Array, VowelTimbreProfile>();
+
+/**
+ * Analyses a prepared vowel loop's formant-band harmonic richness and macro spectral tilt.
+ * Cached per `loop` buffer so repeated voicebank entries incur zero overhead.
+ */
+export function analyzeVowelTimbre(loop: Float32Array, sampleRate: number, f0: number): VowelTimbreProfile {
+  const hit = timbreCache.get(loop);
+  if (hit) return hit;
+  const fallback: VowelTimbreProfile = { richness: 0, tiltDb: -10 };
+  if (loop.length < 32 || sampleRate <= 0) return fallback;
+
+  const fftSize = 2048;
+  const ps = powerSpectrum(loop, fftSize);
+  const binHz = sampleRate / fftSize;
+  const bandPower = (loHz: number, hiHz: number): number => {
+    const lo = Math.max(1, Math.floor(loHz / binHz));
+    const hi = Math.min(ps.length - 1, Math.ceil(hiHz / binHz));
+    let sum = 0;
+    for (let k = lo; k <= hi; k++) sum += ps[k];
+    return sum;
+  };
+
+  const totalPower = bandPower(80, 4000);
+  if (totalPower <= 1e-18) {
+    timbreCache.set(loop, fallback);
+    return fallback;
+  }
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const bandSpecs: ReadonlyArray<[number, number, number, number]> = [
+    [250, 850, -36, -18],   // F1
+    [850, 1600, -38, -20],  // low F2
+    [1600, 2500, -42, -24], // high F2
+    [2500, 3500, -46, -28], // F3
+  ];
+  let minScore = 1;
+  let sumScore = 0;
+  for (const [lo, hi, sparseDb, richDb] of bandSpecs) {
+    const p = bandPower(lo, hi);
+    const relDb = 10 * Math.log10((p + 1e-24) / totalPower);
+    const s = clamp01((relDb - sparseDb) / (richDb - sparseDb));
+    if (s < minScore) minScore = s;
+    sumScore += s;
+  }
+  const bandCoverage = Math.sqrt(minScore * (sumScore / bandSpecs.length));
+
+  // Pitch harmonicity: distinguishes pitched voices/instruments (peaks at k*f0) from unpitched noise.
+  const safeF0 = Math.max(65, Math.min(1000, f0 || 220));
+  const maxHarm = Math.min(12, Math.floor(3500 / safeF0));
+  let harmPower = 0;
+  let valleyPower = 0;
+  for (let h = 1; h <= maxHarm; h++) {
+    const hBin = Math.round((h * safeF0) / binHz);
+    if (hBin >= 1 && hBin < ps.length) {
+      let pk = ps[hBin];
+      if (hBin > 1 && ps[hBin - 1] > pk) pk = ps[hBin - 1];
+      if (hBin + 1 < ps.length && ps[hBin + 1] > pk) pk = ps[hBin + 1];
+      harmPower += pk;
+    }
+    const vBin = Math.round(((h + 0.5) * safeF0) / binHz);
+    if (vBin >= 1 && vBin < ps.length) {
+      let val = ps[vBin];
+      if (vBin > 1 && ps[vBin - 1] < val) val = ps[vBin - 1];
+      if (vBin + 1 < ps.length && ps[vBin + 1] < val) val = ps[vBin + 1];
+      valleyPower += val;
+    }
+  }
+  const harmRatioDb = 10 * Math.log10((harmPower + 1e-24) / (valleyPower + 1e-24));
+  const harmonicity = clamp01((harmRatioDb - 4) / 8);
+
+  const lowPower = bandPower(150, 850);
+  const hiMidPower = bandPower(1100, 3500);
+  const tiltDb = Math.max(-30, Math.min(12, 10 * Math.log10((hiMidPower + 1e-24) / (lowPower + 1e-24))));
+
+  const profile: VowelTimbreProfile = {
+    richness: bandCoverage * harmonicity,
+    tiltDb,
+  };
+  timbreCache.set(loop, profile);
+  return profile;
+}
+
+/** Convenience accessor for a prepared vowel source's cached F1-F3 harmonic richness (0..1). */
+export function sourceFormantRichness(source: PreparedVowelSource): number {
+  return analyzeVowelTimbre(source.loop, source.sampleRate, source.f0).richness;
+}
 
 /**
  * How a vowel gets longer than the source: 'loop' repeats the source's steady stretch;
@@ -242,6 +381,14 @@ export interface VowelRenderOptions {
   loopOffset: number;
   /** Output RMS (dBFS) of the steady part. */
   rmsDb: number;
+  /** Optional VV crossfade head duration (ms) when direct VV crossfade skips `fromFormants`, keeping diphthong nucleus timing intact. */
+  vvHeadMs?: number;
+  /**
+   * Raw Direct (Zero-Glottal / Dry-First) mode for existing UTAU voicebanks:
+   * disables synthetic glottal pulse injection and the 80 ms TRANSITION_WET Klatt burst,
+   * so `level = 0` outputs 100% pure original WAV and `level > 0` shapes only the original WAV.
+   */
+  rawDirect?: boolean;
 }
 
 /**
@@ -256,13 +403,36 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   const sr = source.sampleRate;
   const length = Math.max(1, Math.round((o.durationMs / 1000) * sr));
   const attack = o.withAttack ? source.attack : new Float32Array(0);
-  const body = vowelBody(source, Math.max(0, length - attack.length), o.mode ?? 'loop', o.loopOffset);
+  const atkLen = Math.min(attack.length, length);
+  const atkFade = atkLen > 0 ? Math.min(Math.round(sr * 0.008), Math.floor(atkLen / 2), Math.max(0, length - atkLen)) : 0;
+  // Back up `loopOffset` by `atkFade` so `body[atkFade + j]` lands on exact `o.loopOffset` at `atkLen`,
+  // giving a seamless 8 ms crossfade out of `attack` with zero phase shift in the vowel body.
+  const loopFade = Math.min(Math.round(sr * 0.03), Math.floor(source.loop.length / 3));
+  const loopPeriod = source.loop.length > loopFade ? source.loop.length - loopFade : Math.max(1, source.loop.length);
+  const bodyOffset = atkFade > 0 && (o.mode ?? 'loop') === 'loop'
+    ? (((o.loopOffset - atkFade) % loopPeriod) + loopPeriod) % loopPeriod
+    : o.loopOffset;
+  const body = vowelBody(source, Math.max(0, length - atkLen + atkFade), o.mode ?? 'loop', bodyOffset);
   const dry = new Float32Array(length);
-  dry.set(attack.subarray(0, Math.min(attack.length, length)));
-  dry.set(body.subarray(0, length - Math.min(attack.length, length)), Math.min(attack.length, length));
+  dry.set(attack.subarray(0, atkLen));
+  if (atkFade > 1 && body.length >= atkFade) {
+    const startAt = atkLen - atkFade;
+    for (let i = 0; i < atkFade; i++) {
+      const p = (i + 1) / (atkFade + 1);
+      dry[startAt + i] = dry[startAt + i] * Math.cos((p * Math.PI) / 2) + body[i] * Math.sin((p * Math.PI) / 2);
+    }
+    const restLen = Math.min(length - atkLen, body.length - atkFade);
+    if (restLen > 0) dry.set(body.subarray(atkFade, atkFade + restLen), atkLen);
+  } else {
+    dry.set(body.subarray(0, Math.min(body.length, length - atkLen)), atkLen);
+  }
 
   // Pre-compute diphthong off-glide timing so both 2-source dry morphing and formant sweep stay synchronized.
-  const preTransition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+  const preTransition = o.locusF2 !== undefined || o.fromFormants
+    ? Math.round(((o.transitionMs ?? 40) / 1000) * sr)
+    : o.vvHeadMs
+      ? Math.round((o.vvHeadMs / 1000) * sr)
+      : 0;
   const preEndTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
   const preEndFrom = length - preEndTransition;
   const preBodySpan = Math.max(0, preEndFrom - preTransition);
@@ -271,34 +441,53 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     : 0;
   const preOffGlideFrom = preTransition + Math.floor((preBodySpan - preOffGlideLen) * 0.45);
 
-  // Two-source diphthong morphing: when a distinct off-glide vowel WAV exists (e.g. ay = a -> i),
-  // crossfade `dry` directly into the second original vowel WAV so raw character keeps both authentic timbres.
+  // Two-source diphthong morphing: when a distinct off-glide vowel WAV exists (e.g. ay = a -> i, ow = o -> u),
+  // phase-align over 1 pitch period and equal-power crossfade `dry` into the second original vowel WAV.
   if (o.toFormants && o.toSource && o.toSource !== source && preOffGlideLen > 16) {
-    const toBody = vowelBody(o.toSource, length, o.mode ?? 'loop', o.loopOffset);
+    const maxLag = Math.min(Math.round(sr / Math.max(65, source.f0)), Math.round(sr * 0.016));
+    const toBody = vowelBody(o.toSource, length + maxLag, o.mode ?? 'loop', o.loopOffset);
     // Match toBody RMS to dry RMS over the steady span so the crossfade has no loudness step.
     let drySq = 0;
     let toSq = 0;
-    const mStart = Math.min(length - 1, Math.max(attack.length, preTransition));
+    const mStart = Math.min(length - 1, Math.max(atkLen, preTransition));
     const mEnd = Math.max(mStart + 1, preEndFrom);
     for (let i = mStart; i < mEnd; i++) {
       drySq += dry[i] * dry[i];
       toSq += toBody[i] * toBody[i];
     }
     const rmsMatch = toSq > 1e-12 ? Math.min(4, Math.sqrt(drySq / toSq)) : 1;
+    // Phase-align `toBody` to `dry` right at `preOffGlideFrom` to eliminate cancellation dips/pops.
+    let bestLag = 0;
+    const alignWin = Math.min(maxLag, Math.max(32, Math.min(length - preOffGlideFrom, preOffGlideLen)));
+    if (alignWin >= 32 && preOffGlideFrom + alignWin + maxLag < toBody.length) {
+      let bestDot = -Infinity;
+      for (let lag = 0; lag <= maxLag; lag++) {
+        let dot = 0;
+        for (let k = 0; k < alignWin; k += 2) {
+          dot += dry[preOffGlideFrom + k] * toBody[preOffGlideFrom + lag + k];
+        }
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestLag = lag;
+        }
+      }
+    }
     for (let i = preOffGlideFrom; i < length; i++) {
       const p = Math.min(1, (i - preOffGlideFrom) / Math.max(1, preOffGlideLen));
       const wTo = Math.sin((p * Math.PI) / 2);
       const wFrom = Math.cos((p * Math.PI) / 2);
-      dry[i] = dry[i] * wFrom + toBody[i] * rmsMatch * wTo;
+      dry[i] = dry[i] * wFrom + toBody[i + bestLag] * rmsMatch * wTo;
     }
   }
 
   const wetAmount = Math.max(0, Math.min(1, o.level / 5));
+  const rawDirect = Boolean(o.rawDirect);
   // Consonant cues need formants even when the vowel keeps the raw material: next to a
   // consonant (the CV onset, the VC end) the formant path is brought up to at least
   // TRANSITION_WET and eases back to the bank's amount over the transition plus 40 ms.
-  const startBoost = o.locusF2 !== undefined ? Math.round((((o.transitionMs ?? 40) + 40) / 1000) * sr) : 0;
-  const endBoost = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 40) / 1000) * sr)) : 0;
+  // In rawDirect mode (Step 0), suppress this forced Klatt burst so existing UTAU timbres stay pure.
+  const startBoost = !rawDirect && o.locusF2 !== undefined ? Math.round((((o.transitionMs ?? 40) + 40) / 1000) * sr) : 0;
+  const endBoost = !rawDirect && o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 40) / 1000) * sr)) : 0;
   const boosted = (base: number) => {
     const boostTo = Math.max(base, TRANSITION_WET);
     return (i: number): number => {
@@ -319,25 +508,37 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   // HARMONIC_FLOOR x the vowel strength (formants need harmonics to shape), with the same lift
   // next to consonants (their cues need a voice-like excitation whatever the material). The
   // single-slider coupling (material = 5 - level) is always above the floor, so it is unchanged.
-  const voiceAt = boosted(Math.max(1 - Math.max(0, Math.min(1, (o.material ?? 5 - o.level) / 5)), HARMONIC_FLOOR * wetAmount));
+  const voiceAt = rawDirect
+    ? () => 0
+    : boosted(Math.max(1 - Math.max(0, Math.min(1, (o.material ?? 5 - o.level) / 5)), HARMONIC_FLOOR * wetAmount));
   let out = dry;
   if (wetAmount > 0 || startBoost > 0 || endBoost > 0) {
     const f = o.formants;
-    const bws = [f.b1 * 1.5, f.b2 * 1.5, f.b3 * 1.5, f.b4 * 1.5];
+    const timbre = analyzeVowelTimbre(source.loop, sr, source.f0);
+    const richness = timbre.richness;
+    // Gently relax formant bandwidths (especially on harmonically rich sources) to remove
+    // narrow metallic Klatt ringing while keeping crisp F1-F2 pronunciation clarity.
+    const bws = [
+      f.b1 * (1.55 + 0.20 * richness),
+      f.b2 * (1.60 + 0.25 * richness),
+      f.b3 * (1.75 + 0.45 * richness),
+      f.b4 * (1.90 + 0.55 * richness),
+    ];
     const targets = [f.f1, f.f2, f.f3, f.f4];
     const rs = targets.map((hz, k) => new Resonator(sr, hz, bws[k], 'dc'));
     const transition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+    const bodyStart = Math.max(transition, o.vvHeadMs ? Math.round((o.vvHeadMs / 1000) * sr) : 0);
     const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
     const endFrom = length - endTransition;
     // Diphthong off-glide: hold nucleus, glide over `offGlideLen` in the middle, then settle on `toFormants` for the tail.
-    const bodySpan = Math.max(0, endFrom - transition);
+    const bodySpan = Math.max(0, endFrom - bodyStart);
     const offGlideLen = o.toFormants
       ? Math.min(Math.floor(bodySpan * 0.45), Math.round((Math.min(150, Math.max(60, o.offGlideMs ?? o.durationMs * 0.3)) / 1000) * sr))
       : 0;
-    const offGlideFrom = transition + Math.floor((bodySpan - offGlideLen) * 0.45);
-    // Excitation: the loop plus envelope-following pulses, the pulses growing as the material
-    // strength drops. The loop never drops below MATERIAL_SHARE of it, so even at 0 the formants
-    // shape the material itself (its partials, noise and grain), not a synthetic voice beside it.
+    const offGlideFrom = bodyStart + Math.floor((bodySpan - offGlideLen) * 0.45);
+    // Excitation: the loop plus envelope-following pulses, scaled adaptively by the source's
+    // harmonic richness so sparse found sounds get full harmonic support while harmonically rich
+    // voices/instruments keep ~95%+ of their own excitation instead of synthetic Klatt buzz.
     const pulses = glottalSource(length, source.f0, sr);
     let e = 0;
     const k = Math.exp(-1 / (0.01 * sr));
@@ -355,11 +556,33 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const dryRms = Math.sqrt(drySq / length) || 1;
     const shapedRms = Math.sqrt(shapedSq / length) || 1;
     const pulseGain = dryRms / shapedRms;
+
+    // Spectral tilt preservation: the 4-resonator dc-normalized cascade naturally introduces an
+    // ~8-12 dB lowpass tilt between F1 and F2/F3. Pre-compensating rich sources with a smooth
+    // wide high-shelf cancels that double-rolloff so bright sources stay bright, warm sources
+    // stay warm, and the source's own F2/F3 harmonics drive vowel clarity.
+    let dryForCascade: Float32Array = dry;
+    if (richness > 0.02) {
+      const tiltCompDb = Math.max(4.5, Math.min(11.5, 7.5 + (-10 - timbre.tiltDb) * 0.25)) * richness;
+      const shelf = new BiquadFilter(createBiquadCoefficients('highshelf', 1000, 0.5, sr, tiltCompDb));
+      const tilted = new Float32Array(length);
+      let tiltedSq = 0;
+      for (let i = 0; i < length; i++) {
+        const y = shelf.process(dry[i]);
+        tilted[i] = y;
+        tiltedSq += y * y;
+      }
+      const g = dryRms / (Math.sqrt(tiltedSq / length) || 1);
+      for (let i = 0; i < length; i++) tilted[i] *= g;
+      dryForCascade = tilted;
+    }
+
     const excitation = new Float32Array(length);
-    const pulseScale = 1 - MATERIAL_SHARE;
+    const adaptivePulseFactor = 1 - (1 - ADAPTIVE_PULSE_MIN) * richness;
+    const pulseScale = (1 - MATERIAL_SHARE) * adaptivePulseFactor;
     for (let i = 0; i < length; i++) {
       const pulseShare = pulseScale * voiceAt(i);
-      excitation[i] = dry[i] * (1 - pulseShare) + pulseGain * pulses[i] * pulseShare;
+      excitation[i] = dryForCascade[i] * (1 - pulseShare) + pulseGain * pulses[i] * pulseShare;
     }
     const wet = new Float32Array(length);
     const r0 = rs[0], r1 = rs[1], r2 = rs[2], r3 = rs[3];
@@ -417,20 +640,74 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     let wetSq = 0;
     for (let i = 0; i < length; i++) wetSq += wet[i] * wet[i];
     const match = dryRms / (Math.sqrt(wetSq / length) || 1);
+    for (let i = 0; i < length; i++) wet[i] *= match;
+
+    // High-frequency air / texture bypass: restore the original source's > ~3.5 kHz sheen and
+    // breathiness that the 4-resonator cascade (-48 dB/oct above F4) otherwise strips out.
+    const airCutoffHz = Math.max(3200, Math.min(sr * 0.38, Math.max(f.f3 * 1.18, f.f4 * 1.02)));
+    const hp1 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 0.5412, sr));
+    const hp2 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 1.3066, sr));
+    const dryAir = new Float32Array(length);
+    let dryAirSq = 0;
+    for (let i = 0; i < length; i++) {
+      const a = hp2.process(hp1.process(dry[i]));
+      dryAir[i] = a;
+      dryAirSq += a * a;
+    }
+    if (o.formantsAt) {
+      applyNasalLowpassToAir(dryAir, o.formantsAt, sr);
+      dryAirSq = 0;
+      for (let i = 0; i < length; i++) dryAirSq += dryAir[i] * dryAir[i];
+    }
+    const dryAirRms = Math.sqrt(dryAirSq / length);
+    if (dryAirRms > dryRms * 1e-4) {
+      const airGain = Math.min(AIR_BYPASS_GAIN, (0.45 * dryRms) / dryAirRms);
+      let combinedSq = 0;
+      for (let i = 0; i < length; i++) {
+        const v = wet[i] + dryAir[i] * airGain;
+        wet[i] = v;
+        combinedSq += v * v;
+      }
+      const reMatch = dryRms / (Math.sqrt(combinedSq / length) || 1);
+      for (let i = 0; i < length; i++) wet[i] *= reMatch;
+    }
+
+    // For rich sources, keep a subtle steady-body dry floor (~4% at level 5) so formant valleys
+    // never collapse into dead silence, while CV/VC transitions stay at full formant depth.
+    const steadyMaxWet = 1 - STEADY_VALLEY_DRY_FLOOR * richness;
+    const transLen = Math.max(startBoost, o.locusF2 !== undefined || o.fromFormants ? Math.round((((o.transitionMs ?? 40) + 20) / 1000) * sr) : 0);
+    const endTransLen = Math.max(endBoost, o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 20) / 1000) * sr)) : 0);
     out = new Float32Array(length);
     for (let i = 0; i < length; i++) {
-      const w = wetAt(i);
-      out[i] = dry[i] * (1 - w) + wet[i] * match * w;
+      let w = wetAt(i);
+      if (richness > 0 && w > steadyMaxWet) {
+        let transWeight = 0;
+        if (transLen > 0 && i < transLen) {
+          const p = i / transLen;
+          transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
+        }
+        if (endTransLen > 0 && i >= length - endTransLen) {
+          const p = (length - 1 - i) / endTransLen;
+          transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
+        }
+        w = steadyMaxWet + (w - steadyMaxWet) * transWeight;
+      }
+      out[i] = dry[i] * (1 - w) + wet[i] * w;
     }
     // The loop and the pulses beat against each other (an inharmonic source's partials drift
     // against the pulses' harmonics), so the mix swells and dips by up to ~10 dB every half
-    // second. Level it out after any attack, which keeps its own shape.
+    // second. Level it out after any attack, blending smoothly over 8 ms so no gain step clicks.
     {
-      const from = Math.min(length, attack.length);
+      const from = Math.min(length, atkLen);
       let leveled = flattenEnvelope(out.subarray(from), sr);
       // Diphthongs sweep F1/F2 across harmonics (up to ~16 dB cascade gain swing); a second pass keeps nucleus and off-glide level.
       if (o.toFormants) leveled = flattenEnvelope(leveled, sr);
-      out.set(leveled, from);
+      const blendLen = from > 0 ? Math.min(Math.round(sr * 0.008), leveled.length) : 0;
+      for (let i = 0; i < blendLen; i++) {
+        const p = (i + 1) / (blendLen + 1);
+        out[from + i] = out[from + i] * (1 - p) + leveled[i] * p;
+      }
+      if (blendLen < leveled.length) out.set(leveled.subarray(blendLen), from + blendLen);
     }
   }
 
@@ -506,5 +783,29 @@ function renderMovingFormants(
     let v = excitation[i];
     for (let r = 0; r < 4; r++) v = rs[r].process(v);
     wet[i] = lowpass && lowpassHz > 0 ? lowpass.process(v) : v;
+  }
+}
+
+/** Applies the tract tab's moving nasal low-pass to the bypassed high-frequency air band when active. */
+function applyNasalLowpassToAir(
+  air: Float32Array,
+  formantsAt: NonNullable<VowelRenderOptions['formantsAt']>,
+  sr: number,
+): void {
+  let lowpass: BiquadFilter | null = null;
+  let lowpassHz = 0;
+  for (let i = 0; i < air.length; i++) {
+    if ((i & 15) === 0) {
+      const at = formantsAt((i / sr) * 1000);
+      if (at.lowpassHz !== null) {
+        const hz = Math.min(at.lowpassHz, sr * 0.45);
+        if (!lowpass) lowpass = new BiquadFilter(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+        else if (Math.abs(hz - lowpassHz) > 1) lowpass.setCoefficients(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+        lowpassHz = hz;
+      } else {
+        lowpassHz = 0;
+      }
+    }
+    if (lowpass && lowpassHz > 0) air[i] = lowpass.process(air[i]);
   }
 }

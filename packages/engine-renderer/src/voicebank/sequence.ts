@@ -7,7 +7,7 @@ import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
 import type { KoreanVowel } from './korean.js';
-import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
  * Phoneme-sequence renderer (M2): one recording-list line in, continuous audio and phoneme
@@ -62,6 +62,12 @@ export interface SequenceContext {
   consonantNoises?: Record<string, Float32Array>;
   /** Optional per-consonant direct waveform clips used when `consonantSourceMode === 'clip'`. */
   consonantClips?: Record<string, Float32Array>;
+  /**
+   * Optional preserved original CV recordings keyed by alias (e.g. "k aa", "s iy") for
+   * cross-language / line-format CV reuse: splices the authentic consonant + onset transition
+   * directly into the following vowel.
+   */
+  bakedCvs?: Record<string, { samples: Float32Array; phonemes: PhonemeBoundary[] }>;
   /** How per-consonant WAV sources are applied: 'texture' (Klatt shaping, default) or 'clip' (direct splice). */
   consonantSourceMode?: 'texture' | 'clip';
   /** Length multiplier applied to direct consonant clips in 'clip' mode (default 1). */
@@ -72,6 +78,10 @@ export interface SequenceContext {
   level: number;
   /** Material strength 0..5 (see renderVowel); default 5 - level. */
   material?: number;
+  /** Raw Direct (Zero-Glottal / Dry-First) mode (see renderVowel). */
+  rawVowelDirect?: boolean;
+  /** When true, vowel loops start at sample 0 instead of a seed offset (used for time-aligned TD-PSOLA portamento). */
+  fixedLoopStart?: boolean;
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
   vowelRmsDb: number;
   seed: number;
@@ -136,7 +146,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   const voiceFor = (src: PreparedVowelSource): Float32Array => {
     let v = voiceCache.get(src);
     if (!v) {
-      v = voicedExcitation(src, sr * 2);
+      v = voicedExcitation(src, sr * 2, Boolean(ctx.rawVowelDirect));
       voiceCache.set(src, v);
     }
     return v;
@@ -159,7 +169,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     }
     return ctx.materialNoise;
   };
-  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind'] }> = [];
+  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind']; bakedJoinMs?: number }> = [];
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
   // Korean vowels (`korean`) use Korean shapes on the Korean calibration; other vowels with their
   // own `formants` take no tract.
@@ -182,7 +192,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   const customSonorantVoice = (src: Float32Array, f0: number): Float32Array => {
     let cached = customVoiceCache.get(src);
     if (!cached) {
-      cached = voicedExcitation({ sampleRate: sr, loop: src, attack: new Float32Array(0), tail: src, f0 }, sr * 2);
+      cached = voicedExcitation({ sampleRate: sr, loop: src, attack: new Float32Array(0), tail: src, f0 }, sr * 2, Boolean(ctx.rawVowelDirect));
       customVoiceCache.set(src, cached);
     }
     return cached;
@@ -232,6 +242,52 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       // stay on synthesis so onset bursts never leak into unreleased codas and held murmurs keep full length.
       const isUnreleasedCoda = spec.segments.length > 0 && spec.segments.every(seg => seg.kind === 'closure');
       const isLongSustainedCoda = isStrictCoda && specTotalMs > 260;
+      // Cross-language / line-format original CV preservation: when a baked original CV matches
+      // this exact consonant + following vowel (e.g. "k aa" from Japanese か), splice its authentic
+      // consonant + 16 ms vowel onset directly instead of synthesizing the consonant and CV glide.
+      const nextVKey = next?.kind === 'vowel' ? vowelKeyOf(next) : undefined;
+      const bakedCvMatch = nextVKey && ctx.bakedCvs && !isStrictCoda
+        ? (ctx.bakedCvs[`${ph.id} ${nextVKey}`] ?? ctx.bakedCvs[`${spec.id} ${nextVKey}`])
+        : undefined;
+      if (bakedCvMatch && bakedCvMatch.samples.length > 0) {
+        const bCons = bakedCvMatch.phonemes.find(p => p.kind === 'consonant');
+        const bVow = bakedCvMatch.phonemes.find(p => p.kind === 'vowel');
+        if (bCons && bVow && bVow.start > bCons.start && bVow.end > bVow.start) {
+          const joinMs = 16;
+          const tailSamples = Math.min(ms(joinMs), Math.max(0, bVow.end - bVow.start));
+          const sliceStart = Math.max(0, bCons.start);
+          const sliceEnd = Math.min(bakedCvMatch.samples.length, bVow.start + tailSamples);
+          if (sliceEnd - sliceStart >= Math.round(sr * 0.015)) {
+            const x = bakedCvMatch.samples.slice(sliceStart, sliceEnd);
+            // Match baked vowel loudness to ctx.vowelRmsDb so the splice has zero loudness step.
+            const vMeasStart = Math.min(bakedCvMatch.samples.length - 1, bVow.start + Math.round(sr * 0.04));
+            const vMeasEnd = Math.max(vMeasStart + 1, Math.min(bakedCvMatch.samples.length, bVow.end - Math.round(sr * 0.03)));
+            let vSq = 0;
+            for (let k = vMeasStart; k < vMeasEnd; k++) vSq += bakedCvMatch.samples[k] * bakedCvMatch.samples[k];
+            const vRms = Math.sqrt(vSq / Math.max(1, vMeasEnd - vMeasStart));
+            if (vRms > 1e-6) {
+              const g = Math.min(4, Math.max(0.25, Math.pow(10, ctx.vowelRmsDb / 20) / vRms));
+              for (let k = 0; k < x.length; k++) x[k] *= g;
+            }
+            const fadeIn = Math.min(Math.round(sr * 0.003), Math.floor(x.length / 4));
+            for (let k = 0; k < fadeIn; k++) x[k] *= k / fadeIn;
+            if (tailSamples > 2) crossfadeOut(x, tailSamples);
+            const prevCons = prev?.kind === 'consonant';
+            let overlap = 0;
+            if (prevCons && pieces.length > 0) {
+              const ccFade = Math.min(ms(CC_OVERLAP_MS), Math.floor(x.length / 3), Math.floor(pieces[pieces.length - 1].samples.length / 3));
+              if (ccFade > 2) {
+                crossfadeOut(pieces[pieces.length - 1].samples, ccFade);
+                crossfadeIn(x, ccFade);
+                overlap = ccFade;
+              }
+            }
+            pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant', bakedJoinMs: Math.max(OVERLAP_MS, Math.round((tailSamples / sr) * 1000)) });
+            return;
+          }
+        }
+      }
+
       const directClip = ctx.consonantSourceMode === 'clip' && !isUnreleasedCoda && !isLongSustainedCoda
         ? (ctx.consonantClips?.[spec.id] ?? ctx.consonantClips?.[ph.id])
         : undefined;
@@ -306,8 +362,9 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       return;
     }
     const afterConsonant = prev?.kind === 'consonant';
-    // After a recorded clip the vowel fades in over the clip's crossfade.
-    const clipJoinMs = prev?.kind === 'consonant' && (prev.clip || ph.recording) ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0;
+    const prevBakedJoinMs = afterConsonant && pieces.length > 0 ? (pieces[pieces.length - 1].bakedJoinMs ?? 0) : 0;
+    // After a recorded clip or baked CV onset, the vowel fades in smoothly over the clip's crossfade.
+    const clipJoinMs = prevBakedJoinMs || (prev?.kind === 'consonant' && (prev.clip || ph.recording) ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0);
     const consonantOverlapMs = clipJoinMs || OVERLAP_MS;
     if (ph.recording) {
       // A recorded vowel as it is: faded in over the join (or briefly, alone), faded out at its end.
@@ -319,24 +376,39 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       return;
     }
     const vSrc = vowelSourceOf(ph);
-    const locus = afterConsonant ? consonantLocus(prev.id, ph.vowel) : null;
+    const prevVowelSrc = prev?.kind === 'vowel' ? vowelSourceOf(prev) : null;
+    const nextVowelSrc = next?.kind === 'vowel' ? vowelSourceOf(next) : null;
+    const directVvIn = prev?.kind === 'vowel' && (Boolean(ctx.rawVowelDirect) || (prevVowelSrc !== null && prevVowelSrc !== vSrc));
+    const directVvOut = next?.kind === 'vowel' && (Boolean(ctx.rawVowelDirect) || (nextVowelSrc !== null && nextVowelSrc !== vSrc));
+    const locus = afterConsonant && !prevBakedJoinMs ? consonantLocus(prev.id, ph.vowel) : null;
     // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
     // closure cuts the vowel short; another vowel or ん crossfades into it (VV).
     const nextConsonant = next?.kind === 'consonant' ? next : null;
     const endLocus = nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
     const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
-    const fromFormants = ph.glide ? scaleF(ph.glide) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? scaleF(NASAL_FORMANTS) : undefined;
+    const fromFormants = ph.glide
+      ? scaleF(ph.glide)
+      : prev?.kind === 'vowel'
+        ? (directVvIn ? undefined : formantsOf(prev, prev.ms))
+        : prev?.kind === 'moraic-nasal'
+          ? scaleF(NASAL_FORMANTS)
+          : undefined;
     const startGlideMs = ph.glide ? GLIDE_MS : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
     const diphthongOffKey = ph.offGlide && ph.vowelKey
       ? ({ ay: 'iy', aw: 'uw', oy: 'iy', ey: 'iy', ow: 'uw' } as Record<string, string>)[ph.vowelKey]
       : undefined;
     const toSource = diphthongOffKey ? ctx.vowelSources?.[diphthongOffKey] : undefined;
-    const samples = renderVowel(vSrc, {
-      durationMs: ph.ms + (afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0),
+    const overlapMs = afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0;
+    const targetDurMs = ph.ms + overlapMs;
+    const vvAlignPadMs = directVvIn ? 16 : 0;
+    let samples = renderVowel(vSrc, {
+      durationMs: targetDurMs + vvAlignPadMs,
       formants: scaleF(ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel]),
       level: ctx.level,
       material: ctx.material,
+      rawDirect: ctx.rawVowelDirect,
+      vvHeadMs: directVvIn ? VV_GLIDE_MS : undefined,
       locusF2: locus ? locus.f2 * fs : undefined,
       locusF3: locus?.f3 ? locus.f3 * fs : undefined,
       fromFormants,
@@ -347,13 +419,43 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       endLocusF3: endLocus?.f3 ? endLocus.f3 * fs : undefined,
       endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
       withAttack: !afterConsonant && !afterVoiced,
-      fadeInMs: afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
-      fadeOutMs: voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
-      loopOffset: seed % Math.max(1, vSrc.loop.length),
+      fadeInMs: directVvIn ? 0 : afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
+      fadeOutMs: directVvOut ? 0 : voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
+      loopOffset: ctx.fixedLoopStart ? 0 : seed % Math.max(1, vSrc.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
-      formantsAt: tractOf(ph) ? shiftedFormantsAt(scaledAt(tractFormantsAt(ph, tractOf(ph)!)), afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0) : undefined,
+      formantsAt: tractOf(ph) ? shiftedFormantsAt(scaledAt(tractFormantsAt(ph, tractOf(ph)!)), overlapMs) : undefined,
     });
+    if (directVvIn && pieces.length > 0) {
+      const prevPiece = pieces[pieces.length - 1].samples;
+      const targetLen = Math.max(1, Math.round((targetDurMs / 1000) * sr));
+      const ov = Math.min(ms(VV_OVERLAP_MS), prevPiece.length, targetLen);
+      const maxLag = Math.min(Math.round(sr / Math.max(65, vSrc.f0)), Math.max(0, samples.length - targetLen));
+      let bestLag = 0;
+      const alignWin = Math.min(ov, Math.max(32, Math.round(sr / Math.max(65, vSrc.f0))));
+      if (maxLag > 0 && alignWin >= 32 && prevPiece.length >= ov) {
+        const prevStart = prevPiece.length - ov;
+        let bestDot = -Infinity;
+        for (let lag = 0; lag <= maxLag; lag++) {
+          let dot = 0;
+          for (let k = 0; k < alignWin; k += 2) {
+            dot += prevPiece[prevStart + k] * samples[lag + k];
+          }
+          if (dot > bestDot) {
+            bestDot = dot;
+            bestLag = lag;
+          }
+        }
+      }
+      samples = samples.slice(bestLag, bestLag + targetLen);
+      // Equal-power cosine/sine crossfade directly between the two original vowel WAVs.
+      const prevStart = prevPiece.length - ov;
+      for (let i = 0; i < ov; i++) {
+        const p = (i + 1) / (ov + 1);
+        prevPiece[prevStart + i] *= Math.cos((p * Math.PI) / 2);
+        samples[i] *= Math.sin((p * Math.PI) / 2);
+      }
+    }
     pieces.push({ samples, overlap: afterConsonant ? ms(consonantOverlapMs) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowelKey ?? ph.vowel, kind: 'vowel' });
   });
 
@@ -379,17 +481,22 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
  * cup has a handful of partials), so at strength 0, where the vowel is that same raw loop,
  * な, ま, ら, や and わ melted into their vowel.
  */
-export function voicedExcitation(source: PreparedVowelSource, length: number): Float32Array {
+export function voicedExcitation(source: PreparedVowelSource, length: number, rawDirect = false): Float32Array {
   const sr = source.sampleRate;
   const loop = extendLoop(source.loop, length, sr);
+  if (rawDirect) return loop;
   const pulses = glottalSource(length, source.f0, sr);
   const rms = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / Math.max(1, x.length));
   const loopRms = rms(loop);
   const pulseRms = rms(pulses);
   if (loopRms < 1e-9 || pulseRms < 1e-9) return loop;
   const g = loopRms / pulseRms;
+  // Scale synthetic pulse injection adaptively by source formant richness: sparse materials
+  // keep full harmonic support so nasals/glides stay distinct, while rich voices keep their timbre.
+  const richness = sourceFormantRichness(source);
+  const pulseShare = (1 - MATERIAL_SHARE) * (1 - (1 - ADAPTIVE_PULSE_MIN) * richness);
   const out = new Float32Array(length);
-  for (let i = 0; i < length; i++) out[i] = loop[i] * MATERIAL_SHARE + pulses[i] * g * (1 - MATERIAL_SHARE);
+  for (let i = 0; i < length; i++) out[i] = loop[i] * (1 - pulseShare) + pulses[i] * g * pulseShare;
   return out;
 }
 
