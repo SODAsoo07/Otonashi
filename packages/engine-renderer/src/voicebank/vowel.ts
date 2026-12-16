@@ -149,11 +149,19 @@ export interface VowelRenderOptions {
   material?: number;
   /** F2 (and a little F1) start here and glide to the vowel over `transitionMs` (CV transitions). */
   locusF2?: number;
+  /** Optional F3 locus for rhotic transitions (e.g. English /r/). */
+  locusF3?: number;
   transitionMs?: number;
   /** F1-F3 start at this vowel and glide to `formants` over `transitionMs` (VV transitions, M4). */
   fromFormants?: VowelFormants;
+  /** F1-F3 glide from `formants` toward this target in the tail of a diphthong (e.g. English ay/aw/oy/ey/ow). */
+  toFormants?: VowelFormants;
+  /** Duration of the diphthong off-glide, ms (defaults to ~45% of vowel duration, clamped 80..180 ms). */
+  offGlideMs?: number;
   /** F2 glides toward this locus (F1 drops a little) over the last `endTransitionMs` (VC transitions, M4). */
   endLocusF2?: number;
+  /** Optional F3 end locus for VC into rhotic consonants. */
+  endLocusF3?: number;
   endTransitionMs?: number;
   /** Loop the steady stretch (default) or stretch the whole sound after the attack. */
   mode?: VowelMode;
@@ -227,6 +235,12 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const transition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
     const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
     const endFrom = length - endTransition;
+    // Diphthong off-glide: hold nucleus, glide over `offGlideLen` in the middle, then settle on `toFormants` for the tail.
+    const bodySpan = Math.max(0, endFrom - transition);
+    const offGlideLen = o.toFormants
+      ? Math.min(Math.floor(bodySpan * 0.45), Math.round((Math.min(150, Math.max(60, o.offGlideMs ?? o.durationMs * 0.3)) / 1000) * sr))
+      : 0;
+    const offGlideFrom = transition + Math.floor((bodySpan - offGlideLen) * 0.45);
     // Excitation: the loop plus envelope-following pulses, the pulses growing as the material
     // strength drops. The loop never drops below MATERIAL_SHARE of it, so even at 0 the formants
     // shape the material itself (its partials, noise and grain), not a synthetic voice beside it.
@@ -245,24 +259,50 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const wet = new Float32Array(length);
     if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
     else for (let i = 0; i < length; i++) {
-      if (transition > 0 && i <= transition && i % 16 === 0) {
-        const p = i / transition;
-        const ease = p * p * (3 - 2 * p);
-        if (o.fromFormants) {
-          const from = o.fromFormants;
-          rs[0].set(from.f1 + (f.f1 - from.f1) * ease, bws[0]);
-          rs[1].set(from.f2 + (f.f2 - from.f2) * ease, bws[1]);
-          rs[2].set(from.f3 + (f.f3 - from.f3) * ease, bws[2]);
-        } else {
-          rs[1].set(o.locusF2! + (f.f2 - o.locusF2!) * ease, bws[1]);
-          rs[0].set(f.f1 * (0.75 + 0.25 * ease), bws[0]);
+      if (i % 16 === 0 && (transition > 0 || offGlideLen > 0 || endTransition > 0)) {
+        let f1 = f.f1;
+        let f2 = f.f2;
+        let f3 = f.f3;
+        let changed = false;
+        if (offGlideLen > 0 && i >= offGlideFrom) {
+          const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
+          const ease = p * p * (3 - 2 * p);
+          const to = o.toFormants!;
+          f1 = f.f1 + (to.f1 - f.f1) * ease;
+          f2 = f.f2 + (to.f2 - f.f2) * ease;
+          f3 = f.f3 + (to.f3 - f.f3) * ease;
+          changed = true;
         }
-      }
-      if (endTransition > 0 && i >= endFrom && i % 16 === 0) {
-        const p = (i - endFrom) / endTransition;
-        const ease = p * p * (3 - 2 * p);
-        rs[1].set(f.f2 + (o.endLocusF2! - f.f2) * ease, bws[1]);
-        rs[0].set(f.f1 * (1 - 0.25 * ease), bws[0]);
+        if (transition > 0 && i <= transition) {
+          const p = i / transition;
+          const ease = p * p * (3 - 2 * p);
+          if (o.fromFormants) {
+            const from = o.fromFormants;
+            f1 = from.f1 + (f1 - from.f1) * ease;
+            f2 = from.f2 + (f2 - from.f2) * ease;
+            f3 = from.f3 + (f3 - from.f3) * ease;
+          } else {
+            f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
+            f1 = f1 * (0.75 + 0.25 * ease);
+            if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
+          }
+          changed = true;
+        }
+        if (endTransition > 0 && i >= endFrom) {
+          const p = (i - endFrom) / endTransition;
+          const ease = p * p * (3 - 2 * p);
+          f2 = f2 + (o.endLocusF2! - f2) * ease;
+          f1 = f1 * (1 - 0.25 * ease);
+          if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+          changed = true;
+        }
+        if (changed) {
+          rs[0].set(f1, bws[0]);
+          rs[1].set(f2, bws[1]);
+          if (o.fromFormants || o.toFormants || o.locusF3 !== undefined || o.endLocusF3 !== undefined) {
+            rs[2].set(f3, bws[2]);
+          }
+        }
       }
       let v = excitation[i];
       for (let r = 0; r < 4; r++) v = rs[r].process(v);

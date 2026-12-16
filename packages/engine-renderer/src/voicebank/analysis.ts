@@ -80,7 +80,11 @@ export function analyzeSource(samples: Float32Array, sampleRate: number): Source
   const stableStart = bestStart * hop;
   const stableEnd = Math.min(samples.length, (bestStart + bestLen) * hop);
   const steady = samples.subarray(stableStart, stableEnd);
-  const f0 = steady.length > sampleRate * 0.04 ? detectFundamentalPitch(steady, sampleRate) : null;
+  let f0: number | null = null;
+  if (steady.length > sampleRate * 0.04) {
+    const raw = detectFundamentalPitch(steady, sampleRate);
+    f0 = raw !== null && raw >= 50 && raw <= 1200 ? raw : detectNormalizedAutocorrPitch(steady, sampleRate);
+  }
 
   return {
     sampleRate,
@@ -90,7 +94,46 @@ export function analyzeSource(samples: Float32Array, sampleRate: number): Source
     stableStart,
     stableEnd,
     sustained: (stableEnd - stableStart) / sampleRate >= 0.08,
-    f0: f0 && f0 >= 50 && f0 <= 1200 ? f0 : null,
+    f0,
     peak,
   };
+}
+
+/**
+ * Fallback F0 detector for quiet or high-crest-factor periodic sources where unnormalized AMDF
+ * trips on small lags: normalized autocorrelation over 50..1200 Hz, picking the first strong
+ * harmonic peak (to avoid subharmonic octave errors). Returns null for noise / unpitched clips.
+ */
+function detectNormalizedAutocorrPitch(steady: Float32Array, sampleRate: number): number | null {
+  const minLag = Math.max(1, Math.floor(sampleRate / 1200));
+  const maxLag = Math.min(Math.floor(steady.length / 2), Math.ceil(sampleRate / 50));
+  if (maxLag <= minLag) return null;
+  const win = Math.min(steady.length - maxLag, Math.round(sampleRate * 0.12));
+  if (win < maxLag) return null;
+  const start = Math.max(0, Math.floor((steady.length - win - maxLag) / 2));
+  const corr = new Float32Array(maxLag + 1);
+  let globalMax = 0;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let dot = 0;
+    let e1 = 0;
+    let e2 = 0;
+    for (let i = 0; i < win; i++) {
+      const a = steady[start + i];
+      const b = steady[start + i + lag];
+      dot += a * b;
+      e1 += a * a;
+      e2 += b * b;
+    }
+    const c = e1 > 1e-12 && e2 > 1e-12 ? dot / Math.sqrt(e1 * e2) : 0;
+    corr[lag] = c;
+    if (c > globalMax) globalMax = c;
+  }
+  if (globalMax < 0.7) return null;
+  const threshold = Math.max(0.7, globalMax * 0.9);
+  for (let lag = minLag + 1; lag < maxLag; lag++) {
+    if (corr[lag] >= threshold && corr[lag] >= corr[lag - 1] && corr[lag] >= corr[lag + 1]) {
+      return sampleRate / lag;
+    }
+  }
+  return null;
 }

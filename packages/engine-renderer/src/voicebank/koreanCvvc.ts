@@ -1,6 +1,6 @@
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import {
-  cellConsonantSpec, consonantLevelDb, renderSliced,
+  cellConsonantSpec, consonantLevelDb, consonantLevelDbByVowel, renderSliced,
   renderTandokuEntry, voicebankFilesAsync,
   type BuildOptions, type PreparedTandoku, type RenderedEntry, type TandokuSettings,
 } from './build.js';
@@ -11,6 +11,7 @@ import { KOREAN_TANDOKU, KOREAN_ONSET_LIST, KOREAN_CODA_LIST, KOREAN_VOWEL_FORMA
 import type { TandokuEntry } from './japanese.js';
 import { batchimOto, otoProblems, standaloneCvOto, type OtoEntry } from './oto.js';
 import { renderPhonemeSequence } from './sequence.js';
+import { toMaterialNoiseMap, toPreparedVowelSourceMap, validateExtraVowelSources } from './sourceManager.js';
 import type { VoicebankFile } from './build.js';
 
 const SR = UTAU_SAMPLE_RATE;
@@ -174,10 +175,10 @@ function vowelReferences(prepared: PreparedTandoku, settings: TandokuSettings, g
   for (const v of TAILS) {
     const r = renderPhonemeSequence([
       { kind: 'rest', ms: 50 },
-      { kind: 'vowel', vowel: nearest[v], ms: 1500, formants: KOREAN_VOWEL_FORMANTS[v], korean: v },
+      { kind: 'vowel', vowel: nearest[v], vowelKey: v, ms: 1500, formants: KOREAN_VOWEL_FORMANTS[v], korean: v },
       { kind: 'rest', ms: 50 },
     ], {
-      vowelSource: prepared.vowelSource, consonantNoise: prepared.consonantNoise, materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts,
       formantScale: settings.formantScale, consonantLevelDb: consonantLevelDb(prepared, settings, settings.level), seed: settings.seed,
@@ -203,10 +204,11 @@ export async function buildKoreanCvvcVoicebankAsync(
   if (!renderedCv) return null;
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
-      vowelSource: prepared.vowelSource, consonantNoise: prepared.consonantNoise, materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
+      consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, settings.level),
       seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + i * 977) >>> 0),
     });
     return { line, samples: r.samples, phonemes: r.phonemes };
@@ -268,7 +270,7 @@ export async function buildKoreanCvvcVoicebankAsync(
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? r.entry.coda?.spec.family ?? null,
     oto: r.oto,
   })), prepared.analysis);
-  const issues: CheckIssue[] = [...cvCheck.issues];
+  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared)];
   for (const r of [
     ...lines.flatMap(l => l.otos.map(o => ({ oto: o.oto, samples: l.samples }))),
     ...cc.oto.map(o => ({ oto: o, samples: cc.wavs.find(w => w.stem === o.filename.slice(0, -4))!.samples })),

@@ -17,6 +17,7 @@ import type { VowelMode } from './vowel.js';
 import type { TandokuEntry } from './japanese.js';
 import type { KoreanVowel } from './korean.js';
 import { consonantLocus, renderPhonemeSequence, type Phoneme, type PhonemeBoundary } from './sequence.js';
+import { toMaterialNoiseMap, toPreparedVowelSourceMap } from './sourceManager.js';
 
 /** Where the consonant is made: sets the vowel's formant transition out of it. */
 export type ConsonantPlace = 'auto' | 'labial' | 'alveolar' | 'velar' | 'palatal' | 'none';
@@ -225,6 +226,8 @@ function renderClipCv(prepared: PreparedTandoku, s: CvSynthSettings, source: Flo
     { kind: 'rest', ms: t.tailMs },
   ], s), {
     vowelSource: prepared.vowelSource,
+    vowelSources: toPreparedVowelSourceMap(prepared),
+    vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,
     level: s.level,

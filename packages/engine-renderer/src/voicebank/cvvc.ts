@@ -5,6 +5,7 @@ import {
   cellConsonantSpec,
   consonantLengthFactor,
   consonantLevelDb,
+  consonantLevelDbByVowel,
   renderTandokuEntry,
   renderSliced,
   nextTask,
@@ -22,6 +23,7 @@ import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import type { KoreanVowel } from './korean.js';
 import { otoProblems, standaloneCvOto, type OtoEntry } from './oto.js';
 import { renderPhonemeSequence, VV_OVERLAP_MS, type Phoneme, type PhonemeBoundary } from './sequence.js';
+import { toMaterialNoiseMap, toPreparedVowelSourceMap, validateExtraVowelSources } from './sourceManager.js';
 
 /**
  * Japanese CVVC (M4): the standalone CV files plus recording lines that supply the VC
@@ -119,7 +121,7 @@ export function cvvcLinePhonemes(line: CvvcLine, settings: TandokuSettings): Pho
       const spec = cellConsonantSpec(m, settings.overrides[m.alias]);
       out.push({ kind: 'consonant', id: m.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, settings.level)) });
     }
-    out.push(m.vowel ? { kind: 'vowel', vowel: m.vowel, ms: vowelMs, formants: m.formants, glide: m.glide, korean: m.korean } : { kind: 'moraic-nasal', ms: vowelMs });
+    out.push(m.vowel ? { kind: 'vowel', vowel: m.vowel, vowelKey: m.vowelKey ?? m.korean ?? m.vowel, ms: vowelMs, formants: m.formants, glide: m.glide, offGlide: m.offGlide, korean: m.korean } : { kind: 'moraic-nasal', ms: vowelMs });
     if (m.coda) out.push({ kind: 'consonant', id: m.coda.id, spec: m.coda.spec });
   }
   // A long tail: the ending aliases reach into the silence after the last vowel.
@@ -239,6 +241,8 @@ export interface RenderedLine {
 export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settings: TandokuSettings, index: number): RenderedLine {
   const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
     vowelSource: prepared.vowelSource,
+    vowelSources: toPreparedVowelSourceMap(prepared),
+    vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,
     level: settings.level,
@@ -249,6 +253,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     koreanVowelTracts: settings.koreanVowelTracts,
     formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
+    consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, settings.level),
     seed: settings.lineSeeds?.[line.name] ?? ((settings.seed * 7919 + 1000 + index * 977) >>> 0),
   });
   return { line, samples: r.samples, phonemes: r.phonemes };
@@ -277,9 +282,9 @@ export function bankVowelReferences(prepared: PreparedTandoku, settings: Tandoku
   for (const v of CVVC_VOWELS) {
     const r = renderPhonemeSequence([
       { kind: 'rest', ms: 50 },
-      v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, ms: 1500 },
+      v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, vowelKey: v, ms: 1500 },
       { kind: 'rest', ms: 50 },
-    ], { vowelSource: prepared.vowelSource, level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
+    ], { vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
     const voiced = r.phonemes[1];
     // Skip the source attack (a vowel after silence starts with it) and the fade-out.
     const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
@@ -350,7 +355,7 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
   })), prepared.analysis);
-  const issues: CheckIssue[] = [...cvCheck.issues];
+  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared)];
   for (const l of lines) {
     let linePeak = 0;
     for (const v of l.samples) linePeak = Math.max(linePeak, Math.abs(v));

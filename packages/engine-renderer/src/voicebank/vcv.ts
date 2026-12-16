@@ -16,6 +16,7 @@ import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { otoProblems, type OtoEntry } from './oto.js';
 import { VV_OVERLAP_MS, type PhonemeBoundary } from './sequence.js';
 import { encodeShiftJis } from './sjis.js';
+import { validateExtraVowelSources } from './sourceManager.js';
 
 /**
  * Japanese VCV / 連続音 (M5): every note is "previous vowel + CV" ("a か"), cut from recording
@@ -212,7 +213,7 @@ export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: Tan
   }));
   const oto = lines.flatMap(l => l.otos.map(o => o.oto));
 
-  const issues: CheckIssue[] = [...checkVoicebank([], prepared.analysis).issues];
+  const issues: CheckIssue[] = [...checkVoicebank([], prepared.analysis).issues, ...validateExtraVowelSources(prepared)];
   const lineIssues: Record<string, CheckIssue[]> = {};
   const add = (line: string, issue: CheckIssue) => {
     issues.push(issue);

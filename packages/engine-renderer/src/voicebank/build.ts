@@ -2,9 +2,9 @@ import { findConsonantPreset } from '../consonant/presets.js';
 import type { ConsonantSpec } from '../consonant/types.js';
 import { encodeFrq } from '../frq.js';
 import { detectPitchCurve } from '../pitch.js';
-import { UTAU_SAMPLE_RATE, gainForPeak, resamplePcm } from '../utauPcm.js';
+import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import { encodeWav16 } from '../wav.js';
-import { analyzeSource, type SourceAnalysis } from './analysis.js';
+import type { SourceAnalysis } from './analysis.js';
 import type { BakedEntry } from './bake.js';
 import { checkVoicebank, type VoicebankCheck } from './check.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
@@ -13,10 +13,18 @@ import { BATCHIM_VOWEL_MS } from './korean.js';
 import { renderPhonemeSequence, type Phoneme, type PhonemeBoundary } from './sequence.js';
 import { encodeShiftJis, isShiftJisSafe } from './sjis.js';
 import { aWeightedOffsetDb, speechVowelOffsetDb } from './loudness.js';
-import { materialTintedNoise } from './texture.js';
+import {
+  prepareVoicebankSources,
+  resolvePreparedVowelSource,
+  toMaterialNoiseMap,
+  toPreparedVowelSourceMap,
+  validateExtraVowelSources,
+  type ExtraVowelSources,
+  type PreparedVowelSourceEntry,
+} from './sourceManager.js';
 import type { CellTract } from './tractVowel.js';
 import type { JapaneseVowel } from '../consonant/vowels.js';
-import { prepareVowelSource, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
 
 /**
@@ -117,25 +125,36 @@ const loudnessCache = new WeakMap<PreparedTandoku, Map<string, number>>();
  * so they move by the same amount: a low hum gets softer consonants, a bright rasp louder ones.
  * Clamped to +-10 dB.
  */
-export function consonantLoudnessMatchDb(prepared: PreparedTandoku, settings: TandokuSettings, level: number): number {
-  const key = `${level}|${settings.material ?? ''}|${settings.vowelMode ?? 'loop'}`;
+export function consonantLoudnessMatchDb(prepared: PreparedTandoku, settings: TandokuSettings, level: number, vowelKey?: string | null): number {
+  const vSrc = resolvePreparedVowelSource(prepared, vowelKey);
+  const key = `${vSrc === prepared.vowelSource ? 'default' : vowelKey ?? 'default'}|${level}|${settings.material ?? ''}|${settings.vowelMode ?? 'loop'}`;
   let cache = loudnessCache.get(prepared);
   if (!cache) loudnessCache.set(prepared, (cache = new Map()));
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  const sr = prepared.vowelSource.sampleRate;
-  const vowel = renderVowel(prepared.vowelSource, {
+  const sr = vSrc.sampleRate;
+  const vowel = renderVowel(vSrc, {
     durationMs: 600, formants: JAPANESE_VOWEL_FORMANTS.a, level, material: settings.material, withAttack: false, loopOffset: 0, rmsDb: -18, mode: settings.vowelMode,
   });
   const steady = vowel.subarray(Math.round(sr * 0.1), Math.round(sr * 0.55));
-  const match = Math.max(-10, Math.min(10, aWeightedOffsetDb(steady, sr) - speechVowelOffsetDb(prepared.vowelSource.f0, sr)));
+  const match = Math.max(-10, Math.min(10, aWeightedOffsetDb(steady, sr) - speechVowelOffsetDb(vSrc.f0, sr)));
   cache.set(key, match);
   return match;
 }
 
 /** Everything added to the consonant presets' levels for this bank: the match plus the user's offset. */
-export function consonantLevelDb(prepared: PreparedTandoku, settings: TandokuSettings, level: number): number {
-  return consonantLoudnessMatchDb(prepared, settings, level) + (settings.consonantGainDb ?? 0);
+export function consonantLevelDb(prepared: PreparedTandoku, settings: TandokuSettings, level: number, vowelKey?: string | null): number {
+  return consonantLoudnessMatchDb(prepared, settings, level, vowelKey) + (settings.consonantGainDb ?? 0);
+}
+
+/** Per-vowel consonant level offsets (dB) when custom vowel sources are present; undefined otherwise. */
+export function consonantLevelDbByVowel(prepared: PreparedTandoku, settings: TandokuSettings, level: number): Record<string, number> | undefined {
+  if (!prepared.vowelSources) return undefined;
+  const keys = Object.keys(prepared.vowelSources);
+  if (keys.length === 0) return undefined;
+  const out: Record<string, number> = {};
+  for (const key of keys) out[key] = consonantLevelDb(prepared, settings, level, key);
+  return out;
 }
 
 /** The recipe: everything needed to re-render the same bank. JSON-serializable apart from audio. */
@@ -167,6 +186,8 @@ export interface TandokuSettings {
    * The source is shifted from this to `targetHz`.
    */
   sourceHz?: number | null;
+  /** Optional per-vowel manual source pitch overrides (Hz), keyed by language vowel key. */
+  vowelSourceHz?: Record<string, number | null>;
   /**
    * Even out the source's own pitch wobble (vibrato, glides) after shifting it to the target
    * (default true; sources steadier than 25 cents and hand-set pitches are left alone).
@@ -203,33 +224,43 @@ export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
 
 /** Sources resampled and analysed once; every entry renders from this. */
 export interface PreparedTandoku {
-  /** Analysis of the vowel source; `f0` is the hand-set pitch when there is one. */
+  /** Analysis of the default vowel source; `f0` is the hand-set pitch when there is one. */
   analysis: SourceAnalysis;
-  /** What pitch detection found (null = none), whatever was set by hand. */
+  /** What pitch detection found on the default vowel source (null = none), whatever was set by hand. */
   detectedF0: number | null;
-  /** Consonant noise coloured like the vowel source (when there is no consonant source). */
+  /** Consonant noise coloured like the default vowel source (when there is no consonant source). */
   materialNoise?: Float32Array;
   vowelSource: PreparedVowelSource;
+  /** Optional per-vowel independently prepared sources, keyed by language vowel key. */
+  vowelSources?: Record<string, PreparedVowelSourceEntry>;
   consonantNoise?: Float32Array;
 }
 
-const toUtauRate = (s: MonoSource) => resamplePcm(s.samples, s.sampleRate, UTAU_SAMPLE_RATE);
-
-export function prepareTandoku(vowel: MonoSource, consonant: MonoSource | undefined, settings: TandokuSettings): PreparedTandoku {
-  const samples = toUtauRate(vowel);
-  const detected = analyzeSource(samples, UTAU_SAMPLE_RATE);
-  // A pitch set by hand stands in for the detected one (and silences the "unpitched" warning).
-  const manualPitch = Boolean(settings.sourceHz && settings.sourceHz > 0);
-  const analysis = manualPitch ? { ...detected, f0: settings.sourceHz! } : detected;
-  // A hand-set pitch is the user's call (it may relabel on purpose), so it is never "corrected".
-  const vowelSource = prepareVowelSource(samples, analysis, settings.targetHz, { flattenPitch: settings.flattenPitch !== false && !manualPitch });
+export function prepareTandoku(
+  vowel: MonoSource,
+  consonant: MonoSource | undefined,
+  settings: TandokuSettings,
+  extraVowelSources?: ExtraVowelSources,
+): PreparedTandoku {
+  const prepared = prepareVoicebankSources(
+    vowel,
+    consonant,
+    {
+      targetHz: settings.targetHz,
+      sourceHz: settings.sourceHz,
+      vowelSourceHz: settings.vowelSourceHz,
+      flattenPitch: settings.flattenPitch,
+    },
+    extraVowelSources,
+  );
+  const hasExtras = Object.keys(prepared.vowelSources).length > 0;
   return {
-    analysis,
-    detectedF0: detected.f0,
-    vowelSource,
-    consonantNoise: consonant ? toUtauRate(consonant) : undefined,
-    // Without a consonant source, consonant noise is coloured like the material.
-    materialNoise: consonant ? undefined : materialTintedNoise(vowelSource.tail.length ? vowelSource.tail : vowelSource.loop, vowelSource.sampleRate),
+    analysis: prepared.defaultEntry.analysis,
+    detectedF0: prepared.defaultEntry.detectedF0,
+    vowelSource: prepared.defaultEntry.vowelSource,
+    materialNoise: prepared.defaultEntry.materialNoise,
+    vowelSources: hasExtras ? prepared.vowelSources : undefined,
+    consonantNoise: prepared.consonantNoise,
   };
 }
 
@@ -243,10 +274,11 @@ export interface RenderedEntry {
 export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Phoneme[] {
   const o = settings.overrides[entry.alias] ?? {};
   const vowelMs = o.vowelMs ?? settings.vowelMs;
+  const vowelKey = entry.vowelKey ?? entry.korean ?? entry.vowel ?? undefined;
   const line: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
   if (entry.coda) {
     // Batchim ("a k"): the vowel, then the coda (an unreleased closure or a held murmur).
-    line.push({ kind: 'vowel', vowel: entry.vowel ?? 'a', ms: BATCHIM_VOWEL_MS, formants: entry.formants, korean: entry.korean, tract: o.tract });
+    line.push({ kind: 'vowel', vowel: entry.vowel ?? 'a', vowelKey, ms: BATCHIM_VOWEL_MS, formants: entry.formants, offGlide: entry.offGlide, korean: entry.korean, tract: o.tract });
     // A coda edited in advanced mode (override.consonant) replaces the list's.
     line.push({ kind: 'consonant', id: entry.coda.id, spec: o.consonant ?? entry.coda.spec });
     line.push({ kind: 'rest', ms: settings.tailMs });
@@ -256,7 +288,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
     const spec = cellConsonantSpec(entry, o);
     line.push({ kind: 'consonant', id: entry.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, o.level ?? settings.level)) });
   }
-  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, ms: vowelMs, tract: o.tract, formants: entry.formants, glide: entry.glide, korean: entry.korean } : { kind: 'moraic-nasal', ms: vowelMs });
+  line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, vowelKey, ms: vowelMs, tract: o.tract, formants: entry.formants, glide: entry.glide, offGlide: entry.offGlide, korean: entry.korean } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
   return line;
 }
@@ -277,8 +309,11 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
   const index = jaIndex >= 0 ? jaIndex : [...entry.alias].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 100003;
   const o = settings.overrides[entry.alias] ?? {};
   const seed = o.seed ?? ((settings.seed * 1000003 + Math.max(0, index) * 131) >>> 0);
+  const vowelKey = entry.vowelKey ?? entry.korean ?? entry.vowel ?? undefined;
   const r = renderPhonemeSequence(line, {
     vowelSource: prepared.vowelSource,
+    vowelSources: toPreparedVowelSourceMap(prepared),
+    vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
@@ -288,7 +323,8 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     vowelTracts: settings.vowelTracts,
     koreanVowelTracts: settings.koreanVowelTracts,
     formantScale: settings.formantScale,
-    consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level),
+    consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level, vowelKey),
+    consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, o.level ?? settings.level),
     seed,
     transitionScale: o.transitionScale,
   });
@@ -383,7 +419,7 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
       : standaloneCvOto(`${r.entry.roman}.wav`, r.entry.alias, r.phonemes, UTAU_SAMPLE_RATE),
   }));
 
-  const check = checkVoicebank(withOto.map(r => ({
+  const baseCheck = checkVoicebank(withOto.map(r => ({
     alias: r.entry.alias,
     samples: r.samples,
     sampleRate: UTAU_SAMPLE_RATE,
@@ -391,6 +427,13 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
   })), prepared.analysis);
+  const extraIssues = validateExtraVowelSources(prepared);
+  const issues = [...baseCheck.issues, ...extraIssues];
+  const check: VoicebankCheck = {
+    errors: issues.filter(i => i.severity === 'error').length,
+    warnings: issues.filter(i => i.severity === 'warning').length,
+    issues,
+  };
 
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
@@ -432,6 +475,8 @@ const BANK_FORMATS = {
   },
 } as Record<string, { label: string; phonemizer: string; encoding?: 'utf-8' }>;
 
+export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc';
+
 /**
  * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
  * character.yaml (OpenUtau's encoding and phonemizer), readme.
@@ -440,7 +485,7 @@ export function voicebankFiles(
   settings: TandokuSettings,
   wavs: Array<{ stem: string; samples: Float32Array }>,
   oto: OtoEntry[],
-  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc',
+  format: VoicebankExportFormat,
 ): VoicebankFile[] {
   return [...wavs.flatMap(w => wavFiles(settings, w)), ...metaFiles(settings, oto, format)];
 }
@@ -450,7 +495,7 @@ export async function voicebankFilesAsync(
   settings: TandokuSettings,
   wavs: Array<{ stem: string; samples: Float32Array }>,
   oto: OtoEntry[],
-  format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc',
+  format: VoicebankExportFormat,
   options: BuildOptions = {},
 ): Promise<VoicebankFile[] | null> {
   const encoded = await renderSliced(wavs, w => wavFiles(settings, w), options);
@@ -468,7 +513,7 @@ function wavFiles(settings: TandokuSettings, w: { stem: string; samples: Float32
 }
 
 /** oto.ini, character.txt / .yaml and the readme. */
-function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc'): VoicebankFile[] {
+function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: VoicebankExportFormat): VoicebankFile[] {
   const files: VoicebankFile[] = [];
   const meta = BANK_FORMATS[format];
   // Japanese banks stay Shift_JIS (classic UTAU); Korean ones are UTF-8 (OpenUtau, Hangul names).

@@ -1,0 +1,242 @@
+import { UTAU_SAMPLE_RATE, resamplePcm } from '../utauPcm.js';
+import { analyzeSource, type SourceAnalysis } from './analysis.js';
+import type { CheckIssue } from './check.js';
+import { materialTintedNoise } from './texture.js';
+import { prepareVowelSource, type PreparedVowelSource } from './vowel.js';
+
+/** Raw mono PCM input before resampling/analysis. */
+export interface MonoAudioSource {
+  samples: Float32Array;
+  sampleRate: number;
+}
+
+/**
+ * Conceptual source mapping for Easy Mode recipes: one default vowel source, optional per-vowel
+ * overrides keyed by the language adapter's canonical vowel key, and an optional consonant source.
+ */
+export interface SourceMapping {
+  defaultVowelSourceId: string | null;
+  vowelSources: Record<string, string | null>;
+  consonantSourceId: string | null;
+}
+
+/** Optional per-vowel audio overrides passed to `prepareTandoku` / `prepareVoicebankSources`. */
+export type ExtraVowelSources = Record<string, MonoAudioSource | null | undefined>;
+
+/** One independently analysed and pitch-normalized vowel source. */
+export interface PreparedVowelSourceEntry {
+  /** 'default' or the language vowel key (e.g. 'a', 'i', 'eo', 'iy'). */
+  key: string;
+  /** Analysis of this source; `f0` is replaced by any manual pitch override. */
+  analysis: SourceAnalysis;
+  /** Detected pitch before manual override (null when unpitched). */
+  detectedF0: number | null;
+  /** Pitched, loop/stretch-ready vowel material. */
+  vowelSource: PreparedVowelSource;
+  /** Material-tinted consonant noise derived from this source (when no consonant source is given). */
+  materialNoise?: Float32Array;
+}
+
+export interface SourcePrepareOptions {
+  targetHz: number;
+  sourceHz?: number | null;
+  vowelSourceHz?: Record<string, number | null>;
+  flattenPitch?: boolean;
+}
+
+export interface PreparedSourceSet {
+  defaultEntry: PreparedVowelSourceEntry;
+  /** Per-vowel prepared sources (only entries explicitly assigned). */
+  vowelSources: Record<string, PreparedVowelSourceEntry>;
+  consonantNoise?: Float32Array;
+}
+
+/** Resolves a file-id mapping for a given vowel key, falling back to the default vowel source. */
+export function resolveVowelSourceId(mapping: SourceMapping, vowelKey?: string | null): string | null {
+  if (vowelKey) {
+    const specific = mapping.vowelSources[vowelKey];
+    if (specific) return specific;
+  }
+  return mapping.defaultVowelSourceId;
+}
+
+const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, UTAU_SAMPLE_RATE);
+
+/** Independently analyses, pitch-shifts and prepares a single vowel WAV source. */
+export function prepareSingleVowelSource(
+  key: string,
+  source: MonoAudioSource,
+  hasConsonantSource: boolean,
+  targetHz: number,
+  manualSourceHz?: number | null,
+  flattenPitch = true,
+): PreparedVowelSourceEntry {
+  const samples = toUtauRate(source);
+  const detected = analyzeSource(samples, UTAU_SAMPLE_RATE);
+  const manualPitch = Boolean(manualSourceHz && manualSourceHz > 0);
+  const analysis = manualPitch ? { ...detected, f0: manualSourceHz! } : detected;
+  const vowelSource = prepareVowelSource(samples, analysis, targetHz, {
+    flattenPitch: flattenPitch && !manualPitch,
+  });
+  return {
+    key,
+    analysis,
+    detectedF0: detected.f0,
+    vowelSource,
+    materialNoise: hasConsonantSource
+      ? undefined
+      : materialTintedNoise(vowelSource.tail.length ? vowelSource.tail : vowelSource.loop, vowelSource.sampleRate),
+  };
+}
+
+/**
+ * Prepares the default vowel source, optional per-vowel overrides, and optional consonant source.
+ * Identical PCM buffers with identical pitch settings are analysed and pitch-shifted only once.
+ */
+export function prepareVoicebankSources(
+  defaultVowel: MonoAudioSource,
+  consonant: MonoAudioSource | undefined,
+  options: SourcePrepareOptions,
+  extraVowelSources?: ExtraVowelSources,
+): PreparedSourceSet {
+  const hasConsonant = Boolean(consonant);
+  const flatten = options.flattenPitch !== false;
+  const defaultEntry = prepareSingleVowelSource(
+    'default',
+    defaultVowel,
+    hasConsonant,
+    options.targetHz,
+    options.sourceHz,
+    flatten,
+  );
+
+  const vowelSources: Record<string, PreparedVowelSourceEntry> = {};
+  if (extraVowelSources) {
+    // Deduplicate identical buffers when multiple vowels share the same uploaded file and manual pitch.
+    const cache = new Map<Float32Array, Map<string, PreparedVowelSourceEntry>>();
+    const cacheKey = (hz?: number | null) => `${hz ?? ''}`;
+    const putCache = (buf: Float32Array, hz: number | null | undefined, entry: PreparedVowelSourceEntry) => {
+      let inner = cache.get(buf);
+      if (!inner) cache.set(buf, (inner = new Map()));
+      inner.set(cacheKey(hz), entry);
+    };
+    putCache(defaultVowel.samples, options.sourceHz, defaultEntry);
+
+    for (const [vowelKey, src] of Object.entries(extraVowelSources)) {
+      if (!src || src.samples.length === 0) continue;
+      const manualHz = options.vowelSourceHz?.[vowelKey] ?? null;
+      const cached = cache.get(src.samples)?.get(cacheKey(manualHz));
+      if (cached) {
+        vowelSources[vowelKey] = { ...cached, key: vowelKey };
+        continue;
+      }
+      const entry = prepareSingleVowelSource(
+        vowelKey,
+        src,
+        hasConsonant,
+        options.targetHz,
+        manualHz,
+        flatten,
+      );
+      putCache(src.samples, manualHz, entry);
+      vowelSources[vowelKey] = entry;
+    }
+  }
+
+  return {
+    defaultEntry,
+    vowelSources,
+    consonantNoise: consonant ? toUtauRate(consonant) : undefined,
+  };
+}
+
+/** Minimal shape shared by PreparedTandoku and PreparedSourceSet for vowel source resolution. */
+export interface VowelSourceContainer {
+  analysis: SourceAnalysis;
+  detectedF0: number | null;
+  vowelSource: PreparedVowelSource;
+  materialNoise?: Float32Array;
+  vowelSources?: Record<string, PreparedVowelSourceEntry>;
+}
+
+/** Resolves the prepared vowel source entry for `vowelKey`, falling back to the default source. */
+export function resolveVowelEntry(prepared: VowelSourceContainer, vowelKey?: string | null): PreparedVowelSourceEntry {
+  if (vowelKey && prepared.vowelSources?.[vowelKey]) {
+    return prepared.vowelSources[vowelKey];
+  }
+  return {
+    key: 'default',
+    analysis: prepared.analysis,
+    detectedF0: prepared.detectedF0,
+    vowelSource: prepared.vowelSource,
+    materialNoise: prepared.materialNoise,
+  };
+}
+
+/** Resolves the PreparedVowelSource for `vowelKey`, falling back to the default vowel source. */
+export function resolvePreparedVowelSource(prepared: VowelSourceContainer, vowelKey?: string | null): PreparedVowelSource {
+  return resolveVowelEntry(prepared, vowelKey).vowelSource;
+}
+
+/** Extracts a plain map of PreparedVowelSource by vowel key for `SequenceContext`. */
+export function toPreparedVowelSourceMap(prepared: VowelSourceContainer): Record<string, PreparedVowelSource> | undefined {
+  if (!prepared.vowelSources) return undefined;
+  const entries = Object.entries(prepared.vowelSources);
+  if (entries.length === 0) return undefined;
+  const map: Record<string, PreparedVowelSource> = {};
+  for (const [k, v] of entries) map[k] = v.vowelSource;
+  return map;
+}
+
+/** Extracts a plain map of material-tinted consonant noise by vowel key for `SequenceContext`. */
+export function toMaterialNoiseMap(prepared: VowelSourceContainer): Record<string, Float32Array> | undefined {
+  if (!prepared.vowelSources) return undefined;
+  const map: Record<string, Float32Array> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(prepared.vowelSources)) {
+    if (v.materialNoise) {
+      map[k] = v.materialNoise;
+      count++;
+    }
+  }
+  return count > 0 ? map : undefined;
+}
+
+/** Returns all vowel keys that have an explicit per-vowel source assigned. */
+export function listCustomVowelSourceKeys(prepared: VowelSourceContainer): string[] {
+  return prepared.vowelSources ? Object.keys(prepared.vowelSources) : [];
+}
+
+/** Whether `vowelKey` resolves to a dedicated source distinct from the default vowel source. */
+export function hasCustomVowelSource(prepared: VowelSourceContainer, vowelKey?: string | null): boolean {
+  return Boolean(vowelKey && prepared.vowelSources?.[vowelKey]);
+}
+
+/**
+ * Validates any additional per-vowel sources beyond the default (which `checkVoicebank` checks),
+ * flagging unpitched or non-sustained custom vowel files without duplicating identical sources.
+ */
+export function validateExtraVowelSources(prepared: VowelSourceContainer): CheckIssue[] {
+  if (!prepared.vowelSources) return [];
+  const issues: CheckIssue[] = [];
+  const seen = new Set<PreparedVowelSource>([prepared.vowelSource]);
+  for (const [key, entry] of Object.entries(prepared.vowelSources)) {
+    if (seen.has(entry.vowelSource)) continue;
+    seen.add(entry.vowelSource);
+    if (!entry.analysis.sustained) {
+      issues.push({
+        severity: 'warning',
+        code: 'source-not-sustained',
+        message: `Vowel source [${key}] has no steady part longer than 80 ms; it is looped from a very short stretch.`,
+      });
+    }
+    if (entry.analysis.f0 === null) {
+      issues.push({
+        severity: 'warning',
+        code: 'source-unpitched',
+        message: `No pitch found in vowel source [${key}]; it was not pitched to the target.`,
+      });
+    }
+  }
+  return issues;
+}

@@ -30,6 +30,10 @@ export interface TandokuEntry {
   formants?: VowelFormants;
   /** A diphthong's starting formants; the vowel glides from them. */
   glide?: VowelFormants;
+  /** A diphthong's ending formants (e.g. English ay/aw/oy/ey/ow); the vowel glides toward them. */
+  offGlide?: VowelFormants;
+  /** Canonical language-specific vowel key (e.g. 'a', 'eo', 'iy') for per-vowel source selection. */
+  vowelKey?: string;
   /** The Korean monophthong the vowel settles on (its tract shapes are Korean ones). */
   korean?: 'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e';
   /** A batchim recording ("a k"): the vowel, then this coda, no onset. */
