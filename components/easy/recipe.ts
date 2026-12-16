@@ -204,6 +204,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
     formantScale: rawSettings.formantScale === undefined ? undefined : finiteNumber(rawSettings.formantScale, 1, 0.5, 2),
     consonantLength: rawSettings.consonantLength === undefined ? undefined : finiteNumber(rawSettings.consonantLength, 1, 0.25, 4),
     consonantGainDb: rawSettings.consonantGainDb === undefined ? undefined : finiteNumber(rawSettings.consonantGainDb, 0, -24, 24),
+    consonantSourceMode: rawSettings.consonantSourceMode === 'clip' || rawSettings.consonantSourceMode === 'texture' ? rawSettings.consonantSourceMode : undefined,
     vowelMode: rawSettings.vowelMode === 'stretch' || rawSettings.vowelMode === 'loop' ? rawSettings.vowelMode : undefined,
     overrides: { ...rawOverrides },
   };

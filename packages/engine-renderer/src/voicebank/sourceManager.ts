@@ -56,6 +56,8 @@ export interface PreparedSourceSet {
   consonantNoise?: Float32Array;
   /** Per-consonant resampled noise/texture buffers keyed by language consonant key. */
   consonantNoises: Record<string, Float32Array>;
+  /** Per-consonant silence-trimmed, RMS-leveled direct clip buffers (for 'clip' mode). */
+  consonantClips: Record<string, Float32Array>;
 }
 
 /** Resolves a file-id mapping for a given vowel key, falling back to the default vowel source. */
@@ -77,6 +79,43 @@ export function resolveConsonantSourceId(mapping: SourceMapping, consonantKey?: 
 }
 
 const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, UTAU_SAMPLE_RATE);
+
+/**
+ * Prepares a resampled consonant WAV for direct clip splicing ('clip' mode): trims leading/trailing
+ * silence (5 ms margins), caps length at 240 ms, applies 3 ms edge fades, and normalizes audible RMS
+ * to `targetDb` (-24 dBFS by default, matching consonant presets relative to -18 dBFS vowels).
+ */
+export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -24): Float32Array {
+  const sr = UTAU_SAMPLE_RATE;
+  const a = analyzeSource(samples44, sr);
+  const margin = Math.round(0.005 * sr);
+  const from = Math.max(0, a.start - margin);
+  const maxSamples = Math.round(0.24 * sr);
+  const to = Math.min(samples44.length, Math.min(a.end + margin, from + maxSamples));
+  const minSamples = Math.round(0.025 * sr);
+  const clip = to - from >= minSamples ? samples44.slice(from, to) : samples44.slice(0, Math.min(samples44.length, maxSamples));
+  // Measure audible frames (> -50 dB) so silent closures don't distort normalization.
+  const hop = Math.max(1, Math.round(sr * 0.005));
+  let sumSq = 0;
+  let count = 0;
+  for (let i = 0; i + hop <= clip.length; i += hop) {
+    let e = 0;
+    for (let j = i; j < i + hop; j++) e += clip[j] * clip[j];
+    if (e / hop > 1e-6) { sumSq += e; count += hop; }
+  }
+  const rms = count > 0 ? Math.sqrt(sumSq / count) : Math.sqrt(clip.reduce((acc, v) => acc + v * v, 0) / Math.max(1, clip.length));
+  if (rms > 1e-9) {
+    const g = Math.min(16, Math.pow(10, targetDb / 20) / rms);
+    for (let i = 0; i < clip.length; i++) clip[i] *= g;
+  }
+  const fade = Math.min(Math.round(0.003 * sr), Math.floor(clip.length / 4));
+  for (let i = 0; i < fade; i++) {
+    const w = i / fade;
+    clip[i] *= w;
+    clip[clip.length - 1 - i] *= w;
+  }
+  return clip;
+}
 
 /** Independently analyses, pitch-shifts and prepares a single vowel WAV source. */
 export function prepareSingleVowelSource(
@@ -162,17 +201,22 @@ export function prepareVoicebankSources(
 
   const consonantNoise = consonant ? toUtauRate(consonant) : undefined;
   const consonantNoises: Record<string, Float32Array> = {};
+  const consonantClips: Record<string, Float32Array> = {};
   if (extraConsonantSources) {
-    const cCache = new Map<Float32Array, Float32Array>();
-    if (consonant && consonantNoise) cCache.set(consonant.samples, consonantNoise);
+    const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
+    if (consonant && consonantNoise) {
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise) });
+    }
     for (const [cKey, src] of Object.entries(extraConsonantSources)) {
       if (!src || src.samples.length === 0) continue;
-      let resampled = cCache.get(src.samples);
-      if (!resampled) {
-        resampled = toUtauRate(src);
-        cCache.set(src.samples, resampled);
+      let entry = cCache.get(src.samples);
+      if (!entry) {
+        const noise = toUtauRate(src);
+        entry = { noise, clip: prepareDirectConsonantClip(noise) };
+        cCache.set(src.samples, entry);
       }
-      consonantNoises[cKey] = resampled;
+      consonantNoises[cKey] = entry.noise;
+      consonantClips[cKey] = entry.clip;
     }
   }
 
@@ -181,6 +225,7 @@ export function prepareVoicebankSources(
     vowelSources,
     consonantNoise,
     consonantNoises,
+    consonantClips,
   };
 }
 
@@ -193,6 +238,7 @@ export interface VowelSourceContainer {
   vowelSources?: Record<string, PreparedVowelSourceEntry>;
   consonantNoise?: Float32Array;
   consonantNoises?: Record<string, Float32Array>;
+  consonantClips?: Record<string, Float32Array>;
 }
 
 /** Resolves the consonant noise buffer for `consonantKey`, falling back to the default consonantNoise. */

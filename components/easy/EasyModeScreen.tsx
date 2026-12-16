@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, Loader2, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
 import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
@@ -21,10 +21,13 @@ import { ENGLISH_CC_CLUSTERS, ENGLISH_PREVIEW_ENTRIES, type EnglishVowel } from 
 import { buildVoicebankUnifiedAsync, FORMAT_ADAPTERS, type BuiltBankLine } from '../../packages/engine-renderer/src/voicebank/formatAdapter';
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import { resolveConsonantSourceId, resolvePreparedVowelSource, resolveVowelSourceId, type ExtraConsonantSources, type ExtraVowelSources } from '../../packages/engine-renderer/src/voicebank/sourceManager';
+import { renderTestPhrase, twinkleTestPhrase } from '../../packages/engine-renderer/src/voicebank/testPhrase';
+import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
+import VoicebankImportModal, { type RegisteredAudioInput } from './VoicebankImportModal';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
@@ -52,6 +55,8 @@ interface EasyModeScreenProps {
   recipe: EasyRecipe;
   onRecipeChange: (recipe: EasyRecipe) => void;
   onUploadFiles: (files: File[]) => Promise<void> | void;
+  /** Registers decoded mono PCM buffers directly into the file rack and returns their new ids. */
+  onRegisterAudioBuffers?: (items: RegisteredAudioInput[]) => string[];
   isActive: boolean;
   monitorGainValue?: number;
   onOpenInAdvanced: (request: Omit<ConsonantEditRequest, 'token'>) => void;
@@ -77,6 +82,20 @@ const TEXT = {
     resetConsonantSources: '자음 소스 초기화',
     vowelPitchLabel: '음고',
     quickPlay: '미리듣기',
+    importBank: '기존 UTAU 음원 불러와 확장',
+    bulkMapVowels: '모음 WAV 일괄 매핑',
+    bulkMapConsonants: '자음 WAV 일괄 매핑',
+    bulkMapResult: (matched: number, total: number) => `${total}개 중 ${matched}개 자동 매핑됨`,
+    consonantModeLabel: '자음 적용 방식',
+    consonantModeTexture: '질감 재사용',
+    consonantModeClip: '원본 클립 접합',
+    testPhraseButton: '테스트 노래 미리부르기',
+    testPhraseStop: '테스트 노래 정지',
+    testPhraseRendering: '노래 합성 중...',
+    clarityBalance: '개성 ↔ 발음 명료도 밸런스',
+    clarityBalanceHint: '모음 강도·소재 강도·자음 길이·자음 세기를 한 번에 조절합니다. 1은 무타우 원본 개성 최우선, 5는 발음 명료도 최우선입니다.',
+    clarityLevels: ['개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
+    clarityCustom: '사용자 지정',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
@@ -191,6 +210,20 @@ const TEXT = {
     resetConsonantSources: 'Reset consonant sources',
     vowelPitchLabel: 'Pitch',
     quickPlay: 'Preview',
+    importBank: 'Import & Expand Existing UTAU',
+    bulkMapVowels: 'Auto-map vowel WAVs',
+    bulkMapConsonants: 'Auto-map consonant WAVs',
+    bulkMapResult: (matched: number, total: number) => `Auto-mapped ${matched} of ${total} files`,
+    consonantModeLabel: 'Consonant mode',
+    consonantModeTexture: 'Texture (Klatt)',
+    consonantModeClip: 'Direct clip',
+    testPhraseButton: 'Sing test phrase',
+    testPhraseStop: 'Stop test phrase',
+    testPhraseRendering: 'Rendering song...',
+    clarityBalance: 'Character <-> Clarity balance',
+    clarityBalanceHint: 'Adjusts vowel strength, material strength, consonant length, and consonant gain together. 1 preserves raw inanimate character; 5 maximizes pronunciation clarity.',
+    clarityLevels: ['Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
+    clarityCustom: 'Custom',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
@@ -305,6 +338,20 @@ const TEXT = {
     resetConsonantSources: '子音ソースをリセット',
     vowelPitchLabel: '音高',
     quickPlay: '試聴',
+    importBank: '既存 UTAU 音源から拡張',
+    bulkMapVowels: '母音 WAV 一括割当',
+    bulkMapConsonants: '子音 WAV 一括割当',
+    bulkMapResult: (matched: number, total: number) => `${total} 件中 ${matched} 件を自動割当`,
+    consonantModeLabel: '子音の適用方式',
+    consonantModeTexture: '質感再利用',
+    consonantModeClip: '元クリップ接合',
+    testPhraseButton: 'テスト歌唱を試聴',
+    testPhraseStop: 'テスト歌唱を停止',
+    testPhraseRendering: '歌唱を合成中...',
+    clarityBalance: '個性 ↔ 発音明瞭度バランス',
+    clarityBalanceHint: '母音の強さ・素材の強さ・子音の長さ・子音の強さをまとめて調整します。1 は元の素材の個性優先、5 は発音の明瞭さ優先です。',
+    clarityLevels: ['個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
+    clarityCustom: 'カスタム',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
@@ -418,6 +465,30 @@ const SOURCE_PITCH_OPTIONS = Array.from({ length: 64 }, (_, k) => {
   return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
 });
 
+const CLARITY_BALANCE_PRESETS: ReadonlyArray<{
+  step: number;
+  level: number;
+  material: number;
+  consonantLength: number;
+  consonantGainDb: number;
+}> = [
+  { step: 1, level: 1, material: 5, consonantLength: 1.0, consonantGainDb: -2 },
+  { step: 2, level: 2, material: 4, consonantLength: 1.0, consonantGainDb: -1 },
+  { step: 3, level: 3, material: 2, consonantLength: 1.0, consonantGainDb: 0 },
+  { step: 4, level: 4, material: 1, consonantLength: 1.1, consonantGainDb: 1 },
+  { step: 5, level: 5, material: 0, consonantLength: 1.2, consonantGainDb: 2 },
+];
+
+function matchClarityBalanceStep(s: TandokuSettings): number | null {
+  const mat = s.material ?? 5 - s.level;
+  const cLen = s.consonantLength ?? 1;
+  const cGain = s.consonantGainDb ?? 0;
+  const hit = CLARITY_BALANCE_PRESETS.find(
+    p => p.level === s.level && p.material === mat && Math.abs(p.consonantLength - cLen) < 0.02 && Math.abs(p.consonantGainDb - cGain) < 0.25,
+  );
+  return hit ? hit.step : null;
+}
+
 /** Mono copy of a rack buffer (channels averaged). */
 const monoOf = (buffer: AudioBuffer) => {
   const out = new Float32Array(buffer.length);
@@ -496,7 +567,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
   );
 };
 
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const { settings } = recipe;
@@ -515,6 +586,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
   const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
+  const vowelBulkRef = useRef<HTMLInputElement>(null);
+  const consonantBulkRef = useRef<HTMLInputElement>(null);
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
   /** Files encoded so far during an export (Korean CVVC has over 400 files). */
@@ -537,6 +612,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     return !open;
   });
   const [playing, setPlaying] = useState<string | null>(null);
+  const [renderingPhrase, setRenderingPhrase] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const autoSelectRef = useRef(false);
@@ -679,6 +755,52 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     for (const c of langAdapter.consonants) delete next[c.key];
     onRecipeChange({ ...recipe, consonantSources: next });
   }, [recipe, langAdapter.consonants, onRecipeChange]);
+
+  /** Decodes picked WAV files, registers them in the rack, and auto-maps them to vowels or consonants by filename. */
+  const handleBulkSourceUpload = async (picked: File[], kind: 'vowel' | 'consonant') => {
+    if (picked.length === 0 || !onRegisterAudioBuffers) return;
+    if (audioContext.state === 'suspended') await audioContext.resume();
+    const decoded: Array<{ name: string; samples: Float32Array; sampleRate: number; key: string | null }> = [];
+    for (const file of picked) {
+      try {
+        const buf = await audioContext.decodeAudioData(await file.arrayBuffer());
+        const m = monoOf(buf);
+        const key = kind === 'vowel'
+          ? matchFilenameToVowelKey(file.name, bankLanguage)
+          : matchFilenameToConsonantKey(file.name, bankLanguage);
+        decoded.push({ name: file.name, samples: m.samples, sampleRate: m.sampleRate, key });
+      } catch {
+        // Ignore undecodable files
+      }
+    }
+    if (decoded.length === 0) return;
+    const ids = onRegisterAudioBuffers(decoded.map(d => ({ name: d.name, samples: d.samples, sampleRate: d.sampleRate })));
+    let matched = 0;
+    if (kind === 'vowel') {
+      const next = { ...(recipe.vowelSources ?? {}) };
+      let nextDefault = recipe.vowelSourceId;
+      decoded.forEach((d, i) => {
+        if (!d.key) return;
+        next[d.key] = ids[i];
+        matched += 1;
+        if (!nextDefault && (d.key === 'a' || d.key === 'aa')) nextDefault = ids[i];
+      });
+      if (!nextDefault && matched > 0) nextDefault = ids[decoded.findIndex(d => d.key !== null)];
+      onRecipeChange({ ...recipe, vowelSourceId: nextDefault, vowelSources: next });
+      setVowelSourcesOpen(true);
+    } else {
+      const next = { ...(recipe.consonantSources ?? {}) };
+      decoded.forEach((d, i) => {
+        if (!d.key) return;
+        next[d.key] = ids[i];
+        matched += 1;
+      });
+      onRecipeChange({ ...recipe, consonantSources: next });
+      setConsonantSourcesOpen(true);
+    }
+    setBulkNotice(text.bulkMapResult(matched, picked.length));
+    window.setTimeout(() => setBulkNotice(null), 4000);
+  };
 
   const setOverride = (alias: string, patch: Partial<EntryOverride> | null) => {
     const overrides = { ...settings.overrides };
@@ -873,6 +995,34 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     if (r) void playSamples(r.samples, key);
   };
 
+  const phraseSpec = useMemo(() => twinkleTestPhrase(bankLanguage, settings), [bankLanguage, settings]);
+  const clarityBalanceStep = matchClarityBalanceStep(settings);
+
+  const applyClarityBalance = (step: number) => {
+    const preset = CLARITY_BALANCE_PRESETS[Math.max(0, Math.min(CLARITY_BALANCE_PRESETS.length - 1, step - 1))];
+    setSettings({
+      level: preset.level,
+      material: preset.material === 5 - preset.level ? undefined : preset.material,
+      consonantLength: preset.consonantLength === 1 ? undefined : preset.consonantLength,
+      consonantGainDb: preset.consonantGainDb === 0 ? undefined : preset.consonantGainDb,
+    });
+  };
+
+  const playTestPhrase = () => {
+    if (playing === 'test-phrase') { stop(); return; }
+    if (!prepared || renderingPhrase) return;
+    stop();
+    setRenderingPhrase(true);
+    window.setTimeout(() => {
+      try {
+        const r = renderTestPhrase(prepared, settings, bankLanguage);
+        void playSamples(r.samples, 'test-phrase');
+      } finally {
+        setRenderingPhrase(false);
+      }
+    }, 15);
+  };
+
   const playRow = (row: string) => {
     const gridRow = grid.find(g => g.row === row);
     const entries = gridRow ? gridRow.cells.filter((c): c is TandokuEntry => c !== null) : bankEntries.filter(e => e.row === row);
@@ -983,6 +1133,22 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             />
           </div>
 
+          {onRegisterAudioBuffers && (
+            <button
+              type="button"
+              data-testid="easy-import-voicebank"
+              onClick={() => setImportModalOpen(true)}
+              className="flex items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-black text-indigo-700 hover:bg-indigo-100"
+            >
+              <FolderOpen size={15} /> {text.importBank}
+            </button>
+          )}
+          {bulkNotice && (
+            <div data-testid="easy-bulk-notice" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-700">
+              {bulkNotice}
+            </div>
+          )}
+
           <label className="block space-y-1">
             <span className="text-[11px] font-black text-slate-500">{text.vowelSource}</span>
             <select data-testid="easy-vowel-source" value={recipe.vowelSourceId ?? ''} onChange={e => onRecipeChange({ ...recipe, vowelSourceId: e.target.value || null })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
@@ -1010,6 +1176,30 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             {vowelSourcesOpen && (
               <div className="space-y-2 pt-1">
                 <p className="text-[10px] font-bold leading-snug text-slate-400">{text.perVowelSourcesHint}</p>
+                {onRegisterAudioBuffers && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="easy-vowel-bulk-import"
+                      onClick={() => vowelBulkRef.current?.click()}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Upload size={12} /> {text.bulkMapVowels}
+                    </button>
+                    <input
+                      ref={vowelBulkRef}
+                      type="file"
+                      multiple
+                      accept=".wav,.mp3,audio/*"
+                      className="hidden"
+                      onChange={e => {
+                        const picked: File[] = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        void handleBulkSourceUpload(picked, 'vowel');
+                      }}
+                    />
+                  </>
+                )}
                 <div className="max-h-64 space-y-2 overflow-y-auto pr-1 custom-scrollbar">
                   {langAdapter.vowels.map(v => {
                     const currentId = activeVowelSourceIds[v.key] ?? '';
@@ -1099,6 +1289,50 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             {consonantSourcesOpen && (
               <div className="space-y-2 pt-1">
                 <p className="text-[10px] font-bold leading-snug text-slate-400">{text.perConsonantSourcesHint}</p>
+                <div className="space-y-1">
+                  <span className="text-[10px] font-black text-slate-500">{text.consonantModeLabel}</span>
+                  <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                    {(['texture', 'clip'] as const).map(m => {
+                      const active = (settings.consonantSourceMode ?? 'texture') === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          data-testid={`easy-consonant-mode-${m}`}
+                          aria-pressed={active}
+                          onClick={() => setSettings({ consonantSourceMode: m === 'texture' ? undefined : 'clip' })}
+                          className={`rounded-md py-1 text-[10px] font-black ${active ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                        >
+                          {m === 'texture' ? text.consonantModeTexture : text.consonantModeClip}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {onRegisterAudioBuffers && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="easy-consonant-bulk-import"
+                      onClick={() => consonantBulkRef.current?.click()}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Upload size={12} /> {text.bulkMapConsonants}
+                    </button>
+                    <input
+                      ref={consonantBulkRef}
+                      type="file"
+                      multiple
+                      accept=".wav,.mp3,audio/*"
+                      className="hidden"
+                      onChange={e => {
+                        const picked: File[] = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        void handleBulkSourceUpload(picked, 'consonant');
+                      }}
+                    />
+                  </>
+                )}
                 <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1 custom-scrollbar">
                   {langAdapter.consonants.map(c => {
                     const currentId = activeConsonantSourceIds[c.key] ?? '';
@@ -1303,7 +1537,28 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           {!vowelFile ? (
             <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
           ) : (
-            <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
+            <>
+              <div data-testid="easy-test-phrase" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-indigo-800">
+                    <Music size={14} className="shrink-0 text-indigo-500" />
+                    <span>{phraseSpec.title}</span>
+                    <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">{text.bankLanguages[bankLanguage]}</span>
+                  </div>
+                  <p data-testid="easy-test-phrase-lyrics" className="mt-0.5 truncate text-[11px] font-bold text-slate-600">{phraseSpec.lyrics}</p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="easy-test-phrase-play"
+                  disabled={!prepared || renderingPhrase}
+                  onClick={playTestPhrase}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+                >
+                  {renderingPhrase ? <Loader2 size={14} className="animate-spin" /> : playing === 'test-phrase' ? <Square size={12} /> : <Play size={13} />}
+                  {renderingPhrase ? text.testPhraseRendering : playing === 'test-phrase' ? text.testPhraseStop : text.testPhraseButton}
+                </button>
+              </div>
+              <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <button data-testid="easy-grid-toggle" aria-expanded={gridOpen} onClick={toggleGrid} className="flex items-center gap-1 text-xs font-black text-slate-700">
                   <ChevronDown size={14} className={`transition-transform ${gridOpen ? '' : '-rotate-90'}`} /> {text.quickListen}
@@ -1349,7 +1604,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 </div>
                 </React.Fragment>
               ))}
-            </div>
+              </div>
+            </>
           )}
           {vowelFile && format !== 'tandoku' && bank && bank.lines.length > 0 && (() => {
             const issuesOf = (l: BankLine) => bank.check.issues.filter(i => i.alias === l.name || (i.alias !== undefined && l.aliases.includes(i.alias)));
@@ -1540,6 +1796,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           )}
           <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
           </div>
+          <div data-testid="easy-clarity-balance-card" className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+            <Slider
+              testId="easy-clarity-balance"
+              label={text.clarityBalance}
+              value={clarityBalanceStep ?? Math.max(1, Math.min(5, settings.level || 1))}
+              min={1}
+              max={5}
+              step={1}
+              display={clarityBalanceStep ? `${clarityBalanceStep} / 5 · ${text.clarityLevels[clarityBalanceStep - 1]}` : text.clarityCustom}
+              onChange={applyClarityBalance}
+            />
+            <div className="grid grid-cols-5 gap-1">
+              {CLARITY_BALANCE_PRESETS.map(p => (
+                <button
+                  key={p.step}
+                  type="button"
+                  data-testid={`easy-clarity-step-${p.step}`}
+                  onClick={() => applyClarityBalance(p.step)}
+                  title={text.clarityLevels[p.step - 1]}
+                  className={`rounded-md py-1 text-[10px] font-black transition-colors ${clarityBalanceStep === p.step ? 'bg-indigo-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:border-indigo-300'}`}
+                >
+                  {p.step}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] font-bold leading-snug text-slate-500">{text.clarityBalanceHint}</p>
+          </div>
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
             <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
@@ -1614,6 +1897,19 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </div>
         </div>
       </div>
+      {importModalOpen && onRegisterAudioBuffers && (
+        <VoicebankImportModal
+          audioContext={audioContext}
+          recipe={recipe}
+          onRegisterAudioBuffers={onRegisterAudioBuffers}
+          onApply={next => {
+            onRecipeChange(next);
+            if (Object.keys(next.vowelSources ?? {}).length > 0) setVowelSourcesOpen(true);
+            if (Object.keys(next.consonantSources ?? {}).length > 0) setConsonantSourcesOpen(true);
+          }}
+          onClose={() => setImportModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

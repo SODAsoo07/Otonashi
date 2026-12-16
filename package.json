@@ -18,6 +18,7 @@
     "test:m5": "npm run engine:build --silent && node dist-engine/scripts/test-m5-vcv.js",
     "test:m6": "npm run engine:build --silent && node dist-engine/scripts/test-m6-arpasing.js",
     "test:m7": "npm run engine:build --silent && node dist-engine/scripts/test-m7-extended.js",
+    "test:m8": "npm run engine:build --silent && node dist-engine/scripts/test-m8-voicebank-import.js",
     "test:recipe": "npm run engine:build --silent && node scripts/test-recipe-compat.mjs",
     "test:sources": "npm run engine:build --silent && node dist-engine/scripts/test-source-manager.js",
     "presets:bake": "npm run engine:build --silent && node scripts/bake-preset-pack.mjs",

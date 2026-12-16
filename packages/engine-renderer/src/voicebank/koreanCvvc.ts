@@ -178,7 +178,7 @@ function vowelReferences(prepared: PreparedTandoku, settings: TandokuSettings, g
       { kind: 'vowel', vowel: nearest[v], vowelKey: v, ms: 1500, formants: KOREAN_VOWEL_FORMANTS[v], korean: v },
       { kind: 'rest', ms: 50 },
     ], {
-      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts,
       formantScale: settings.formantScale, consonantLevelDb: consonantLevelDb(prepared, settings, settings.level), seed: settings.seed,
@@ -204,7 +204,7 @@ export async function buildKoreanCvvcVoicebankAsync(
   if (!renderedCv) return null;
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
-      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),

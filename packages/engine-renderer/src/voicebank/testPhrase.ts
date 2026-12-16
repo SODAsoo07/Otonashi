@@ -1,0 +1,349 @@
+import { findConsonantPreset } from '../consonant/presets.js';
+import { KOREAN_CODAS } from '../consonant/presets-ko.js';
+import { pitchShiftLengthPreservingPcm } from '../pitchShift.js';
+import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
+import {
+  consonantLengthFactor,
+  consonantLevelDb,
+  consonantLevelDbByVowel,
+  scaleConsonantBody,
+  type PreparedTandoku,
+  type TandokuSettings,
+} from './build.js';
+import { ENGLISH_CONSONANTS, ENGLISH_VOWELS, type EnglishConsonant, type EnglishVowel } from './english.js';
+import { KOREAN_ONSET_LIST, KOREAN_VOWEL_FORMANTS, koreanVowelFields, type KoreanVowel } from './korean.js';
+import type { VoicebankLanguageId } from './languageAdapter.js';
+import { renderPhonemeSequence, type Phoneme } from './sequence.js';
+import { toMaterialNoiseMap } from './sourceManager.js';
+import type { PreparedVowelSource } from './vowel.js';
+
+/**
+ * Built-in singing quality preview: renders one phrase of "Twinkle, Twinkle, Little Star"
+ * (14 notes, 16 beats) in Japanese, Korean, or English through the bank's own synthesis engine,
+ * sources (including per-vowel and per-consonant WAVs), tract shapes, and settings.
+ */
+
+export interface TestPhraseNote {
+  lyric: string;
+  semitones: number;
+  beats: number;
+  phonemes: Phoneme[];
+}
+
+export interface TestPhraseSpec {
+  language: VoicebankLanguageId;
+  title: string;
+  lyrics: string;
+  bpm: number;
+  notes: TestPhraseNote[];
+}
+
+export interface RenderedTestPhrase {
+  samples: Float32Array;
+  sampleRate: number;
+  lyrics: string;
+  durationSec: number;
+}
+
+const BEAT_MS = 460; // ~130 BPM, ~7.4 s for 16 beats
+
+function jaNote(
+  lyric: string,
+  semitones: number,
+  beats: number,
+  consonant: string | null,
+  vowel: 'a' | 'i' | 'u' | 'e' | 'o',
+  settings: TandokuSettings,
+): TestPhraseNote {
+  const lenFactor = consonantLengthFactor(settings, settings.level);
+  const vowelMs = Math.max(220, Math.round(beats * BEAT_MS - 30));
+  const phonemes: Phoneme[] = [{ kind: 'rest', ms: 25 }];
+  if (consonant) {
+    const spec = findConsonantPreset(consonant);
+    phonemes.push({ kind: 'consonant', id: consonant, spec: spec ? scaleConsonantBody(spec, lenFactor) : undefined });
+  }
+  phonemes.push({ kind: 'vowel', vowel, vowelKey: vowel, ms: vowelMs });
+  phonemes.push({ kind: 'rest', ms: 40 });
+  return { lyric, semitones, beats, phonemes };
+}
+
+function koNote(
+  lyric: string,
+  semitones: number,
+  beats: number,
+  onsetJamo: string | null,
+  vowelRoman: string,
+  codaJamo: string | null,
+  settings: TandokuSettings,
+): TestPhraseNote {
+  const lenFactor = consonantLengthFactor(settings, settings.level);
+  const vf = koreanVowelFields(vowelRoman)!;
+  const codaMs = codaJamo ? 90 : 0;
+  const vowelMs = Math.max(180, Math.round(beats * BEAT_MS - codaMs - 25));
+  const phonemes: Phoneme[] = [{ kind: 'rest', ms: 25 }];
+  if (onsetJamo && onsetJamo !== 'ㅇ') {
+    const onset = KOREAN_ONSET_LIST.find(o => o.jamo === onsetJamo);
+    const beforeI = vowelRoman === 'i' || vowelRoman.startsWith('y');
+    const spec = onset?.spec(beforeI) ?? null;
+    if (onset && spec) {
+      phonemes.push({
+        kind: 'consonant',
+        id: (onset.jamo === 'ㅅ' || onset.jamo === 'ㅆ') && beforeI ? 'sh' : (onset.locus ?? onset.roman),
+        spec: scaleConsonantBody(spec, lenFactor),
+      });
+    }
+  }
+  phonemes.push({
+    kind: 'vowel',
+    vowel: vf.vowel,
+    vowelKey: vf.korean,
+    ms: vowelMs,
+    formants: KOREAN_VOWEL_FORMANTS[vf.korean as KoreanVowel],
+    glide: vf.glide,
+    korean: vf.korean,
+  });
+  if (codaJamo && KOREAN_CODAS[codaJamo]) {
+    const codaSpec = KOREAN_CODAS[codaJamo];
+    const locusMap: Record<string, string> = { 'ㄱ': 'k', 'ㄴ': 'n', 'ㄷ': 't', 'ㄹ': 'r', 'ㅁ': 'm', 'ㅂ': 'p', 'ㅇ': 'k' };
+    phonemes.push({ kind: 'consonant', id: locusMap[codaJamo] ?? 'n', spec: codaSpec });
+  }
+  phonemes.push({ kind: 'rest', ms: 40 });
+  return { lyric, semitones, beats, phonemes };
+}
+
+function enNote(
+  lyric: string,
+  semitones: number,
+  beats: number,
+  onsets: EnglishConsonant[],
+  vowelId: EnglishVowel,
+  codas: EnglishConsonant[],
+  settings: TandokuSettings,
+): TestPhraseNote {
+  const lenFactor = consonantLengthFactor(settings, settings.level);
+  const vDef = ENGLISH_VOWELS[vowelId];
+  const codaReserve = codas.length > 0 ? 85 * codas.length : 0;
+  const vowelMs = Math.max(180, Math.round(beats * BEAT_MS - codaReserve - 25));
+  const phonemes: Phoneme[] = [{ kind: 'rest', ms: 25 }];
+  for (const cId of onsets) {
+    const cDef = ENGLISH_CONSONANTS[cId];
+    phonemes.push({ kind: 'consonant', id: cDef.locusId, spec: scaleConsonantBody(cDef.onsetSpec, lenFactor) });
+  }
+  phonemes.push({
+    kind: 'vowel',
+    vowel: vDef.nearestJa,
+    vowelKey: vDef.id,
+    ms: vowelMs,
+    formants: vDef.formants,
+    offGlide: vDef.offGlide,
+  });
+  for (const cId of codas) {
+    const cDef = ENGLISH_CONSONANTS[cId];
+    const spec = cDef.sustained ? scaleConsonantBody(cDef.codaSpec, Math.min(1.2, lenFactor)) : cDef.codaSpec;
+    phonemes.push({ kind: 'consonant', id: cDef.locusId, spec });
+  }
+  phonemes.push({ kind: 'rest', ms: 40 });
+  return { lyric, semitones, beats, phonemes };
+}
+
+/** Returns the Twinkle Twinkle Little Star phrase specification for the given language. */
+export function twinkleTestPhrase(language: VoicebankLanguageId, settings: TandokuSettings): TestPhraseSpec {
+  if (language === 'ko') {
+    return {
+      language: 'ko',
+      title: '반짝반짝 작은 별',
+      lyrics: '반짝반짝 작은 별 · 아름답게 비치네',
+      bpm: Math.round(60000 / BEAT_MS),
+      notes: [
+        koNote('반', 0, 1, 'ㅂ', 'a', 'ㄴ', settings),
+        koNote('짝', 0, 1, 'ㅉ', 'a', 'ㄱ', settings),
+        koNote('반', 7, 1, 'ㅂ', 'a', 'ㄴ', settings),
+        koNote('짝', 7, 1, 'ㅉ', 'a', 'ㄱ', settings),
+        koNote('작', 9, 1, 'ㅈ', 'a', 'ㄱ', settings),
+        koNote('은', 9, 1, 'ㅇ', 'eu', 'ㄴ', settings),
+        koNote('별', 7, 2, 'ㅂ', 'yeo', 'ㄹ', settings),
+        koNote('아', 5, 1, 'ㅇ', 'a', null, settings),
+        koNote('름', 5, 1, 'ㄹ', 'eu', 'ㅁ', settings),
+        koNote('답', 4, 1, 'ㄷ', 'a', 'ㅂ', settings),
+        koNote('게', 4, 1, 'ㄱ', 'e', null, settings),
+        koNote('비', 2, 1, 'ㅂ', 'i', null, settings),
+        koNote('치', 2, 1, 'ㅊ', 'i', null, settings),
+        koNote('네', 0, 2, 'ㄴ', 'e', null, settings),
+      ],
+    };
+  }
+  if (language === 'en') {
+    return {
+      language: 'en',
+      title: 'Twinkle, Twinkle, Little Star',
+      lyrics: 'Twinkle, twinkle, little star · How I wonder what you are',
+      bpm: Math.round(60000 / BEAT_MS),
+      notes: [
+        enNote('Twin-', 0, 1, ['t', 'w'], 'ih', ['ng'], settings),
+        enNote('-kle', 0, 1, ['k'], 'ax', ['l'], settings),
+        enNote('twin-', 7, 1, ['t', 'w'], 'ih', ['ng'], settings),
+        enNote('-kle', 7, 1, ['k'], 'ax', ['l'], settings),
+        enNote('lit-', 9, 1, ['l'], 'ih', [], settings),
+        enNote('-tle', 9, 1, ['dx'], 'ax', ['l'], settings),
+        enNote('star', 7, 2, ['s', 't'], 'aa', ['r'], settings),
+        enNote('How', 5, 1, ['hh'], 'aw', [], settings),
+        enNote('I', 5, 1, [], 'ay', [], settings),
+        enNote('won-', 4, 1, ['w'], 'ah', ['n'], settings),
+        enNote('-der', 4, 1, ['d'], 'er', [], settings),
+        enNote('what', 2, 1, ['w'], 'ah', ['t'], settings),
+        enNote('you', 2, 1, ['y'], 'uw', [], settings),
+        enNote('are', 0, 2, [], 'aa', ['r'], settings),
+      ],
+    };
+  }
+  return {
+    language: 'ja',
+    title: 'きらきら星',
+    lyrics: 'きらきら ひかる · おそらの ほしよ',
+    bpm: Math.round(60000 / BEAT_MS),
+    notes: [
+      jaNote('き', 0, 1, 'k', 'i', settings),
+      jaNote('ら', 0, 1, 'r', 'a', settings),
+      jaNote('き', 7, 1, 'k', 'i', settings),
+      jaNote('ら', 7, 1, 'r', 'a', settings),
+      jaNote('ひ', 9, 1, 'ç', 'i', settings),
+      jaNote('か', 9, 1, 'k', 'a', settings),
+      jaNote('る', 7, 2, 'r', 'u', settings),
+      jaNote('お', 5, 1, null, 'o', settings),
+      jaNote('そ', 5, 1, 's', 'o', settings),
+      jaNote('ら', 4, 1, 'r', 'a', settings),
+      jaNote('の', 4, 1, 'n', 'o', settings),
+      jaNote('ほ', 2, 1, 'h', 'o', settings),
+      jaNote('し', 2, 1, 'sh', 'i', settings),
+      jaNote('よ', 0, 2, 'y', 'o', settings),
+    ],
+  };
+}
+
+/** Shifts a PreparedVowelSource by `semitones` while preserving its length and formants (applied at render). */
+function shiftVowelSource(src: PreparedVowelSource, semitones: number): PreparedVowelSource {
+  if (semitones === 0) return src;
+  const ratio = Math.pow(2, semitones / 12);
+  const sr = src.sampleRate;
+  const shift = (x: Float32Array) => (x.length >= 64 ? pitchShiftLengthPreservingPcm(x, sr, ratio) : x.slice());
+  return {
+    sampleRate: sr,
+    loop: shift(src.loop),
+    attack: shift(src.attack),
+    tail: shift(src.tail),
+    f0: src.f0 * ratio,
+  };
+}
+
+/**
+ * Renders the Twinkle Twinkle Little Star singing test phrase in the requested language,
+ * aligning each note's vowel onset to the beat and keeping formants & unvoiced consonants natural.
+ */
+export function renderTestPhrase(
+  prepared: PreparedTandoku,
+  settings: TandokuSettings,
+  language: VoicebankLanguageId,
+): RenderedTestPhrase {
+  const sr = UTAU_SAMPLE_RATE;
+  const spec = twinkleTestPhrase(language, settings);
+
+  // Cache shifted vowel sources per (PreparedVowelSource, semitones) so only the 6 melody pitches are computed once.
+  const shiftCache = new Map<PreparedVowelSource, Map<number, PreparedVowelSource>>();
+  const getShifted = (src: PreparedVowelSource, semi: number): PreparedVowelSource => {
+    if (semi === 0) return src;
+    let inner = shiftCache.get(src);
+    if (!inner) shiftCache.set(src, (inner = new Map()));
+    let hit = inner.get(semi);
+    if (!hit) {
+      hit = shiftVowelSource(src, semi);
+      inner.set(semi, hit);
+    }
+    return hit;
+  };
+
+  const materialNoises = toMaterialNoiseMap(prepared);
+  const cLevelDb = consonantLevelDb(prepared, settings, settings.level);
+  const cLevelByVowel = consonantLevelDbByVowel(prepared, settings, settings.level);
+
+  const placed: Array<{ startSample: number; samples: Float32Array }> = [];
+  let beatCursorMs = 220; // Room for initial pre-utterance consonant
+
+  spec.notes.forEach((note, idx) => {
+    const baseSrc = getShifted(prepared.vowelSource, note.semitones);
+    let vowelSources: Record<string, PreparedVowelSource> | undefined;
+    if (prepared.vowelSources) {
+      vowelSources = {};
+      for (const [k, entry] of Object.entries(prepared.vowelSources)) {
+        vowelSources[k] = getShifted(entry.vowelSource, note.semitones);
+      }
+    }
+
+    const r = renderPhonemeSequence(note.phonemes, {
+      vowelSource: baseSrc,
+      vowelSources,
+      vowelMaterialNoises: materialNoises,
+      consonantNoise: prepared.consonantNoise,
+      consonantNoises: prepared.consonantNoises,
+      consonantClips: prepared.consonantClips,
+      consonantSourceMode: settings.consonantSourceMode,
+      materialNoise: prepared.materialNoise,
+      level: settings.level,
+      material: settings.material,
+      vowelRmsDb: settings.vowelRmsDb,
+      vowelMode: settings.vowelMode,
+      vowelTracts: settings.vowelTracts,
+      koreanVowelTracts: settings.koreanVowelTracts,
+      englishVowelTracts: settings.englishVowelTracts,
+      formantScale: settings.formantScale,
+      consonantLevelDb: cLevelDb,
+      consonantLevelDbByVowel: cLevelByVowel,
+      seed: ((settings.seed * 1000003 + idx * 3571 + 17) >>> 0),
+    });
+
+    const vowel = r.phonemes.find(ph => ph.kind === 'vowel' || ph.kind === 'moraic-nasal');
+    const preutterSamples = vowel ? vowel.start : 0;
+    const beatSample = Math.round((beatCursorMs / 1000) * sr);
+    const startSample = Math.max(0, beatSample - preutterSamples);
+    placed.push({ startSample, samples: r.samples });
+    beatCursorMs += note.beats * BEAT_MS;
+  });
+
+  // Trim any overlap where a previous note's tail runs deep into the next note (keep a clean 20 ms crossfade).
+  const xfade = Math.round(0.02 * sr);
+  for (let i = 0; i + 1 < placed.length; i++) {
+    const cur = placed[i];
+    const next = placed[i + 1];
+    const maxEnd = next.startSample + xfade;
+    const curEnd = cur.startSample + cur.samples.length;
+    if (curEnd > maxEnd) {
+      const keep = Math.max(xfade, maxEnd - cur.startSample);
+      const trimmed = cur.samples.slice(0, keep);
+      const fadeLen = Math.min(xfade, trimmed.length);
+      for (let j = 0; j < fadeLen; j++) {
+        trimmed[trimmed.length - 1 - j] *= j / fadeLen;
+      }
+      cur.samples = trimmed;
+    }
+  }
+
+  let totalSamples = Math.round(((beatCursorMs + 200) / 1000) * sr);
+  for (const p of placed) totalSamples = Math.max(totalSamples, p.startSample + p.samples.length);
+  const out = new Float32Array(totalSamples);
+  for (const p of placed) {
+    for (let i = 0; i < p.samples.length && p.startSample + i < out.length; i++) {
+      out[p.startSample + i] += p.samples[i];
+    }
+  }
+
+  let peak = 0;
+  for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+  const gain = gainForPeak(peak, -1);
+  for (let i = 0; i < out.length; i++) out[i] *= gain;
+
+  return {
+    samples: out,
+    sampleRate: sr,
+    lyrics: spec.lyrics,
+    durationSec: out.length / sr,
+  };
+}

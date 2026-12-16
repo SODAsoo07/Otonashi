@@ -199,6 +199,8 @@ export interface TandokuSettings {
   consonantLength?: number;
   /** Bank-wide consonant level offset, dB, on top of the automatic match to the source (default 0). */
   consonantGainDb?: number;
+  /** How per-consonant WAV sources are used: 'texture' (Klatt shaping, default) or 'clip' (direct splice). */
+  consonantSourceMode?: 'texture' | 'clip';
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
   /**
@@ -240,6 +242,8 @@ export interface PreparedTandoku {
   consonantNoise?: Float32Array;
   /** Optional per-consonant resampled noise/texture buffers keyed by language consonant key. */
   consonantNoises?: Record<string, Float32Array>;
+  /** Optional per-consonant direct waveform clips for `consonantSourceMode === 'clip'`. */
+  consonantClips?: Record<string, Float32Array>;
 }
 
 export function prepareTandoku(
@@ -271,6 +275,7 @@ export function prepareTandoku(
     vowelSources: hasExtras ? prepared.vowelSources : undefined,
     consonantNoise: prepared.consonantNoise,
     consonantNoises: hasExtraConsonants ? prepared.consonantNoises : undefined,
+    consonantClips: hasExtraConsonants ? prepared.consonantClips : undefined,
   };
 }
 
@@ -326,6 +331,8 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
     consonantNoises: prepared.consonantNoises,
+    consonantClips: prepared.consonantClips,
+    consonantSourceMode: settings.consonantSourceMode,
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
     material: settings.material,

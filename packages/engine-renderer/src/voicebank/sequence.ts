@@ -59,6 +59,10 @@ export interface SequenceContext {
   consonantNoise?: Float32Array;
   /** Optional per-consonant found sound overrides keyed by consonant id (e.g. 'k', 's', 'ㄱ', 'sh'). */
   consonantNoises?: Record<string, Float32Array>;
+  /** Optional per-consonant direct waveform clips used when `consonantSourceMode === 'clip'`. */
+  consonantClips?: Record<string, Float32Array>;
+  /** How per-consonant WAV sources are applied: 'texture' (Klatt shaping, default) or 'clip' (direct splice). */
+  consonantSourceMode?: 'texture' | 'clip';
   /** Without one: noise coloured like the vowel source (see materialTintedNoise), started per seed. */
   materialNoise?: Float32Array;
   /** Vowel formant strength 0..5 (see renderVowel). */
@@ -219,6 +223,27 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const cLevelDb = (adjKey && ctx.consonantLevelDbByVowel?.[adjKey] !== undefined)
         ? ctx.consonantLevelDbByVowel[adjKey]
         : (ctx.consonantLevelDb ?? 0);
+      const directClip = ctx.consonantSourceMode === 'clip'
+        ? (ctx.consonantClips?.[spec.id] ?? ctx.consonantClips?.[ph.id])
+        : undefined;
+      if (directClip && directClip.length > 0) {
+        const x = directClip.slice();
+        const g = Math.pow(10, Math.max(-12, Math.min(12, cLevelDb)) / 20);
+        if (Math.abs(g - 1) > 1e-4) for (let i = 0; i < x.length; i++) x[i] *= g;
+        const prevCons = prev?.kind === 'consonant';
+        let overlap = 0;
+        if (prevCons && pieces.length > 0) {
+          const ccFade = Math.min(ms(CC_OVERLAP_MS), Math.floor(x.length / 3), Math.floor(pieces[pieces.length - 1].samples.length / 3));
+          if (ccFade > 2) {
+            crossfadeOut(pieces[pieces.length - 1].samples, ccFade);
+            crossfadeIn(x, ccFade);
+            overlap = ccFade;
+          }
+        }
+        if (next?.kind === 'vowel') crossfadeOut(x, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
+        pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant' });
+        return;
+      }
       const specificConsonant = ctx.consonantNoises?.[spec.id] ?? ctx.consonantNoises?.[ph.id];
       const noise = specificConsonant ?? ctx.consonantNoise ?? (adjNoise ? rotatedNoise(adjNoise, seed) : undefined);
       const voice = specificConsonant && spec.family === 'sonorant'
