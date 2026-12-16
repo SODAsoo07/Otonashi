@@ -20,6 +20,7 @@
     "scripts/test-m3-fitting.ts",
     "scripts/test-m4-cvvc.ts",
     "scripts/test-m5-vcv.ts",
+    "scripts/test-m6-arpasing.ts",
     "scripts/test-source-manager.ts"
   ],
   "exclude": [

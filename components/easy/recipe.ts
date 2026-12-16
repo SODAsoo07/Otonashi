@@ -1,4 +1,6 @@
 import { DEFAULT_TANDOKU_SETTINGS, type TandokuSettings } from '../../packages/engine-renderer/src/voicebank/build';
+import type { EasyFormatId, VoicebankLanguageId } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
+import type { SourceMapping } from '../../packages/engine-renderer/src/voicebank/sourceManager';
 import type { ConsonantSpec } from '../../packages/engine-renderer/src/consonant/types';
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import type { PhonemeBoundary } from '../../packages/engine-renderer/src/voicebank/sequence';
@@ -88,10 +90,10 @@ export interface BakeRequest {
  * The easy-mode recipe: everything needed to re-render the same voicebank. Audio is not stored
  * here; sources are file-rack ids, and the project file bundles the rack audio.
  */
-/** What the export holds: standalone CV, Japanese CVVC / VCV, or Korean CVVC. */
-export type EasyBankFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cvvc';
-/** The bank's language: Japanese or Korean (KO CV / KO CVVC). */
-export type EasyBankLanguage = 'ja' | 'ko';
+/** What the export holds: standalone CV, Japanese CVVC / VCV, Korean CVVC, or English ARPAsing. */
+export type EasyBankFormat = EasyFormatId;
+/** The bank's language: Japanese, Korean, or English (ARPAsing). */
+export type EasyBankLanguage = VoicebankLanguageId;
 
 export interface EasyRecipe {
   schema: 'otonashi-easy-1';
@@ -103,9 +105,21 @@ export interface EasyRecipe {
   includeCc?: boolean;
   /** Renderer the recipe was last rendered with; a mismatch means the sound may differ. */
   rendererVersion: string;
+  /** Default vowel source (file-rack id). Preserved for full backward compatibility. */
   vowelSourceId: string | null;
+  /** Optional per-vowel individual WAV sources keyed by language vowel key (e.g. 'a', 'i', 'eo', 'iy'). */
+  vowelSources?: Record<string, string | null>;
   consonantSourceId: string | null;
   settings: TandokuSettings;
+}
+
+/** Extracts a SourceMapping view from an EasyRecipe. */
+export function recipeSourceMapping(recipe: EasyRecipe): SourceMapping {
+  return {
+    defaultVowelSourceId: recipe.vowelSourceId,
+    vowelSources: recipe.vowelSources ?? {},
+    consonantSourceId: recipe.consonantSourceId,
+  };
 }
 
 /** Bump when a change to the M1/M2 renderers alters the sound of an existing recipe. */
@@ -116,23 +130,76 @@ export const createDefaultEasyRecipe = (): EasyRecipe => ({
   rendererVersion: EASY_RENDERER_VERSION,
   format: 'tandoku',
   vowelSourceId: null,
+  vowelSources: {},
   consonantSourceId: null,
   settings: { ...DEFAULT_TANDOKU_SETTINGS, seed: Math.floor(Math.random() * 1e9), overrides: {} },
 });
 
+function sanitizeVowelSources(raw: unknown): Record<string, string | null> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string | null> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k === 'string' && k.length > 0 && typeof v === 'string' && v.length > 0) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const finiteNumber = (value: unknown, fallback: number, min?: number, max?: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  let v = value;
+  if (min !== undefined) v = Math.max(min, v);
+  if (max !== undefined) v = Math.min(max, v);
+  return v;
+};
+
 /** Accepts a recipe read from a project file; anything unusable falls back to defaults. */
 export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
-  if (!value || typeof value !== 'object') return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const r = value as Partial<EasyRecipe>;
-  if (r.schema !== 'otonashi-easy-1' || !r.settings) return null;
+  if (r.schema !== 'otonashi-easy-1' || !r.settings || typeof r.settings !== 'object' || Array.isArray(r.settings)) return null;
+  const format: EasyBankFormat =
+    r.format === 'cvvc' || r.format === 'vcv' || r.format === 'ko-cvvc' || r.format === 'arpasing'
+      ? r.format
+      : 'tandoku';
+  const language: EasyBankLanguage = r.language === 'ko' || r.language === 'en' ? r.language : 'ja';
+  const rawSettings = r.settings as Partial<TandokuSettings>;
+  const rawOverrides =
+    rawSettings.overrides && typeof rawSettings.overrides === 'object' && !Array.isArray(rawSettings.overrides)
+      ? rawSettings.overrides
+      : {};
+  const settings: TandokuSettings = {
+    ...DEFAULT_TANDOKU_SETTINGS,
+    ...rawSettings,
+    name: typeof rawSettings.name === 'string' && rawSettings.name.trim().length > 0 ? rawSettings.name : DEFAULT_TANDOKU_SETTINGS.name,
+    level: finiteNumber(rawSettings.level, DEFAULT_TANDOKU_SETTINGS.level, 0, 5),
+    targetHz: finiteNumber(rawSettings.targetHz, DEFAULT_TANDOKU_SETTINGS.targetHz, 40, 2000),
+    seed: finiteNumber(rawSettings.seed, DEFAULT_TANDOKU_SETTINGS.seed, 0, 2e9),
+    vowelMs: finiteNumber(rawSettings.vowelMs, DEFAULT_TANDOKU_SETTINGS.vowelMs, 50, 5000),
+    leadMs: finiteNumber(rawSettings.leadMs, DEFAULT_TANDOKU_SETTINGS.leadMs, 0, 2000),
+    tailMs: finiteNumber(rawSettings.tailMs, DEFAULT_TANDOKU_SETTINGS.tailMs, 0, 2000),
+    vowelRmsDb: finiteNumber(rawSettings.vowelRmsDb, DEFAULT_TANDOKU_SETTINGS.vowelRmsDb, -60, 0),
+    material: rawSettings.material === undefined ? undefined : finiteNumber(rawSettings.material, 5 - DEFAULT_TANDOKU_SETTINGS.level, 0, 5),
+    sourceHz:
+      rawSettings.sourceHz === null || rawSettings.sourceHz === undefined
+        ? rawSettings.sourceHz
+        : finiteNumber(rawSettings.sourceHz, DEFAULT_TANDOKU_SETTINGS.targetHz, 40, 2000),
+    formantScale: rawSettings.formantScale === undefined ? undefined : finiteNumber(rawSettings.formantScale, 1, 0.5, 2),
+    consonantLength: rawSettings.consonantLength === undefined ? undefined : finiteNumber(rawSettings.consonantLength, 1, 0.25, 4),
+    consonantGainDb: rawSettings.consonantGainDb === undefined ? undefined : finiteNumber(rawSettings.consonantGainDb, 0, -24, 24),
+    vowelMode: rawSettings.vowelMode === 'stretch' || rawSettings.vowelMode === 'loop' ? rawSettings.vowelMode : undefined,
+    overrides: { ...rawOverrides },
+  };
   return {
     schema: 'otonashi-easy-1',
     rendererVersion: typeof r.rendererVersion === 'string' ? r.rendererVersion : 'unknown',
-    format: r.format === 'cvvc' || r.format === 'vcv' || r.format === 'ko-cvvc' ? r.format : 'tandoku',
-    language: r.language === 'ko' ? 'ko' : 'ja',
+    format,
+    language,
     includeCc: r.includeCc !== false,
     vowelSourceId: typeof r.vowelSourceId === 'string' ? r.vowelSourceId : null,
+    vowelSources: sanitizeVowelSources(r.vowelSources),
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
-    settings: { ...DEFAULT_TANDOKU_SETTINGS, ...r.settings, overrides: { ...(r.settings.overrides ?? {}) } },
+    settings,
   };
 }

@@ -473,9 +473,14 @@ const BANK_FORMATS = {
     phonemizer: 'OpenUtau.Plugin.Builtin.KoreanCVPhonemizer',
     encoding: 'utf-8',
   },
+  arpasing: {
+    label: 'English ARPAsing diphone voicebank (ARPAbet aliases + CC clusters)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.ArpasingPhonemizer',
+    encoding: 'utf-8',
+  },
 } as Record<string, { label: string; phonemizer: string; encoding?: 'utf-8' }>;
 
-export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc';
+export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'arpasing';
 
 /**
  * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
