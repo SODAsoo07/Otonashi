@@ -3,7 +3,8 @@ import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { rotatedNoise } from './texture.js';
-import { KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
+import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
+import type { EnglishVowel } from './english.js';
 import type { KoreanVowel } from './korean.js';
 import { MATERIAL_SHARE, extendLoop, renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
@@ -56,6 +57,8 @@ export interface SequenceContext {
   vowelMaterialNoises?: Record<string, Float32Array>;
   /** Optional found sound used as consonant noise (burst / frication / aspiration). */
   consonantNoise?: Float32Array;
+  /** Optional per-consonant found sound overrides keyed by consonant id (e.g. 'k', 's', 'ㄱ', 'sh'). */
+  consonantNoises?: Record<string, Float32Array>;
   /** Without one: noise coloured like the vowel source (see materialTintedNoise), started per seed. */
   materialNoise?: Float32Array;
   /** Vowel formant strength 0..5 (see renderVowel). */
@@ -77,6 +80,8 @@ export interface SequenceContext {
   vowelTracts?: Partial<Record<JapaneseVowel, CellTract>>;
   /** The same for Korean monophthongs (vowels with `korean` set). */
   koreanVowelTracts?: Partial<Record<KoreanVowel, CellTract>>;
+  /** The same for English ARPAbet vowels (vowels with `vowelKey` in ENGLISH_VOWEL_SHAPES). */
+  englishVowelTracts?: Partial<Record<EnglishVowel, CellTract>>;
   /**
    * Bank-wide gender: every formant (vowel targets, glides, consonant loci and the consonants'
    * vowel context) times this; below 1 a longer, darker tract, above 1 a shorter one. Default 1.
@@ -151,13 +156,30 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
   // Korean vowels (`korean`) use Korean shapes on the Korean calibration; other vowels with their
   // own `formants` take no tract.
+  const englishKeyOf = (ph: Phoneme | undefined): EnglishVowel | undefined =>
+    ph?.kind === 'vowel' && ph.vowelKey && ph.vowelKey in ENGLISH_VOWEL_SHAPES ? (ph.vowelKey as EnglishVowel) : undefined;
   const tractOf = (ph: Phoneme | undefined) => {
     if (ph?.kind !== 'vowel') return undefined;
     if (ph.korean) return ph.tract ?? ctx.koreanVowelTracts?.[ph.korean];
+    const enKey = englishKeyOf(ph);
+    if (enKey) return ph.tract ?? ctx.englishVowelTracts?.[enKey];
     return ph.formants ? undefined : ph.tract ?? ctx.vowelTracts?.[ph.vowel];
   };
-  const tractFormantsAt = (ph: Phoneme & { kind: 'vowel' }, tract: CellTract) =>
-    ph.korean ? cellTractFormantsAt(tract, ph.korean, KOREAN_TRACT_SET) : cellTractFormantsAt(tract, ph.vowel);
+  const tractFormantsAt = (ph: Phoneme & { kind: 'vowel' }, tract: CellTract) => {
+    if (ph.korean) return cellTractFormantsAt(tract, ph.korean, KOREAN_TRACT_SET);
+    const enKey = englishKeyOf(ph);
+    if (enKey) return cellTractFormantsAt(tract, enKey, ENGLISH_TRACT_SET);
+    return cellTractFormantsAt(tract, ph.vowel);
+  };
+  const customVoiceCache = new Map<Float32Array, Float32Array>();
+  const customSonorantVoice = (src: Float32Array, f0: number): Float32Array => {
+    let cached = customVoiceCache.get(src);
+    if (!cached) {
+      cached = voicedExcitation({ sampleRate: sr, loop: src, attack: new Float32Array(0), tail: src, f0 }, sr * 2);
+      customVoiceCache.set(src, cached);
+    }
+    return cached;
+  };
   const fs = ctx.formantScale ?? 1;
   const scaleF = (f: VowelFormants): VowelFormants => fs === 1 ? f : { ...f, f1: f.f1 * fs, f2: f.f2 * fs, f3: f.f3 * fs, f4: f.f4 * fs, f5: f.f5 * fs };
   const formantsOf = (ph: Phoneme & { kind: 'vowel' }, atMs: number) => {
@@ -197,9 +219,14 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const cLevelDb = (adjKey && ctx.consonantLevelDbByVowel?.[adjKey] !== undefined)
         ? ctx.consonantLevelDbByVowel[adjKey]
         : (ctx.consonantLevelDb ?? 0);
+      const specificConsonant = ctx.consonantNoises?.[spec.id] ?? ctx.consonantNoises?.[ph.id];
+      const noise = specificConsonant ?? ctx.consonantNoise ?? (adjNoise ? rotatedNoise(adjNoise, seed) : undefined);
+      const voice = specificConsonant && spec.family === 'sonorant'
+        ? customSonorantVoice(specificConsonant, adjSrc.f0)
+        : voiceFor(adjSrc);
       const r = renderConsonant(spec, {
         sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : scaleF(JAPANESE_VOWEL_FORMANTS.a), f0: adjSrc.f0, vowelRmsDb: ctx.vowelRmsDb + cLevelDb, seed,
-      }, { noise: ctx.consonantNoise ?? (adjNoise ? rotatedNoise(adjNoise, seed) : undefined), voice: voiceFor(adjSrc) });
+      }, { noise, voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx, adjSrc);
       // Smooth consonant-to-consonant transitions (e.g. English clusters) when no closure separates them.
       const prevCons = prev?.kind === 'consonant';

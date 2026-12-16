@@ -229,6 +229,7 @@ function renderClipCv(prepared: PreparedTandoku, s: CvSynthSettings, source: Flo
     vowelSources: toPreparedVowelSourceMap(prepared),
     vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
+    consonantNoises: prepared.consonantNoises,
     materialNoise: prepared.materialNoise,
     level: s.level,
     material: s.material,

@@ -19,10 +19,12 @@ import {
   toMaterialNoiseMap,
   toPreparedVowelSourceMap,
   validateExtraVowelSources,
+  type ExtraConsonantSources,
   type ExtraVowelSources,
   type PreparedVowelSourceEntry,
 } from './sourceManager.js';
 import type { CellTract } from './tractVowel.js';
+import type { EnglishVowel } from './english.js';
 import type { JapaneseVowel } from '../consonant/vowels.js';
 import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
@@ -208,6 +210,8 @@ export interface TandokuSettings {
   formantScale?: number;
   /** The same for a Korean bank's monophthongs (ㅏ ㅓ ㅗ ㅜ ㅡ ㅣ ㅔ, by romanization). */
   koreanVowelTracts?: Partial<Record<'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e', CellTract>>;
+  /** The same for an English ARPAsing bank's 16 ARPAbet vowels. */
+  englishVowelTracts?: Partial<Record<EnglishVowel, CellTract>>;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {
@@ -234,6 +238,8 @@ export interface PreparedTandoku {
   /** Optional per-vowel independently prepared sources, keyed by language vowel key. */
   vowelSources?: Record<string, PreparedVowelSourceEntry>;
   consonantNoise?: Float32Array;
+  /** Optional per-consonant resampled noise/texture buffers keyed by language consonant key. */
+  consonantNoises?: Record<string, Float32Array>;
 }
 
 export function prepareTandoku(
@@ -241,6 +247,7 @@ export function prepareTandoku(
   consonant: MonoSource | undefined,
   settings: TandokuSettings,
   extraVowelSources?: ExtraVowelSources,
+  extraConsonantSources?: ExtraConsonantSources,
 ): PreparedTandoku {
   const prepared = prepareVoicebankSources(
     vowel,
@@ -252,8 +259,10 @@ export function prepareTandoku(
       flattenPitch: settings.flattenPitch,
     },
     extraVowelSources,
+    extraConsonantSources,
   );
   const hasExtras = Object.keys(prepared.vowelSources).length > 0;
+  const hasExtraConsonants = Object.keys(prepared.consonantNoises).length > 0;
   return {
     analysis: prepared.defaultEntry.analysis,
     detectedF0: prepared.defaultEntry.detectedF0,
@@ -261,6 +270,7 @@ export function prepareTandoku(
     materialNoise: prepared.defaultEntry.materialNoise,
     vowelSources: hasExtras ? prepared.vowelSources : undefined,
     consonantNoise: prepared.consonantNoise,
+    consonantNoises: hasExtraConsonants ? prepared.consonantNoises : undefined,
   };
 }
 
@@ -315,6 +325,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     vowelSources: toPreparedVowelSourceMap(prepared),
     vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
+    consonantNoises: prepared.consonantNoises,
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
     material: settings.material,
@@ -322,6 +333,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
     koreanVowelTracts: settings.koreanVowelTracts,
+    englishVowelTracts: settings.englishVowelTracts,
     formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level, vowelKey),
     consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, o.level ?? settings.level),

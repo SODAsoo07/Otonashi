@@ -1,3 +1,4 @@
+import type { ConsonantSpec } from '../consonant/types.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import {
   consonantLengthFactor,
@@ -9,6 +10,7 @@ import {
   voicebankFiles,
   voicebankFilesAsync,
   type BuildOptions,
+  type EntryOverride,
   type PreparedTandoku,
   type TandokuSettings,
   type VoicebankFile,
@@ -238,6 +240,37 @@ export function arpasingReclist(): ArpasingLine[] {
   return lines;
 }
 
+/** Applies easy-edit consonant overrides (spec / scale / gain) from English preview cells to ARPAsing tokens. */
+function applyConsonantOverride(baseSpec: ConsonantSpec, override: EntryOverride | undefined): ConsonantSpec {
+  if (!override) return baseSpec;
+  const spec = override.consonant ? { ...override.consonant, id: baseSpec.id } : baseSpec;
+  const scale = override.consonantScale ?? 1;
+  const gain = override.consonantGainDb ?? 0;
+  if (scale === 1 && gain === 0) return spec;
+  return { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: s.durationMs * scale, levelDb: s.levelDb + gain })) };
+}
+
+/** Finds any consonant override matching `${c} ${nextVowel}` first, else bare `${c}`, else any `${c} *` preview cell edit. */
+function findEnglishConsonantOverride(
+  overrides: Record<string, EntryOverride>,
+  cId: EnglishConsonant,
+  nextVowel?: EnglishVowel,
+): EntryOverride | undefined {
+  const hasConsonantEdit = (o: EntryOverride | undefined) =>
+    Boolean(o && (o.consonant || o.consonantScale !== undefined || o.consonantGainDb !== undefined));
+  if (nextVowel) {
+    const exact = overrides[`${cId} ${nextVowel}`];
+    if (hasConsonantEdit(exact)) return exact;
+  }
+  const bare = overrides[cId];
+  if (hasConsonantEdit(bare)) return bare;
+  const prefix = `${cId} `;
+  for (const [alias, o] of Object.entries(overrides)) {
+    if (alias.startsWith(prefix) && hasConsonantEdit(o)) return o;
+  }
+  return undefined;
+}
+
 /** Converts an ARPAsing recording line into common-engine `Phoneme[]`. */
 export function arpasingLinePhonemes(line: ArpasingLine, settings: TandokuSettings): Phoneme[] {
   const vowelMs = line.kind === 'cc'
@@ -245,9 +278,11 @@ export function arpasingLinePhonemes(line: ArpasingLine, settings: TandokuSettin
     : Math.max(300, Math.round(settings.vowelMs * 0.78));
   const lengthFactor = consonantLengthFactor(settings, settings.level);
   const out: Phoneme[] = [{ kind: 'rest', ms: settings.leadMs }];
-  for (const tok of line.tokens) {
+  for (let i = 0; i < line.tokens.length; i++) {
+    const tok = line.tokens[i];
     if (tok.kind === 'vowel') {
       const def = ENGLISH_VOWELS[tok.id];
+      const ownTract = settings.overrides[tok.id]?.tract;
       out.push({
         kind: 'vowel',
         vowel: def.nearestJa,
@@ -255,10 +290,14 @@ export function arpasingLinePhonemes(line: ArpasingLine, settings: TandokuSettin
         ms: vowelMs,
         formants: def.formants,
         offGlide: def.offGlide,
+        tract: ownTract,
       });
     } else {
       const def = ENGLISH_CONSONANTS[tok.id];
-      const baseSpec = tok.role === 'coda' ? def.codaSpec : def.onsetSpec;
+      const nextTok = line.tokens[i + 1];
+      const nextVowel = nextTok?.kind === 'vowel' ? nextTok.id : undefined;
+      const override = tok.role === 'onset' ? findEnglishConsonantOverride(settings.overrides, tok.id, nextVowel) : undefined;
+      const baseSpec = applyConsonantOverride(tok.role === 'coda' ? def.codaSpec : def.onsetSpec, override);
       // Scale onset consonants with bank consonant length; keep coda stops crisp.
       const spec = tok.role === 'onset' || def.sustained ? scaleConsonantBody(baseSpec, lengthFactor) : baseSpec;
       out.push({ kind: 'consonant', id: def.locusId, spec });
@@ -279,6 +318,7 @@ export function renderArpasingLine(
     vowelSources: toPreparedVowelSourceMap(prepared),
     vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
+    consonantNoises: prepared.consonantNoises,
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,
@@ -286,6 +326,7 @@ export function renderArpasingLine(
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
     koreanVowelTracts: settings.koreanVowelTracts,
+    englishVowelTracts: settings.englishVowelTracts,
     formantScale: settings.formantScale,
     consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
     consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, settings.level),
@@ -411,8 +452,9 @@ export function arpasingLineOto(
             kind: 'vc',
             vowel: tok.id,
             vowelPart: isDip ? 'offglide' : 'nucleus',
-            vowelFrom: toSmp(Math.max(off, nextStart - (isDip ? 100 : 140))),
-            vowelTo: toSmp(nextStart - 45),
+            // Keep diphthong seam check cleanly inside the settled off-glide (before the 40 ms VC end-transition).
+            vowelFrom: toSmp(Math.max(off, nextStart - (isDip ? 125 : 140))),
+            vowelTo: toSmp(nextStart - (isDip ? 60 : 50)),
             oto: makeSafeOto(filename, `${tok.id} ${nextTok.id}`, off, preAt, fixEnd, cutEnd, ovl, fileMs),
           });
         }
@@ -484,11 +526,11 @@ export function englishVowelReferences(
   const offglide: Partial<Record<EnglishVowel, Float32Array>> = {};
   const vowelSources = toPreparedVowelSourceMap(prepared);
 
-  const renderRef = (vId: EnglishVowel, formants: typeof ENGLISH_VOWELS[EnglishVowel]['formants']) => {
+  const renderRef = (vId: EnglishVowel, formants: typeof ENGLISH_VOWELS[EnglishVowel]['formants'], withTract: boolean) => {
     const def = ENGLISH_VOWELS[vId];
     const r = renderPhonemeSequence([
       { kind: 'rest', ms: 50 },
-      { kind: 'vowel', vowel: def.nearestJa, vowelKey: def.id, ms: 1500, formants },
+      { kind: 'vowel', vowel: def.nearestJa, vowelKey: def.id, ms: 1500, formants, tract: withTract ? settings.overrides[vId]?.tract : undefined },
       { kind: 'rest', ms: 50 },
     ], {
       vowelSource: prepared.vowelSource,
@@ -497,6 +539,7 @@ export function englishVowelReferences(
       material: settings.material,
       vowelRmsDb: settings.vowelRmsDb,
       vowelMode: settings.vowelMode,
+      englishVowelTracts: withTract ? settings.englishVowelTracts : undefined,
       formantScale: settings.formantScale,
       seed: settings.seed,
     });
@@ -507,8 +550,12 @@ export function englishVowelReferences(
   };
 
   for (const v of ENGLISH_VOWEL_LIST) {
-    nucleus[v.id] = renderRef(v.id, v.formants);
-    if (v.offGlide) offglide[v.id] = renderRef(v.id, v.offGlide);
+    const hasCustomTract = Boolean(settings.englishVowelTracts?.[v.id] || settings.overrides[v.id]?.tract);
+    nucleus[v.id] = renderRef(v.id, v.formants, true);
+    if (v.offGlide) {
+      // If a diphthong has a custom tract shape, its moving tract governs the entire vowel.
+      offglide[v.id] = hasCustomTract ? nucleus[v.id] : renderRef(v.id, v.offGlide, false);
+    }
   }
   return { nucleus, offglide };
 }

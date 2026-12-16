@@ -1,6 +1,7 @@
 import type { VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
 import {
+  ENGLISH_CONSONANT_LIST,
   ENGLISH_ONSET_CONSONANTS,
   ENGLISH_PREVIEW_ENTRIES,
   ENGLISH_PREVIEW_VOWELS,
@@ -26,6 +27,15 @@ export interface LanguageVowelInfo {
   formants: VowelFormants;
 }
 
+export interface LanguageConsonantInfo {
+  /** Canonical consonant key matching spec.id / ph.id for per-consonant WAV source mapping. */
+  key: string;
+  /** Descriptive label shown in UI (e.g. 'k (か)', 'ㄱ (g)', 'sh'). */
+  label: string;
+  /** Representative preview alias in `previewEntries` for quick auditioning. */
+  previewAlias?: string;
+}
+
 export interface LanguageGridRow {
   row: string;
   label: string;
@@ -35,6 +45,7 @@ export interface LanguageGridRow {
 export interface LanguageAdapter {
   id: VoicebankLanguageId;
   vowels: readonly LanguageVowelInfo[];
+  consonants: readonly LanguageConsonantInfo[];
   defaultFormat: EasyFormatId;
   supportedFormats: readonly EasyFormatId[];
   previewEntries: readonly TandokuEntry[];
@@ -103,6 +114,28 @@ export const JAPANESE_LANGUAGE_ADAPTER: LanguageAdapter = {
     { key: 'e', shortLabel: 'え', label: 'え (e)', formants: JAPANESE_VOWEL_FORMANTS.e },
     { key: 'o', shortLabel: 'お', label: 'お (o)', formants: JAPANESE_VOWEL_FORMANTS.o },
   ],
+  consonants: [
+    { key: 'k', label: 'k (か)', previewAlias: 'か' },
+    { key: 's', label: 's (さ)', previewAlias: 'さ' },
+    { key: 'sh', label: 'sh (し)', previewAlias: 'し' },
+    { key: 't', label: 't (た)', previewAlias: 'た' },
+    { key: 'ch', label: 'ch (ち)', previewAlias: 'ち' },
+    { key: 'ts', label: 'ts (つ)', previewAlias: 'つ' },
+    { key: 'n', label: 'n (な)', previewAlias: 'な' },
+    { key: 'h', label: 'h (は)', previewAlias: 'は' },
+    { key: 'ç', label: 'hy/ç (ひ)', previewAlias: 'ひ' },
+    { key: 'ɸ', label: 'f/ɸ (ふ)', previewAlias: 'ふ' },
+    { key: 'm', label: 'm (ま)', previewAlias: 'ま' },
+    { key: 'y', label: 'y (や)', previewAlias: 'や' },
+    { key: 'r', label: 'r (ら)', previewAlias: 'ら' },
+    { key: 'w', label: 'w (わ)', previewAlias: 'わ' },
+    { key: 'g', label: 'g (が)', previewAlias: 'が' },
+    { key: 'z', label: 'z (ざ)', previewAlias: 'ざ' },
+    { key: 'j', label: 'j (じ)', previewAlias: 'じ' },
+    { key: 'd', label: 'd (だ)', previewAlias: 'だ' },
+    { key: 'b', label: 'b (ば)', previewAlias: 'ば' },
+    { key: 'p', label: 'p (ぱ)', previewAlias: 'ぱ' },
+  ],
   defaultFormat: 'tandoku',
   supportedFormats: ['tandoku', 'cvvc', 'vcv'],
   previewEntries: JAPANESE_TANDOKU,
@@ -122,6 +155,11 @@ export const KOREAN_LANGUAGE_ADAPTER: LanguageAdapter = {
     { key: 'i', shortLabel: 'ㅣ', label: 'ㅣ (i)', formants: KOREAN_VOWEL_FORMANTS.i },
     { key: 'e', shortLabel: 'ㅔ', label: 'ㅔ/ㅐ (e)', formants: KOREAN_VOWEL_FORMANTS.e },
   ],
+  consonants: KOREAN_ONSET_LIST.filter(o => o.jamo !== 'ㅇ').map(o => ({
+    key: o.jamo,
+    label: `${o.jamo} (${o.roman})`,
+    previewAlias: `${o.roman}a`,
+  })),
   defaultFormat: 'tandoku',
   supportedFormats: ['tandoku', 'ko-cvvc'],
   previewEntries: KOREAN_TANDOKU,
@@ -138,6 +176,11 @@ export const ENGLISH_LANGUAGE_ADAPTER: LanguageAdapter = {
     label: `${v.id} (${v.example})`,
     example: v.example,
     formants: v.formants,
+  })),
+  consonants: ENGLISH_CONSONANT_LIST.map(c => ({
+    key: c.id,
+    label: c.id,
+    previewAlias: ENGLISH_PREVIEW_ENTRIES.find(e => e.row === `en-${c.id}` && e.column === 'aa')?.alias,
   })),
   defaultFormat: 'arpasing',
   supportedFormats: ['arpasing'],

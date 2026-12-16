@@ -244,6 +244,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     vowelSources: toPreparedVowelSourceMap(prepared),
     vowelMaterialNoises: toMaterialNoiseMap(prepared),
     consonantNoise: prepared.consonantNoise,
+    consonantNoises: prepared.consonantNoises,
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,

@@ -3,6 +3,7 @@ import type { VowelFormants } from '../consonant/types.js';
 import { interpolateKeyframes, type KeyframeInterpolation } from '../keyframes.js';
 import { TRACT_VOWEL_PRESETS, tractFormants, tractNasalLowpassHz, type TractShape } from '../tract.js';
 import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { ENGLISH_VOWEL_FORMANTS, type EnglishVowel } from './english.js';
 import { KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 
 /**
@@ -49,6 +50,29 @@ export const KOREAN_VOWEL_SHAPES: Record<KoreanVowel, TractShape> = {
   e: TRACT_VOWEL_PRESETS.E,
 };
 
+/**
+ * English ARPAbet vowels' starting vocal-tract shapes (distinct in articulator space so the
+ * inverse-distance calibration reproduces every vowel's F1-F3 accurately in the tract tab).
+ */
+export const ENGLISH_VOWEL_SHAPES: Record<EnglishVowel, TractShape> = {
+  aa: { x: 0.22, y: 0.10, lips: 0.86, lipLen: 0.36, nasal: 0.0, throat: 0.16 },
+  ae: { x: 0.68, y: 0.16, lips: 0.82, lipLen: 0.28, nasal: 0.0, throat: 0.18 },
+  ah: { x: 0.36, y: 0.26, lips: 0.74, lipLen: 0.34, nasal: 0.0, throat: 0.24 },
+  ao: { x: 0.16, y: 0.34, lips: 0.44, lipLen: 0.62, nasal: 0.0, throat: 0.36 },
+  aw: { x: 0.24, y: 0.14, lips: 0.72, lipLen: 0.44, nasal: 0.0, throat: 0.20 },
+  ax: { x: 0.46, y: 0.46, lips: 0.62, lipLen: 0.36, nasal: 0.0, throat: 0.28 },
+  ay: { x: 0.32, y: 0.14, lips: 0.84, lipLen: 0.32, nasal: 0.0, throat: 0.16 },
+  eh: { x: 0.72, y: 0.48, lips: 0.64, lipLen: 0.32, nasal: 0.0, throat: 0.22 },
+  er: { x: 0.42, y: 0.56, lips: 0.42, lipLen: 0.54, nasal: 0.0, throat: 0.42 },
+  ey: { x: 0.78, y: 0.64, lips: 0.52, lipLen: 0.28, nasal: 0.0, throat: 0.20 },
+  ih: { x: 0.84, y: 0.76, lips: 0.38, lipLen: 0.26, nasal: 0.0, throat: 0.18 },
+  iy: { x: 0.96, y: 0.92, lips: 0.18, lipLen: 0.22, nasal: 0.0, throat: 0.14 },
+  ow: { x: 0.18, y: 0.48, lips: 0.32, lipLen: 0.72, nasal: 0.0, throat: 0.40 },
+  oy: { x: 0.22, y: 0.40, lips: 0.38, lipLen: 0.66, nasal: 0.0, throat: 0.38 },
+  uh: { x: 0.28, y: 0.70, lips: 0.30, lipLen: 0.72, nasal: 0.0, throat: 0.44 },
+  uw: { x: 0.10, y: 0.88, lips: 0.12, lipLen: 0.90, nasal: 0.0, throat: 0.48 },
+};
+
 /** A language's vowels for the tract model: their preset shapes and the bank formants they stand for. */
 export interface TractVowelSet {
   shapes: Record<string, TractShape>;
@@ -56,6 +80,7 @@ export interface TractVowelSet {
 }
 export const JAPANESE_TRACT_SET: TractVowelSet = { shapes: JAPANESE_VOWEL_SHAPES, formants: JAPANESE_VOWEL_FORMANTS };
 export const KOREAN_TRACT_SET: TractVowelSet = { shapes: KOREAN_VOWEL_SHAPES, formants: KOREAN_VOWEL_FORMANTS };
+export const ENGLISH_TRACT_SET: TractVowelSet = { shapes: ENGLISH_VOWEL_SHAPES, formants: ENGLISH_VOWEL_FORMANTS };
 
 const SHAPE_KEY: Record<Exclude<CellTractTrackId, 'gender'>, keyof TractShape> = {
   tongueX: 'x', tongueY: 'y', lips: 'lips', lipLen: 'lipLen', throat: 'throat', nasal: 'nasal',

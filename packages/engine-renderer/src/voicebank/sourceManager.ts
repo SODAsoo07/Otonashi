@@ -12,16 +12,21 @@ export interface MonoAudioSource {
 
 /**
  * Conceptual source mapping for Easy Mode recipes: one default vowel source, optional per-vowel
- * overrides keyed by the language adapter's canonical vowel key, and an optional consonant source.
+ * overrides keyed by the language adapter's canonical vowel key, an optional default consonant
+ * source, and optional per-consonant overrides keyed by the language adapter's consonant key.
  */
 export interface SourceMapping {
   defaultVowelSourceId: string | null;
   vowelSources: Record<string, string | null>;
   consonantSourceId: string | null;
+  consonantSources?: Record<string, string | null>;
 }
 
 /** Optional per-vowel audio overrides passed to `prepareTandoku` / `prepareVoicebankSources`. */
 export type ExtraVowelSources = Record<string, MonoAudioSource | null | undefined>;
+
+/** Optional per-consonant audio overrides passed to `prepareTandoku` / `prepareVoicebankSources`. */
+export type ExtraConsonantSources = Record<string, MonoAudioSource | null | undefined>;
 
 /** One independently analysed and pitch-normalized vowel source. */
 export interface PreparedVowelSourceEntry {
@@ -49,6 +54,8 @@ export interface PreparedSourceSet {
   /** Per-vowel prepared sources (only entries explicitly assigned). */
   vowelSources: Record<string, PreparedVowelSourceEntry>;
   consonantNoise?: Float32Array;
+  /** Per-consonant resampled noise/texture buffers keyed by language consonant key. */
+  consonantNoises: Record<string, Float32Array>;
 }
 
 /** Resolves a file-id mapping for a given vowel key, falling back to the default vowel source. */
@@ -58,6 +65,15 @@ export function resolveVowelSourceId(mapping: SourceMapping, vowelKey?: string |
     if (specific) return specific;
   }
   return mapping.defaultVowelSourceId;
+}
+
+/** Resolves a file-id mapping for a given consonant key, falling back to the default consonant source. */
+export function resolveConsonantSourceId(mapping: SourceMapping, consonantKey?: string | null): string | null {
+  if (consonantKey) {
+    const specific = mapping.consonantSources?.[consonantKey];
+    if (specific) return specific;
+  }
+  return mapping.consonantSourceId;
 }
 
 const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, UTAU_SAMPLE_RATE);
@@ -98,6 +114,7 @@ export function prepareVoicebankSources(
   consonant: MonoAudioSource | undefined,
   options: SourcePrepareOptions,
   extraVowelSources?: ExtraVowelSources,
+  extraConsonantSources?: ExtraConsonantSources,
 ): PreparedSourceSet {
   const hasConsonant = Boolean(consonant);
   const flatten = options.flattenPitch !== false;
@@ -143,10 +160,27 @@ export function prepareVoicebankSources(
     }
   }
 
+  const consonantNoise = consonant ? toUtauRate(consonant) : undefined;
+  const consonantNoises: Record<string, Float32Array> = {};
+  if (extraConsonantSources) {
+    const cCache = new Map<Float32Array, Float32Array>();
+    if (consonant && consonantNoise) cCache.set(consonant.samples, consonantNoise);
+    for (const [cKey, src] of Object.entries(extraConsonantSources)) {
+      if (!src || src.samples.length === 0) continue;
+      let resampled = cCache.get(src.samples);
+      if (!resampled) {
+        resampled = toUtauRate(src);
+        cCache.set(src.samples, resampled);
+      }
+      consonantNoises[cKey] = resampled;
+    }
+  }
+
   return {
     defaultEntry,
     vowelSources,
-    consonantNoise: consonant ? toUtauRate(consonant) : undefined,
+    consonantNoise,
+    consonantNoises,
   };
 }
 
@@ -157,6 +191,21 @@ export interface VowelSourceContainer {
   vowelSource: PreparedVowelSource;
   materialNoise?: Float32Array;
   vowelSources?: Record<string, PreparedVowelSourceEntry>;
+  consonantNoise?: Float32Array;
+  consonantNoises?: Record<string, Float32Array>;
+}
+
+/** Resolves the consonant noise buffer for `consonantKey`, falling back to the default consonantNoise. */
+export function resolveConsonantNoise(prepared: VowelSourceContainer, consonantKey?: string | null): Float32Array | undefined {
+  if (consonantKey && prepared.consonantNoises?.[consonantKey]) {
+    return prepared.consonantNoises[consonantKey];
+  }
+  return prepared.consonantNoise;
+}
+
+/** Returns all consonant keys that have an explicit per-consonant source assigned. */
+export function listCustomConsonantSourceKeys(prepared: VowelSourceContainer): string[] {
+  return prepared.consonantNoises ? Object.keys(prepared.consonantNoises) : [];
 }
 
 /** Resolves the prepared vowel source entry for `vowelKey`, falling back to the default source. */

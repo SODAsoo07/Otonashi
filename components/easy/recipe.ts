@@ -48,10 +48,10 @@ export interface TractCellEditRequest {
   alias: string;
   /** Shown in the tract tab instead of the alias (the Hangul syllable). */
   label?: string;
-  /** The vowel key in its language's set (Japanese a i u e o; Korean a eo o u eu i e). */
+  /** The vowel key in its language's set (Japanese a i u e o; Korean a eo o u eu i e; English 16 ARPAbet vowels). */
   vowel: string;
   /** Which language's vowels (bank shapes are kept per language). */
-  vowelSet: 'ja' | 'ko';
+  vowelSet: 'ja' | 'ko' | 'en';
   /** The tracks to edit (what the cell / vowel uses now). */
   tract: CellTract;
   /** What it uses with nothing kept; a return equal to this keeps nothing. */
@@ -110,6 +110,8 @@ export interface EasyRecipe {
   /** Optional per-vowel individual WAV sources keyed by language vowel key (e.g. 'a', 'i', 'eo', 'iy'). */
   vowelSources?: Record<string, string | null>;
   consonantSourceId: string | null;
+  /** Optional per-consonant individual WAV sources keyed by language consonant key (e.g. 'k', 's', 'ㄱ', 'sh'). */
+  consonantSources?: Record<string, string | null>;
   settings: TandokuSettings;
 }
 
@@ -119,6 +121,7 @@ export function recipeSourceMapping(recipe: EasyRecipe): SourceMapping {
     defaultVowelSourceId: recipe.vowelSourceId,
     vowelSources: recipe.vowelSources ?? {},
     consonantSourceId: recipe.consonantSourceId,
+    consonantSources: recipe.consonantSources ?? {},
   };
 }
 
@@ -132,10 +135,11 @@ export const createDefaultEasyRecipe = (): EasyRecipe => ({
   vowelSourceId: null,
   vowelSources: {},
   consonantSourceId: null,
+  consonantSources: {},
   settings: { ...DEFAULT_TANDOKU_SETTINGS, seed: Math.floor(Math.random() * 1e9), overrides: {} },
 });
 
-function sanitizeVowelSources(raw: unknown): Record<string, string | null> {
+function sanitizeSourceMap(raw: unknown): Record<string, string | null> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, string | null> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -144,6 +148,17 @@ function sanitizeVowelSources(raw: unknown): Record<string, string | null> {
     }
   }
   return out;
+}
+
+function sanitizeVowelSourceHz(raw: unknown): Record<string, number | null> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number | null> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k === 'string' && k.length > 0 && typeof v === 'number' && Number.isFinite(v) && v >= 40 && v <= 2000) {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const finiteNumber = (value: unknown, fallback: number, min?: number, max?: number): number => {
@@ -185,6 +200,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
       rawSettings.sourceHz === null || rawSettings.sourceHz === undefined
         ? rawSettings.sourceHz
         : finiteNumber(rawSettings.sourceHz, DEFAULT_TANDOKU_SETTINGS.targetHz, 40, 2000),
+    vowelSourceHz: sanitizeVowelSourceHz(rawSettings.vowelSourceHz),
     formantScale: rawSettings.formantScale === undefined ? undefined : finiteNumber(rawSettings.formantScale, 1, 0.5, 2),
     consonantLength: rawSettings.consonantLength === undefined ? undefined : finiteNumber(rawSettings.consonantLength, 1, 0.25, 4),
     consonantGainDb: rawSettings.consonantGainDb === undefined ? undefined : finiteNumber(rawSettings.consonantGainDb, 0, -24, 24),
@@ -198,8 +214,9 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
     language,
     includeCc: r.includeCc !== false,
     vowelSourceId: typeof r.vowelSourceId === 'string' ? r.vowelSourceId : null,
-    vowelSources: sanitizeVowelSources(r.vowelSources),
+    vowelSources: sanitizeSourceMap(r.vowelSources),
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
+    consonantSources: sanitizeSourceMap(r.consonantSources),
     settings,
   };
 }

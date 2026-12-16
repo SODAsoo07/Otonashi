@@ -320,7 +320,10 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     // second. Level it out after any attack, which keeps its own shape.
     {
       const from = Math.min(length, attack.length);
-      out.set(flattenEnvelope(out.subarray(from), sr), from);
+      let leveled = flattenEnvelope(out.subarray(from), sr);
+      // Diphthongs sweep F1/F2 across harmonics (up to ~16 dB cascade gain swing); a second pass keeps nucleus and off-glide level.
+      if (o.toFormants) leveled = flattenEnvelope(leveled, sr);
+      out.set(leveled, from);
     }
   }
 

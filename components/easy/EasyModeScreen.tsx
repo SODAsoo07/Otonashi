@@ -17,15 +17,15 @@ import {
 import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vowel';
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import { KOREAN_TANDOKU } from '../../packages/engine-renderer/src/voicebank/korean';
-import { ENGLISH_CC_CLUSTERS } from '../../packages/engine-renderer/src/voicebank/english';
+import { ENGLISH_CC_CLUSTERS, ENGLISH_PREVIEW_ENTRIES, type EnglishVowel } from '../../packages/engine-renderer/src/voicebank/english';
 import { buildVoicebankUnifiedAsync, FORMAT_ADAPTERS, type BuiltBankLine } from '../../packages/engine-renderer/src/voicebank/formatAdapter';
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
-import { resolvePreparedVowelSource, resolveVowelSourceId, type ExtraVowelSources } from '../../packages/engine-renderer/src/voicebank/sourceManager';
+import { resolveConsonantSourceId, resolvePreparedVowelSource, resolveVowelSourceId, type ExtraConsonantSources, type ExtraVowelSources } from '../../packages/engine-renderer/src/voicebank/sourceManager';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
-import { JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
+import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
 const LINE_COUNT: Record<EasyBankFormat, number> = {
@@ -70,7 +70,13 @@ const TEXT = {
     perVowelSourcesHint: '개별 WAV를 지정한 모음은 해당 소스를 독립 분석·피치 보정해 사용합니다. 비워 둔 모음은 기본 모음 소스를 사용합니다.',
     useDefaultVowel: '기본 모음 소스 사용',
     resetVowelSources: '모두 기본으로',
-    consonantSource: '자음 소스 (선택)',
+    consonantSource: '기본 자음 소스 (선택)',
+    perConsonantSources: '자음별 개별 소스 (선택)',
+    perConsonantSourcesHint: '특정 자음에 개별 WAV를 지정하면 해당 자음의 노이즈·질감에 우선 사용합니다. 비워 두면 기본 자음 소스 또는 프리셋을 사용합니다.',
+    useDefaultConsonant: '기본 자음 소스 / 프리셋',
+    resetConsonantSources: '자음 소스 초기화',
+    vowelPitchLabel: '음고',
+    quickPlay: '미리듣기',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
@@ -178,7 +184,13 @@ const TEXT = {
     perVowelSourcesHint: 'Assigned vowels use their own WAV (analyzed and pitch-matched independently). Unassigned vowels fall back to the default vowel source.',
     useDefaultVowel: 'Use default vowel source',
     resetVowelSources: 'Reset all to default',
-    consonantSource: 'Consonant source (optional)',
+    consonantSource: 'Default consonant source (optional)',
+    perConsonantSources: 'Per-consonant sources (optional)',
+    perConsonantSourcesHint: 'Assign a WAV to a specific consonant to drive its noise/texture. Unassigned consonants fall back to the default consonant source or preset.',
+    useDefaultConsonant: 'Default source / preset',
+    resetConsonantSources: 'Reset consonant sources',
+    vowelPitchLabel: 'Pitch',
+    quickPlay: 'Preview',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
@@ -286,7 +298,13 @@ const TEXT = {
     perVowelSourcesHint: '個別に WAV を指定した母音はそのソースを独立解析・音高補正して使います。未指定の母音は基本母音ソースを使います。',
     useDefaultVowel: '基本母音ソースを使用',
     resetVowelSources: 'すべて基本に戻す',
-    consonantSource: '子音ソース (任意)',
+    consonantSource: '基本子音ソース (任意)',
+    perConsonantSources: '子音別ソース (任意)',
+    perConsonantSourcesHint: '特定の子音に WAV を指定すると、その子音のノイズ・質感に優先使用します。未指定は基本子音ソースまたはプリセットを使います。',
+    useDefaultConsonant: '基本子音ソース / プリセット',
+    resetConsonantSources: '子音ソースをリセット',
+    vowelPitchLabel: '音高',
+    quickPlay: '試聴',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
@@ -496,6 +514,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const grid = langAdapter.gridRows();
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
+  const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [exporting, setExporting] = useState(false);
   /** Files encoded so far during an export (Korean CVVC has over 400 files). */
@@ -539,17 +558,38 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     () => Object.entries(activeVowelSourceIds).sort(([a], [b]) => a.localeCompare(b)).map(([k, id]) => `${k}:${id}`).join('|'),
     [activeVowelSourceIds],
   );
+  const activeConsonantSourceIds = useMemo(() => {
+    const out: Record<string, string> = {};
+    const raw = recipe.consonantSources ?? {};
+    for (const c of langAdapter.consonants) {
+      const id = raw[c.key];
+      if (id && files.some(f => f.id === id)) out[c.key] = id;
+    }
+    return out;
+  }, [recipe.consonantSources, langAdapter.consonants, files]);
+  const activeConsonantSourceCount = Object.keys(activeConsonantSourceIds).length;
+  const extraConsonantSourcesKey = useMemo(
+    () => Object.entries(activeConsonantSourceIds).sort(([a], [b]) => a.localeCompare(b)).map(([k, id]) => `${k}:${id}`).join('|'),
+    [activeConsonantSourceIds],
+  );
+  const vowelSourceHzKey = useMemo(
+    () => Object.entries(settings.vowelSourceHz ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, hz]) => `${k}:${hz ?? ''}`).join('|'),
+    [settings.vowelSourceHz],
+  );
 
   // The tract tab keeps the render / live callbacks while it is open; they read the bank as it is
   // now (a change made in easy mode meanwhile is heard there too).
   const latestRef = useRef({ settings, prepared });
   latestRef.current = { settings, prepared };
 
+  const tractSetFor = (vowelSet: 'ja' | 'ko' | 'en') =>
+    vowelSet === 'ko' ? KOREAN_TRACT_SET : vowelSet === 'en' ? ENGLISH_TRACT_SET : JAPANESE_TRACT_SET;
+
   /** Live sound for the tract tab: a looping steady vowel for one shape, through this bank's engine. */
-  const liveVowel = useCallback((vowel: string, korean: boolean) => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => {
+  const liveVowel = useCallback((vowel: string, vowelSet: 'ja' | 'ko' | 'en') => (shape: Parameters<typeof renderLiveTractVowel>[2], gender: number, level: number) => {
     const { settings: st, prepared: p } = latestRef.current;
     return {
-      samples: p ? renderLiveTractVowel(resolvePreparedVowelSource(p, vowel), vowel, shape, gender * (st.formantScale ?? 1), { level, material: st.material, rmsDb: st.vowelRmsDb, mode: st.vowelMode }, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET) : new Float32Array(1),
+      samples: p ? renderLiveTractVowel(resolvePreparedVowelSource(p, vowel), vowel, shape, gender * (st.formantScale ?? 1), { level, material: st.material, rmsDb: st.vowelRmsDb, mode: st.vowelMode }, tractSetFor(vowelSet)) : new Float32Array(1),
       sampleRate: UTAU_SAMPLE_RATE,
     };
   }, []);
@@ -557,35 +597,41 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   /** Opens a bank vowel's shape (every cell and line that sings it) in the tract tab. */
   const openVowelInTract = (vowel: string) => {
     if (!prepared || !onOpenInTract) return;
-    const korean = bankLanguage === 'ko';
-    const set = korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET;
-    const entry = korean
+    const vowelSet: 'ja' | 'ko' | 'en' = bankLanguage;
+    const set = tractSetFor(vowelSet);
+    const entry = vowelSet === 'ko'
       ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === vowel)!
-      : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowel)!;
+      : vowelSet === 'en'
+        ? ENGLISH_PREVIEW_ENTRIES.find(e => !e.consonant && e.vowelKey === vowel)!
+        : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowel)!;
     const base = settings;
-    const shapes: Partial<Record<string, CellTract>> = (korean ? base.koreanVowelTracts : base.vowelTracts) ?? {};
+    const shapes: Partial<Record<string, CellTract>> = (
+      vowelSet === 'ko' ? base.koreanVowelTracts : vowelSet === 'en' ? base.englishVowelTracts : base.vowelTracts
+    ) ?? {};
     onOpenInTract({
       target: 'vowel',
       alias: entry.alias,
       label: entry.label,
       vowel,
-      vowelSet: korean ? 'ko' : 'ja',
+      vowelSet,
       tract: shapes[vowel] ?? defaultCellTract(vowel, set),
       base: defaultCellTract(vowel, set),
       level: base.overrides[entry.alias]?.level ?? base.level,
       // Previewed on the vowel's own cell, without any edit of that cell's own vowel.
       render: (tract: CellTract, level: number) => {
-        const { settings: base, prepared } = latestRef.current;
-        if (!prepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
-        const { tract: _own, ...own } = base.overrides[entry.alias] ?? {};
-        const st = korean
-          ? { ...base, koreanVowelTracts: { ...base.koreanVowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } }
-          : { ...base, vowelTracts: { ...base.vowelTracts, [vowel]: tract }, overrides: { ...base.overrides, [entry.alias]: own } };
-        const r = renderTandokuEntry(prepared, entry, st);
+        const { settings: curBase, prepared: curPrepared } = latestRef.current;
+        if (!curPrepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
+        const { tract: _own, ...own } = curBase.overrides[entry.alias] ?? {};
+        const st: TandokuSettings = vowelSet === 'ko'
+          ? { ...curBase, koreanVowelTracts: { ...curBase.koreanVowelTracts, [vowel]: tract }, overrides: { ...curBase.overrides, [entry.alias]: own } }
+          : vowelSet === 'en'
+            ? { ...curBase, englishVowelTracts: { ...curBase.englishVowelTracts, [vowel as EnglishVowel]: tract }, overrides: { ...curBase.overrides, [entry.alias]: own } }
+            : { ...curBase, vowelTracts: { ...curBase.vowelTracts, [vowel]: tract }, overrides: { ...curBase.overrides, [entry.alias]: own } };
+        const r = renderTandokuEntry(curPrepared, entry, st);
         const v = r.phonemes.find(ph => ph.kind === 'vowel');
         return { samples: r.samples, sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: (v?.start ?? 0) / UTAU_SAMPLE_RATE };
       },
-      live: liveVowel(vowel, korean),
+      live: liveVowel(vowel, vowelSet),
     });
   };
 
@@ -602,9 +648,37 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   const resetLanguageVowelSources = useCallback(() => {
     const next = { ...(recipe.vowelSources ?? {}) };
-    for (const v of langAdapter.vowels) delete next[v.key];
-    onRecipeChange({ ...recipe, vowelSources: next });
-  }, [recipe, langAdapter.vowels, onRecipeChange]);
+    const nextHz = { ...(settings.vowelSourceHz ?? {}) };
+    for (const v of langAdapter.vowels) {
+      delete next[v.key];
+      delete nextHz[v.key];
+    }
+    onRecipeChange({
+      ...recipe,
+      vowelSources: next,
+      settings: { ...settings, vowelSourceHz: Object.keys(nextHz).length > 0 ? nextHz : undefined },
+    });
+  }, [recipe, settings, langAdapter.vowels, onRecipeChange]);
+
+  const setVowelSourceHz = useCallback((vowelKey: string, hz: number | null) => {
+    const next = { ...(settings.vowelSourceHz ?? {}) };
+    if (hz === null) delete next[vowelKey];
+    else next[vowelKey] = hz;
+    setSettings({ vowelSourceHz: Object.keys(next).length > 0 ? next : undefined });
+  }, [settings.vowelSourceHz, setSettings]);
+
+  const setConsonantSource = useCallback((consonantKey: string, fileId: string | null) => {
+    const next = { ...(recipe.consonantSources ?? {}) };
+    if (!fileId) delete next[consonantKey];
+    else next[consonantKey] = fileId;
+    onRecipeChange({ ...recipe, consonantSources: next });
+  }, [recipe, onRecipeChange]);
+
+  const resetLanguageConsonantSources = useCallback(() => {
+    const next = { ...(recipe.consonantSources ?? {}) };
+    for (const c of langAdapter.consonants) delete next[c.key];
+    onRecipeChange({ ...recipe, consonantSources: next });
+  }, [recipe, langAdapter.consonants, onRecipeChange]);
 
   const setOverride = (alias: string, patch: Partial<EntryOverride> | null) => {
     const overrides = { ...settings.overrides };
@@ -626,7 +700,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
 
-  // Step 1: analyse and pitch the default + per-vowel sources (once per source / target change).
+  // Step 1: analyse and pitch the default + per-vowel + per-consonant sources (once per source / target change).
   useEffect(() => {
     if (!vowelFile) { setPrepared(null); setBank(null); return; }
     setAnalyzing(true);
@@ -640,11 +714,20 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           extraSources[vowelKey] = monoOf(f.buffer);
           hasExtra = true;
         }
+        const extraConsonants: ExtraConsonantSources = {};
+        let hasExtraCons = false;
+        for (const [cKey, fileId] of Object.entries(activeConsonantSourceIds)) {
+          const f = files.find(x => x.id === fileId);
+          if (!f) continue;
+          extraConsonants[cKey] = monoOf(f.buffer);
+          hasExtraCons = true;
+        }
         setPrepared(prepareTandoku(
           monoOf(vowelFile.buffer),
           consonantFile ? monoOf(consonantFile.buffer) : undefined,
           settings,
           hasExtra ? extraSources : undefined,
+          hasExtraCons ? extraConsonants : undefined,
         ));
       } finally {
         setAnalyzing(false);
@@ -652,7 +735,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     }, 30);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vowelFile, consonantFile, extraVowelSourcesKey, settings.targetHz, settings.sourceHz, settings.flattenPitch]);
+  }, [vowelFile, consonantFile, extraVowelSourcesKey, extraConsonantSourcesKey, vowelSourceHzKey, settings.targetHz, settings.sourceHz, settings.flattenPitch]);
 
   /** Baked cells' audio, read from their rack files (mono, 44.1 kHz, bank gain divided out). */
   const bakedAudio = useMemo(() => {
@@ -765,6 +848,29 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setSelected(entry.alias);
     const r = renderCell(entry);
     if (r) void playSamples(r.samples, entry.alias);
+  };
+
+  const playVowelPreview = (vowelKey: string) => {
+    const entry = bankLanguage === 'ko'
+      ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === vowelKey)
+      : bankLanguage === 'en'
+        ? ENGLISH_PREVIEW_ENTRIES.find(e => !e.consonant && e.vowelKey === vowelKey)
+        : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === vowelKey);
+    if (!entry) return;
+    const key = `vsrc:${vowelKey}`;
+    if (playing === key) { stop(); return; }
+    const r = renderCell(entry);
+    if (r) void playSamples(r.samples, key);
+  };
+
+  const playConsonantPreview = (consonantKey: string, previewAlias?: string) => {
+    if (!previewAlias) return;
+    const entry = bankEntries.find(e => e.alias === previewAlias);
+    if (!entry) return;
+    const key = `csrc:${consonantKey}`;
+    if (playing === key) { stop(); return; }
+    const r = renderCell(entry);
+    if (r) void playSamples(r.samples, key);
   };
 
   const playRow = (row: string) => {
@@ -904,22 +1010,51 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             {vowelSourcesOpen && (
               <div className="space-y-2 pt-1">
                 <p className="text-[10px] font-bold leading-snug text-slate-400">{text.perVowelSourcesHint}</p>
-                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1 custom-scrollbar">
+                <div className="max-h-64 space-y-2 overflow-y-auto pr-1 custom-scrollbar">
                   {langAdapter.vowels.map(v => {
                     const currentId = activeVowelSourceIds[v.key] ?? '';
+                    const entryPrepared = prepared?.vowelSources?.[v.key];
+                    const manualHz = settings.vowelSourceHz?.[v.key] ?? null;
+                    const playKey = `vsrc:${v.key}`;
                     return (
-                      <label key={v.key} className="flex items-center gap-2">
-                        <span className="w-20 shrink-0 truncate text-[11px] font-black text-slate-600" title={v.label}>{v.label}</span>
-                        <select
-                          data-testid={`easy-vowel-source-${v.key}`}
-                          value={currentId}
-                          onChange={e => setVowelSource(v.key, e.target.value || null)}
-                          className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${currentId ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-white text-slate-600'}`}
-                        >
-                          <option value="">{text.useDefaultVowel}</option>
-                          {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-                        </select>
-                      </label>
+                      <div key={v.key} className="space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-20 shrink-0 truncate text-[11px] font-black text-slate-600" title={v.label}>{v.label}</span>
+                          <select
+                            data-testid={`easy-vowel-source-${v.key}`}
+                            value={currentId}
+                            onChange={e => setVowelSource(v.key, e.target.value || null)}
+                            className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${currentId ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-white text-slate-600'}`}
+                          >
+                            <option value="">{text.useDefaultVowel}</option>
+                            {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                          </select>
+                          <button
+                            type="button"
+                            data-testid={`easy-vowel-source-play-${v.key}`}
+                            title={text.quickPlay}
+                            disabled={!prepared}
+                            onClick={() => playVowelPreview(v.key)}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+                          >
+                            {playing === playKey ? <Square size={10} className="text-indigo-500" /> : <Play size={10} />}
+                          </button>
+                        </div>
+                        {currentId && (
+                          <div className="flex items-center gap-1.5 pl-2">
+                            <span className="shrink-0 text-[10px] font-bold text-slate-400">{text.vowelPitchLabel}</span>
+                            <select
+                              data-testid={`easy-vowel-pitch-${v.key}`}
+                              value={manualHz ?? ''}
+                              onChange={e => setVowelSourceHz(v.key, e.target.value ? Number(e.target.value) : null)}
+                              className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-600"
+                            >
+                              <option value="">{text.sourcePitchAuto(entryPrepared?.detectedF0 ?? null)}</option>
+                              {SOURCE_PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
+                            </select>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -944,6 +1079,71 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               {files.filter(f => f.id !== recipe.vowelSourceId).map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
           </label>
+
+          <div data-testid="easy-consonant-sources" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="easy-consonant-sources-toggle"
+                aria-expanded={consonantSourcesOpen}
+                onClick={() => setConsonantSourcesOpen(o => !o)}
+                className="flex items-center gap-1 text-[11px] font-black text-slate-600"
+              >
+                <ChevronDown size={13} className={`transition-transform ${consonantSourcesOpen ? '' : '-rotate-90'}`} />
+                {text.perConsonantSources}
+              </button>
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-black ${activeConsonantSourceCount > 0 ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'}`}>
+                {activeConsonantSourceCount}/{langAdapter.consonants.length}
+              </span>
+            </div>
+            {consonantSourcesOpen && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[10px] font-bold leading-snug text-slate-400">{text.perConsonantSourcesHint}</p>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1 custom-scrollbar">
+                  {langAdapter.consonants.map(c => {
+                    const currentId = activeConsonantSourceIds[c.key] ?? '';
+                    const playKey = `csrc:${c.key}`;
+                    return (
+                      <div key={c.key} className="flex items-center gap-1.5">
+                        <span className="w-16 shrink-0 truncate text-[11px] font-black text-slate-600" title={c.label}>{c.label}</span>
+                        <select
+                          data-testid={`easy-consonant-source-${c.key}`}
+                          value={currentId}
+                          onChange={e => setConsonantSource(c.key, e.target.value || null)}
+                          className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${currentId ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-white text-slate-600'}`}
+                        >
+                          <option value="">{text.useDefaultConsonant}</option>
+                          {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                        </select>
+                        {c.previewAlias && (
+                          <button
+                            type="button"
+                            data-testid={`easy-consonant-source-play-${c.key}`}
+                            title={text.quickPlay}
+                            disabled={!prepared}
+                            onClick={() => playConsonantPreview(c.key, c.previewAlias)}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+                          >
+                            {playing === playKey ? <Square size={10} className="text-indigo-500" /> : <Play size={10} />}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {activeConsonantSourceCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="easy-consonant-sources-reset"
+                    onClick={resetLanguageConsonantSources}
+                    className="flex items-center gap-1 text-[10px] font-black text-indigo-600"
+                  >
+                    <RotateCcw size={11} /> {text.resetConsonantSources}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.bankLanguage}</span>
@@ -1273,7 +1473,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                       consonantLabel: selectedEntry.label ? `${cellSpec.id}${coda ? ` ${text.batchim}` : ''}` : undefined,
                       vowel: selectedEntry.vowel ?? 'a',
                       spec: withBankConsonant(cellSpec, bankLengthFactor, bankLevelDb),
-                      noiseSourceId: recipe.consonantSourceId,
+                      noiseSourceId: resolveConsonantSourceId(recipeSourceMapping(recipe), coda ? coda.id : (cellSpec.id ?? selectedEntry.consonant)),
                       voiceSourceId: resolveVowelSourceId(recipeSourceMapping(recipe), selectedEntry.vowelKey ?? selectedEntry.korean ?? selectedEntry.vowel),
                       bankLengthFactor,
                       bankLevelDb,
@@ -1284,31 +1484,37 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <Wand2 size={12} /> {text.openAdvanced}
                 </button>
               )}
-              {!o.baked && selectedEntry.vowel && (!selectedEntry.formants || selectedEntry.korean) && prepared && onOpenInTract && (
+              {!o.baked && selectedEntry.vowel && (!selectedEntry.formants || selectedEntry.korean || (selectedEntry.vowelKey && selectedEntry.vowelKey in ENGLISH_VOWEL_SHAPES)) && prepared && onOpenInTract && (
                 <button
                   data-testid="easy-cell-open-tract"
                   onClick={() => {
                     const entry = selectedEntry;
                     const base = settings;
                     const korean = entry.korean;
-                    const key = korean ?? entry.vowel!;
-                    const bankShape = (korean ? base.koreanVowelTracts?.[korean] : base.vowelTracts?.[entry.vowel!]) ?? defaultCellTract(key, korean ? KOREAN_TRACT_SET : JAPANESE_TRACT_SET);
+                    const englishKey = entry.vowelKey && entry.vowelKey in ENGLISH_VOWEL_SHAPES ? (entry.vowelKey as EnglishVowel) : undefined;
+                    const vowelSet: 'ja' | 'ko' | 'en' = korean ? 'ko' : englishKey ? 'en' : 'ja';
+                    const key = korean ?? englishKey ?? entry.vowel!;
+                    const bankShape = (
+                      korean ? base.koreanVowelTracts?.[korean]
+                        : englishKey ? base.englishVowelTracts?.[englishKey]
+                          : base.vowelTracts?.[entry.vowel!]
+                    ) ?? defaultCellTract(key, tractSetFor(vowelSet));
                     onOpenInTract({
                       target: 'cell',
                       alias: entry.alias,
                       label: entry.label,
                       vowel: key,
-                      vowelSet: korean ? 'ko' : 'ja',
+                      vowelSet,
                       tract: o.tract ?? bankShape,
                       base: bankShape,
                       level: o.level ?? base.level,
-                      live: liveVowel(key, !!korean),
+                      live: liveVowel(key, vowelSet),
                       render: (tract, level) => {
-                        const { settings: base, prepared } = latestRef.current;
-                        if (!prepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
-                        const own = base.overrides[entry.alias] ?? {};
-                        const st = { ...base, overrides: { ...base.overrides, [entry.alias]: { ...own, tract, level } } };
-                        const r = renderTandokuEntry(prepared, entry, st);
+                        const { settings: curBase, prepared: curPrepared } = latestRef.current;
+                        if (!curPrepared) return { samples: new Float32Array(1), sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: 0 };
+                        const own = curBase.overrides[entry.alias] ?? {};
+                        const st = { ...curBase, overrides: { ...curBase.overrides, [entry.alias]: { ...own, tract, level } } };
+                        const r = renderTandokuEntry(curPrepared, entry, st);
                         const v = r.phonemes.find(ph => ph.kind === 'vowel');
                         return { samples: r.samples, sampleRate: UTAU_SAMPLE_RATE, vowelStartSec: (v?.start ?? 0) / UTAU_SAMPLE_RATE };
                       },
@@ -1350,32 +1556,55 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
-          {onOpenInTract && bankLanguage !== 'en' && (
+          {onOpenInTract && (
             <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
               <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
-              <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : 'grid-cols-5'}`}>
-                {(bankLanguage === 'ko' ? ['a', 'eo', 'o', 'u', 'eu', 'i', 'e'] : ['a', 'i', 'u', 'e', 'o']).map(v => {
-                  const kana = bankLanguage === 'ko'
-                    ? KOREAN_TANDOKU.find(e => !e.consonantSpec && !e.coda && e.alias === v)!.label!
-                    : JAPANESE_TANDOKU.find(e => !e.consonant && e.vowel === v)!.alias;
-                  const edited = !!(bankLanguage === 'ko' ? settings.koreanVowelTracts?.[v as 'a'] : settings.vowelTracts?.[v as 'a']);
+              <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : bankLanguage === 'en' ? 'grid-cols-4' : 'grid-cols-5'}`}>
+                {langAdapter.vowels.map(v => {
+                  const edited = !!(
+                    bankLanguage === 'ko'
+                      ? settings.koreanVowelTracts?.[v.key as 'a']
+                      : bankLanguage === 'en'
+                        ? settings.englishVowelTracts?.[v.key as EnglishVowel]
+                        : settings.vowelTracts?.[v.key as 'a']
+                  );
                   return (
                     <button
-                      key={v}
-                      data-testid={`easy-vowel-shape-${v}`}
+                      key={v.key}
+                      data-testid={`easy-vowel-shape-${v.key}`}
+                      title={v.label}
                       disabled={!prepared}
-                      onClick={() => openVowelInTract(v)}
+                      onClick={() => openVowelInTract(v.key)}
                       className={`rounded-lg border py-1.5 text-xs font-black disabled:opacity-40 ${edited ? 'border-orange-300 bg-orange-50 text-orange-700' : 'border-slate-300 bg-white text-slate-700'}`}
                     >
-                      {kana}{edited && <span className="block text-[9px]">{text.vowelShapeEdited}</span>}
+                      {v.shortLabel}{edited && <span className="block text-[9px]">{text.vowelShapeEdited}</span>}
                     </button>
                   );
                 })}
               </div>
               <p className="text-[10px] font-bold leading-snug text-slate-400">{text.vowelShapesHint}</p>
-              {(bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts) && Object.keys((bankLanguage === 'ko' ? settings.koreanVowelTracts : settings.vowelTracts)!).length > 0 && (
-                <button data-testid="easy-vowel-shapes-reset" onClick={() => setSettings(bankLanguage === 'ko' ? { koreanVowelTracts: undefined } : { vowelTracts: undefined })} className="flex items-center gap-1 text-[10px] font-black text-indigo-600"><RotateCcw size={11} /> {text.resetCell}</button>
-              )}
+              {(() => {
+                const activeShapes = bankLanguage === 'ko'
+                  ? settings.koreanVowelTracts
+                  : bankLanguage === 'en'
+                    ? settings.englishVowelTracts
+                    : settings.vowelTracts;
+                return activeShapes && Object.keys(activeShapes).length > 0 ? (
+                  <button
+                    data-testid="easy-vowel-shapes-reset"
+                    onClick={() => setSettings(
+                      bankLanguage === 'ko'
+                        ? { koreanVowelTracts: undefined }
+                        : bankLanguage === 'en'
+                          ? { englishVowelTracts: undefined }
+                          : { vowelTracts: undefined },
+                    )}
+                    className="flex items-center gap-1 text-[10px] font-black text-indigo-600"
+                  >
+                    <RotateCcw size={11} /> {text.resetCell}
+                  </button>
+                ) : null;
+              })()}
             </div>
           )}
           <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
