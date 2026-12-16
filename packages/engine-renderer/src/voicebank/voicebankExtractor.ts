@@ -104,9 +104,21 @@ function sliceVowelFromOto(pcm: Float32Array, entry: ParsedOtoEntry, isBareVowel
   const cutEndMs = otoCutoffEndMs(entry, fileMs);
   const startMs = isBareVowel
     ? Math.max(0, entry.offsetMs)
-    : Math.max(entry.offsetMs + entry.consonantMs, entry.offsetMs + entry.preutterMs + 20);
+    : Math.max(entry.offsetMs + entry.consonantMs, entry.offsetMs + entry.preutterMs + 15);
+
+  // Use the full stretch up to the oto cutoff; if the oto cutoff leaves a very short vowel (< 280 ms)
+  // while the WAV itself still rings cleanly past cutoff, extend up to the WAV's audible end (capped +1.2 s)
+  // so imported vowel loops aren't needlessly truncated into buzzy 80-120 ms snippets.
+  let endMs = cutEndMs;
+  if (endMs - startMs < 280) {
+    const fullAnalysis = analyzeSource(pcm, sr, { skipPitch: true });
+    const audibleEndMs = (fullAnalysis.end / sr) * 1000;
+    if (audibleEndMs > endMs + 20) {
+      endMs = Math.min(audibleEndMs, startMs + 1200);
+    }
+  }
   const s0 = Math.max(0, Math.min(pcm.length, Math.round((startMs / 1000) * sr)));
-  const s1 = Math.max(s0, Math.min(pcm.length, Math.round((cutEndMs / 1000) * sr)));
+  const s1 = Math.max(s0, Math.min(pcm.length, Math.round((endMs / 1000) * sr)));
 
   let slice: Float32Array;
   if (s1 - s0 >= Math.round(0.08 * sr)) {

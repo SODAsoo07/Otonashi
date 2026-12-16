@@ -29,6 +29,7 @@ import {
   pitchShiftFormantPreservingPcm,
   pitchShiftLengthPreservingPcm,
   powerSpectrum,
+  prepareDirectConsonantClip,
   prepareTandoku,
   prepareTandokuAsync,
   renderTandokuEntry,
@@ -171,9 +172,21 @@ async function main(): Promise<void> {
   {
     const plan = planVoicebankExpansion(jaExtracted, 'en', 'arpasing');
     check(!plan.canPreserveOriginalCv, 'cross-language expansion disables Preserve-CV mode automatically');
-    check(Object.keys(plan.mappedVowels).length === 16, `all 16 English vowels mapped from Japanese 5 vowels`);
-    check(Object.keys(plan.mappedConsonants).length >= 16 && plan.synthesizedConsonants.includes('th') && plan.synthesizedConsonants.includes('ng'),
-      `shared consonants mapped (${Object.keys(plan.mappedConsonants).length}), English-only consonants synthesized (${plan.synthesizedConsonants.join(', ')})`);
+    check(
+      Object.keys(plan.mappedVowels).length === 16
+      && plan.mappedVowels.er.derived === true
+      && plan.mappedVowels.ae.derived === true
+      && plan.mappedVowels.aa.direct === true,
+      'all 16 English vowels mapped (direct 5 + formant-warped monophthongs like ae/er)',
+    );
+    check(
+      Object.keys(plan.mappedConsonants).length === 25
+      && plan.mappedConsonants.th?.derived === true
+      && plan.mappedConsonants.ng?.derived === true
+      && plan.mappedConsonants.l?.derived === true
+      && plan.synthesizedConsonants.includes('q'),
+      `25 English consonants mapped (${Object.values(plan.mappedConsonants).filter(c => c.derived).length} derived from original ja consonants), only glottal q synthesized`,
+    );
 
     const extraVowels: ExtraVowelSources = Object.fromEntries(Object.entries(plan.mappedVowels).map(([k, m]) => [k, m.segment]));
     const extraCons: ExtraConsonantSources = Object.fromEntries(Object.entries(plan.mappedConsonants).map(([k, m]) => [k, m.segment]));
@@ -184,7 +197,7 @@ async function main(): Promise<void> {
     const bankTex = buildArpasingVoicebank(pTex, texSt);
     check(bankTex.check.errors === 0 && bankTex.oto.length === 1279, `ja -> en ARPAsing (texture mode): ${bankTex.oto.length} aliases, ${bankTex.check.errors} errors`);
 
-    // Direct clip mode
+    // Direct clip mode (including derived consonants like th and unmapped fallback)
     const clipSt: TandokuSettings = { ...DEFAULT_TANDOKU_SETTINGS, name: 'ja-to-en-clip', level: 3, consonantSourceMode: 'clip' };
     const pClip = prepareTandoku(plan.defaultVowel!, undefined, clipSt, extraVowels, extraCons);
     const kTex = renderTandokuEntry(pTex, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'k aa')!, texSt).samples;
@@ -192,7 +205,7 @@ async function main(): Promise<void> {
     const thTex = renderTandokuEntry(pTex, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'th aa')!, texSt).samples;
     const thClip = renderTandokuEntry(pClip, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'th aa')!, clipSt).samples;
     check(kTex.length !== kClip.length || kClip.some((v, i) => v !== kTex[i]), 'clip mode splices imported k consonant directly (distinct from texture mode)');
-    check(thTex.length === thClip.length && thClip.every((v, i) => v === thTex[i]), 'unmapped English-only consonant (th) falls back cleanly to Klatt synthesis in clip mode');
+    check(thTex.length !== thClip.length || thClip.some((v, i) => v !== thTex[i]), 'derived English consonant (th <- s) works in both texture and clip modes while keeping original source identity');
 
     const bankClip = buildArpasingVoicebank(pClip, clipSt);
     check(bankClip.check.errors === 0 && bankClip.oto.length === 1279, `ja -> en ARPAsing (clip mode): ${bankClip.oto.length} aliases, ${bankClip.check.errors} errors`);
@@ -201,7 +214,14 @@ async function main(): Promise<void> {
   console.log('5. Japanese CV -> Korean CV & Korean CV -> Japanese/English expansion');
   {
     const jaToKo = planVoicebankExpansion(jaExtracted, 'ko', 'tandoku');
-    check(Object.keys(jaToKo.mappedVowels).length === 7, 'ja -> ko maps all 7 Korean monophthongs (direct 5 + formant-reshaped eo/eu)');
+    check(
+      Object.keys(jaToKo.mappedVowels).length === 7
+      && jaToKo.mappedVowels.eo.derived === true
+      && jaToKo.mappedVowels.eu.derived === true
+      && jaToKo.mappedConsonants['ㄲ']?.derived === true
+      && jaToKo.mappedConsonants['ㅋ']?.derived === true,
+      'ja -> ko derives missing Korean vowels (eo/eu formant-warped) and tense/aspirated consonants (ㄲ/ㅋ)',
+    );
     const koV: ExtraVowelSources = Object.fromEntries(Object.entries(jaToKo.mappedVowels).map(([k, m]) => [k, m.segment]));
     const koC: ExtraConsonantSources = Object.fromEntries(Object.entries(jaToKo.mappedConsonants).map(([k, m]) => [k, m.segment]));
     const koSt: TandokuSettings = { ...DEFAULT_TANDOKU_SETTINGS, name: 'ja-to-ko', level: 3 };
@@ -303,6 +323,39 @@ async function main(): Promise<void> {
     check(
       dedupAsync !== null && progressCalls.length === 1 && progressCalls[0][0] === 1 && progressCalls[0][1] === 1,
       'prepareTandokuAsync deduplicates shared source buffers (1 unique analysis step instead of 4)',
+    );
+
+    // Verify clip mode enhancements: (a) consonantLength scales clip, (b) Korean batchim stays synthesized, (c) sonorant clip pitch-matches targetHz
+    const kShort = renderTandokuEntry(pEn, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'k aa')!, { ...clipSt, consonantLength: 0.7 }).samples;
+    const kLong = renderTandokuEntry(pEn, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'k aa')!, { ...clipSt, consonantLength: 1.6 }).samples;
+    check(
+      kLong.length > kShort.length + 1200,
+      `clip mode obeys consonantLength scaling (0.7x=${kShort.length} vs 1.6x=${kLong.length} samples)`,
+    );
+
+    const koPlan = planVoicebankExpansion(jaExtracted, 'ko', 'tandoku');
+    const koV: ExtraVowelSources = Object.fromEntries(Object.entries(koPlan.mappedVowels).map(([k, m]) => [k, m.segment]));
+    const koC: ExtraConsonantSources = Object.fromEntries(Object.entries(koPlan.mappedConsonants).map(([k, m]) => [k, m.segment]));
+    const pKoClip = prepareTandoku(koPlan.defaultVowel!, undefined, { ...DEFAULT_TANDOKU_SETTINGS, consonantSourceMode: 'clip' }, koV, koC);
+    const batchimN = KOREAN_TANDOKU.find(e => e.alias === 'a n')!;
+    const bTex = renderTandokuEntry(pKoClip, batchimN, { ...DEFAULT_TANDOKU_SETTINGS, consonantSourceMode: 'texture' });
+    const bClip = renderTandokuEntry(pKoClip, batchimN, { ...DEFAULT_TANDOKU_SETTINGS, consonantSourceMode: 'clip' });
+    check(
+      bClip.samples.length === bTex.samples.length,
+      `Korean sustained batchim "a n" keeps full synthesized coda duration in clip mode (${bClip.samples.length} samples)`,
+    );
+
+    // Pitched 196 Hz sonorant clip should pitch-match to 261.63 Hz
+    const sonorant = new Float32Array(Math.round(44100 * 0.16));
+    for (let i = 0; i < sonorant.length; i++) {
+      const t = i / 44100;
+      sonorant[i] = 0.25 * (Math.sin(2 * Math.PI * 196 * t) + 0.4 * Math.sin(2 * Math.PI * 392 * t));
+    }
+    const pitchedSonorant = prepareDirectConsonantClip(sonorant, -24, 261.63);
+    const sonorantF0 = analyzeSource(pitchedSonorant, 44100).f0 ?? 0;
+    check(
+      Math.abs(sonorantF0 - 261.63) < 12,
+      `voiced sonorant clip pitch-matches from 196 Hz to targetHz (${sonorantF0.toFixed(1)} Hz)`,
     );
   }
 

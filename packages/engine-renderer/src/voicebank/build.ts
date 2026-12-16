@@ -340,7 +340,7 @@ export function tandokuLine(entry: TandokuEntry, settings: TandokuSettings): Pho
   }
   if (entry.consonant) {
     const spec = cellConsonantSpec(entry, o);
-    line.push({ kind: 'consonant', id: entry.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, o.level ?? settings.level)) });
+    line.push({ kind: 'consonant', id: entry.consonant, spec: spec && scaleConsonantBody(spec, consonantLengthFactor(settings, o.level ?? settings.level)), clipScale: o.consonantScale });
   }
   line.push(entry.vowel ? { kind: 'vowel', vowel: entry.vowel, vowelKey, ms: vowelMs, tract: o.tract, formants: entry.formants, glide: entry.glide, offGlide: entry.offGlide, korean: entry.korean } : { kind: 'moraic-nasal', ms: vowelMs });
   line.push({ kind: 'rest', ms: settings.tailMs });
@@ -372,6 +372,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     consonantNoises: prepared.consonantNoises,
     consonantClips: prepared.consonantClips,
     consonantSourceMode: settings.consonantSourceMode,
+    consonantClipScale: consonantLengthFactor(settings, o.level ?? settings.level),
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
     material: settings.material,

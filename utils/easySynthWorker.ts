@@ -1,5 +1,6 @@
 import {
   prepareTandokuAsync,
+  renderTandokuEntry,
   type MonoSource,
   type PreparedTandoku,
   type TandokuSettings,
@@ -12,9 +13,11 @@ import {
   type BuiltBankLine,
   type UnifiedVoicebankBuild,
 } from '../packages/engine-renderer/src/voicebank/formatAdapter';
+import type { TandokuEntry } from '../packages/engine-renderer/src/voicebank/japanese';
 import type { EasyFormatId, VoicebankLanguageId } from '../packages/engine-renderer/src/voicebank/languageAdapter';
 import type { ExtraConsonantSources, ExtraVowelSources } from '../packages/engine-renderer/src/voicebank/sourceManager';
 import { renderTestPhrase } from '../packages/engine-renderer/src/voicebank/testPhrase';
+import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../packages/engine-renderer/src/utauPcm';
 import {
   extractVoicebankSources,
   type ExtractedVoicebank,
@@ -58,6 +61,15 @@ export type EasyWorkerRequest =
       language: VoicebankLanguageId;
     }
   | {
+      type: 'renderRow';
+      jobId: number;
+      prepared: PreparedTandoku;
+      entries: TandokuEntry[];
+      settings: TandokuSettings;
+      baked?: Record<string, BakedEntry>;
+      gain?: number;
+    }
+  | {
       type: 'extractVoicebank';
       jobId: number;
       options: ExtractVoicebankOptions;
@@ -74,6 +86,7 @@ export type EasyWorkerResponse =
   | { type: 'cancelled'; jobId: number }
   | { type: 'files'; jobId: number; files: Array<{ path: string; buffer: ArrayBuffer }> }
   | { type: 'testPhrase'; jobId: number; samples: Float32Array; sampleRate: number; lyrics: string; durationSec: number }
+  | { type: 'rowAudio'; jobId: number; samples: Float32Array }
   | { type: 'extractedVoicebank'; jobId: number; extracted: ExtractedVoicebank }
   | { type: 'error'; jobId: number; message: string };
 
@@ -212,6 +225,32 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
         },
         [rendered.samples.buffer],
       );
+      return;
+    }
+
+    if (req.type === 'renderRow') {
+      const trimmed: Float32Array[] = [];
+      for (const entry of req.entries) {
+        if (signal.cancelled) {
+          post({ type: 'cancelled', jobId });
+          return;
+        }
+        const r = renderTandokuEntry(req.prepared, entry, req.settings, req.baked?.[entry.alias]);
+        const g = req.gain ?? gainForPeak(peakOf(r.samples), -1);
+        for (let i = 0; i < r.samples.length; i++) r.samples[i] *= g;
+        const start = Math.max(0, Math.round(((req.settings.leadMs - 10) / 1000) * UTAU_SAMPLE_RATE));
+        const end = r.samples.length - Math.round((req.settings.tailMs / 1000) * UTAU_SAMPLE_RATE);
+        trimmed.push(r.samples.subarray(start, Math.max(start, end)));
+      }
+      const gap = Math.round(0.06 * UTAU_SAMPLE_RATE);
+      const total = trimmed.reduce((a, x) => a + x.length + gap, 0);
+      const out = new Float32Array(Math.max(1, total));
+      let at = 0;
+      for (const x of trimmed) {
+        out.set(x, at);
+        at += x.length + gap;
+      }
+      post({ type: 'rowAudio', jobId, samples: out }, [out.buffer]);
       return;
     }
 

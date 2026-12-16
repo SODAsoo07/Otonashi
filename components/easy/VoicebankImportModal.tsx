@@ -20,7 +20,7 @@ export interface RegisteredAudioInput {
 interface VoicebankImportModalProps {
   audioContext: AudioContext;
   recipe: EasyRecipe;
-  onRegisterAudioBuffers: (items: RegisteredAudioInput[]) => string[];
+  onRegisterAudioBuffers: (items: RegisteredAudioInput[], replacedFileIds?: string[]) => string[];
   onApply: (nextRecipe: EasyRecipe) => void;
   onClose: () => void;
 }
@@ -35,7 +35,7 @@ const MODAL_TEXT = {
     noOto: 'oto.ini 파일을 찾지 못했습니다. UTAU 음원 ZIP 또는 폴더를 선택해 주세요.',
     detected: '감지된 원본 음원',
     languages: { ja: '일본어', ko: '한국어', en: '영어' } as Record<VoicebankLanguageId, string>,
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': '한국어 CVVC (베타)', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
     subbank: '기준 음계 / 폴더',
     rootFolder: '(루트 폴더)',
     sourceOptions: '추출할 소스',
@@ -64,7 +64,7 @@ const MODAL_TEXT = {
     noOto: 'No oto.ini found. Please select a valid UTAU voicebank ZIP or folder.',
     detected: 'Detected source voicebank',
     languages: { ja: 'Japanese', ko: 'Korean', en: 'English' } as Record<VoicebankLanguageId, string>,
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'Korean CVVC (Beta)', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
     subbank: 'Subbank / pitch folder',
     rootFolder: '(Root folder)',
     sourceOptions: 'Sources to import',
@@ -93,7 +93,7 @@ const MODAL_TEXT = {
     noOto: 'oto.ini が見つかりませんでした。UTAU 音源の ZIP またはフォルダを選択してください。',
     detected: '検出された元音源',
     languages: { ja: '日本語', ko: '韓国語', en: '英語' } as Record<VoicebankLanguageId, string>,
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': '韓国語 CVVC (ベータ)', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyFormatId, string>,
     subbank: '基準音階 / フォルダ',
     rootFolder: '(ルートフォルダ)',
     sourceOptions: '抽出するソース',
@@ -483,8 +483,9 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
     if (importVowels) {
       for (const targetKey of Object.keys(plan.mappedVowels)) {
         const mapped = plan.mappedVowels[targetKey];
+        const label = mapped.derived ? `${targetKey}_from_${mapped.sourceKey}` : mapped.sourceKey;
         vowelIdxMap[targetKey] = addBuf(
-          `${bankPrefix}_v_${mapped.sourceKey}.wav`,
+          `${bankPrefix}_v_${label}.wav`,
           mapped.segment.samples,
           mapped.segment.sampleRate,
         );
@@ -495,8 +496,9 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
     if (importConsonants) {
       for (const targetKey of Object.keys(plan.mappedConsonants)) {
         const mapped = plan.mappedConsonants[targetKey];
+        const label = mapped.derived ? `${targetKey}_from_${mapped.sourceKey}` : mapped.sourceKey;
         consIdxMap[targetKey] = addBuf(
-          `${bankPrefix}_c_${mapped.sourceKey}.wav`,
+          `${bankPrefix}_c_${label}.wav`,
           mapped.segment.samples,
           mapped.segment.sampleRate,
         );
@@ -512,7 +514,27 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
       }
     }
 
-    const ids = toRegister.length > 0 ? onRegisterAudioBuffers(toRegister) : [];
+    // Collect file IDs from the previous recipe that this import is replacing so orphaned imported WAVs don't pile up.
+    const replacedSet = new Set<string>();
+    if (importVowels) {
+      if (recipe.vowelSourceId) replacedSet.add(recipe.vowelSourceId);
+      for (const id of Object.values(recipe.vowelSources ?? {}) as Array<string | null>) {
+        if (id) replacedSet.add(id);
+      }
+    }
+    if (importConsonants) {
+      for (const id of Object.values(recipe.consonantSources ?? {}) as Array<string | null>) {
+        if (id) replacedSet.add(id);
+      }
+    }
+    for (const alias of Object.keys(recipe.settings.overrides)) {
+      const ov = recipe.settings.overrides[alias];
+      if (ov?.baked?.fileId) replacedSet.add(ov.baked.fileId);
+    }
+
+    const ids = toRegister.length > 0
+      ? onRegisterAudioBuffers(toRegister, replacedSet.size > 0 ? [...replacedSet] : undefined)
+      : [];
 
     const nextVowelSources: Record<string, string | null> = importVowels
       ? Object.fromEntries(Object.entries(vowelIdxMap).map(([k, i]) => [k, ids[i]]))
@@ -521,7 +543,14 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
       ? Object.fromEntries(Object.entries(consIdxMap).map(([k, i]) => [k, ids[i]]))
       : { ...(recipe.consonantSources ?? {}) };
 
-    const nextOverrides = { ...recipe.settings.overrides };
+    // Clear any stale baked CV overrides from a previous bank before applying the newly imported bank.
+    const nextOverrides: typeof recipe.settings.overrides = {};
+    for (const alias of Object.keys(recipe.settings.overrides)) {
+      const ov = recipe.settings.overrides[alias];
+      if (!ov) continue;
+      const { baked: _prevBaked, ...rest } = ov;
+      if (Object.keys(rest).length > 0) nextOverrides[alias] = rest;
+    }
     if (preserveOriginalCv && plan.canPreserveOriginalCv) {
       for (const [alias, b] of Object.entries(bakedIdxMap)) {
         nextOverrides[alias] = {

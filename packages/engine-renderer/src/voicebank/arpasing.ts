@@ -321,6 +321,7 @@ export function renderArpasingLine(
     consonantNoises: prepared.consonantNoises,
     consonantClips: prepared.consonantClips,
     consonantSourceMode: settings.consonantSourceMode,
+    consonantClipScale: consonantLengthFactor(settings, settings.level),
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,
@@ -528,11 +529,11 @@ export function englishVowelReferences(
   const offglide: Partial<Record<EnglishVowel, Float32Array>> = {};
   const vowelSources = toPreparedVowelSourceMap(prepared);
 
-  const renderRef = (vId: EnglishVowel, formants: typeof ENGLISH_VOWELS[EnglishVowel]['formants'], withTract: boolean) => {
+  const renderRef = (vId: EnglishVowel, formants: typeof ENGLISH_VOWELS[EnglishVowel]['formants'], withTract: boolean, sourceKey: EnglishVowel = vId) => {
     const def = ENGLISH_VOWELS[vId];
     const r = renderPhonemeSequence([
       { kind: 'rest', ms: 50 },
-      { kind: 'vowel', vowel: def.nearestJa, vowelKey: def.id, ms: 1500, formants, tract: withTract ? settings.overrides[vId]?.tract : undefined },
+      { kind: 'vowel', vowel: def.nearestJa, vowelKey: sourceKey, ms: 1500, formants, tract: withTract ? settings.overrides[vId]?.tract : undefined },
       { kind: 'rest', ms: 50 },
     ], {
       vowelSource: prepared.vowelSource,
@@ -551,12 +552,22 @@ export function englishVowelReferences(
     return part;
   };
 
+  const offGlideSourceKeys: Partial<Record<EnglishVowel, EnglishVowel>> = {
+    ay: 'iy',
+    ey: 'iy',
+    oy: 'iy',
+    aw: 'uw',
+    ow: 'uw',
+  };
+
   for (const v of ENGLISH_VOWEL_LIST) {
     const hasCustomTract = Boolean(settings.englishVowelTracts?.[v.id] || settings.overrides[v.id]?.tract);
     nucleus[v.id] = renderRef(v.id, v.formants, true);
     if (v.offGlide) {
       // If a diphthong has a custom tract shape, its moving tract governs the entire vowel.
-      offglide[v.id] = hasCustomTract ? nucleus[v.id] : renderRef(v.id, v.offGlide, false);
+      const ogKey = offGlideSourceKeys[v.id];
+      const refSourceKey = ogKey && vowelSources?.[ogKey] ? ogKey : v.id;
+      offglide[v.id] = hasCustomTract ? nucleus[v.id] : renderRef(v.id, v.offGlide, false, refSourceKey);
     }
   }
   return { nucleus, offglide };

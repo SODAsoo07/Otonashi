@@ -15,6 +15,7 @@ export * from './languageAdapter.js';
 export * from './loudness.js';
 export * from './oto.js';
 export * from './otoParser.js';
+export * from './phonemeTransform.js';
 export * from './sequence.js';
 export * from './sjis.js';
 export * from './sourceManager.js';

@@ -248,6 +248,7 @@ const AppContent: React.FC = () => {
         sidebarWidth: 256,
     });
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const importedVoicebankIdsRef = useRef<Set<string>>(new Set());
     const autosaveTimerRef = useRef<number | null>(null);
     const autosaveInFlightRef = useRef(false);
     const autosaveQueuedRef = useRef(false);
@@ -445,6 +446,7 @@ const AppContent: React.FC = () => {
         // Cancel any in-flight autosave from the previous project and avoid immediate redundant re-save.
         autosaveEpochRef.current += 1;
         setProjectImportSeq(seq => seq + 1);
+        importedVoicebankIdsRef.current.clear();
         // Clear any open easy-mode -> advanced-tab hand-off edits from the previous project.
         setBakeRequest(null);
         setConsonantEditRequest(null);
@@ -1251,13 +1253,41 @@ const AppContent: React.FC = () => {
                             recipe={easyRecipe}
                             onRecipeChange={setEasyRecipe}
                             onUploadFiles={uploaded => handleFileUpload(uploaded)}
-                            onRegisterAudioBuffers={items => {
+                            onRegisterAudioBuffers={(items, replacedFileIds) => {
                                 const created: AudioFile[] = items.map(item => {
                                     const buffer = audioContext.createBuffer(1, Math.max(1, item.samples.length), item.sampleRate);
                                     buffer.copyToChannel(item.samples, 0);
                                     return { id: Math.random().toString(36).substr(2, 9), name: item.name, buffer };
                                 });
-                                setFiles(prev => [...prev, ...created]);
+
+                                // Safely prune orphaned WAVs from a previous UTAU import while preserving any
+                                // manually uploaded user files or files still referenced by advanced tabs.
+                                const pruneIds = new Set<string>();
+                                if (replacedFileIds && replacedFileIds.length > 0) {
+                                    const advSnapshot = collectAdvancedTabsState();
+                                    const advJson = advSnapshot ? JSON.stringify(advSnapshot) : '';
+                                    const fileById = new Map<string, AudioFile>(files.map(f => [f.id, f]));
+                                    for (const oldId of replacedFileIds) {
+                                        const oldFile = fileById.get(oldId);
+                                        if (!oldFile) continue;
+                                        const isImportedName = /_(?:v|c|cv)_.+\.wav$/i.test(oldFile.name);
+                                        const wasAutoImported = importedVoicebankIdsRef.current.has(oldId) || isImportedName;
+                                        if (!wasAutoImported) continue;
+                                        if (advJson && advJson.includes(oldId)) continue;
+                                        if (bakeRequest?.fileId === oldId) continue;
+                                        pruneIds.add(oldId);
+                                        importedVoicebankIdsRef.current.delete(oldId);
+                                    }
+                                }
+                                for (const f of created) importedVoicebankIdsRef.current.add(f.id);
+
+                                setFiles(prev => {
+                                    const kept = pruneIds.size > 0 ? prev.filter(f => !pruneIds.has(f.id)) : prev;
+                                    return [...kept, ...created];
+                                });
+                                if (activeFileId && pruneIds.has(activeFileId)) {
+                                    setActiveFileId(created[0]?.id ?? null);
+                                }
                                 setFileCounter(prev => prev + created.length);
                                 return created.map(f => f.id);
                             }}

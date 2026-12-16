@@ -2,6 +2,7 @@ import { findConsonantPreset } from '../consonant/presets.js';
 import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
+import { wsolaStretch } from '../pitchShift.js';
 import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
@@ -18,7 +19,7 @@ export type Phoneme =
    * `clip`: a recorded consonant (at the source's rate, level already set) used as is instead of
    * a rendered spec; `joinMs`: its crossfade into the following vowel (default the usual 5 ms).
    */
-  | { kind: 'consonant'; id: string; spec?: ConsonantSpec; clip?: Float32Array; joinMs?: number }
+  | { kind: 'consonant'; id: string; spec?: ConsonantSpec; clip?: Float32Array; joinMs?: number; clipScale?: number }
   /** `tract`: the vowel as edited in the tract tab (keyframe ms from the vowel's start). */
   /**
    * `formants`: the vowel's own (another language's vowel; tract edits then don't apply unless mapped);
@@ -63,6 +64,8 @@ export interface SequenceContext {
   consonantClips?: Record<string, Float32Array>;
   /** How per-consonant WAV sources are applied: 'texture' (Klatt shaping, default) or 'clip' (direct splice). */
   consonantSourceMode?: 'texture' | 'clip';
+  /** Length multiplier applied to direct consonant clips in 'clip' mode (default 1). */
+  consonantClipScale?: number;
   /** Without one: noise coloured like the vowel source (see materialTintedNoise), started per seed. */
   materialNoise?: Float32Array;
   /** Vowel formant strength 0..5 (see renderVowel). */
@@ -223,11 +226,29 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const cLevelDb = (adjKey && ctx.consonantLevelDbByVowel?.[adjKey] !== undefined)
         ? ctx.consonantLevelDbByVowel[adjKey]
         : (ctx.consonantLevelDb ?? 0);
-      const directClip = ctx.consonantSourceMode === 'clip'
+      const isStrictCoda = !next || next.kind === 'rest';
+      const specTotalMs = spec.segments.reduce((acc, seg) => acc + seg.durationMs, 0);
+      // Unreleased stop codas (e.g. Korean batchim ㄱ/ㄷ/ㅂ) and long sustained codas (ㄴ/ㅁ/ㅇ/ㄹ)
+      // stay on synthesis so onset bursts never leak into unreleased codas and held murmurs keep full length.
+      const isUnreleasedCoda = spec.segments.length > 0 && spec.segments.every(seg => seg.kind === 'closure');
+      const isLongSustainedCoda = isStrictCoda && specTotalMs > 260;
+      const directClip = ctx.consonantSourceMode === 'clip' && !isUnreleasedCoda && !isLongSustainedCoda
         ? (ctx.consonantClips?.[spec.id] ?? ctx.consonantClips?.[ph.id])
         : undefined;
       if (directClip && directClip.length > 0) {
-        const x = directClip.slice();
+        const clipScale = Math.max(0.5, Math.min(2.0, (ctx.consonantClipScale ?? 1) * (ph.clipScale ?? 1)));
+        let x: Float32Array;
+        if (Math.abs(clipScale - 1) > 0.03 && directClip.length >= Math.round(sr * 0.025)) {
+          x = wsolaStretch(directClip, sr, clipScale);
+          const edgeFade = Math.min(Math.round(sr * 0.003), Math.floor(x.length / 4));
+          for (let i = 0; i < edgeFade; i++) {
+            const w = i / edgeFade;
+            x[i] *= w;
+            x[x.length - 1 - i] *= w;
+          }
+        } else {
+          x = directClip.slice();
+        }
         const g = Math.pow(10, Math.max(-12, Math.min(12, cLevelDb)) / 20);
         if (Math.abs(g - 1) > 1e-4) for (let i = 0; i < x.length; i++) x[i] *= g;
         const prevCons = prev?.kind === 'consonant';
@@ -307,6 +328,10 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
     const fromFormants = ph.glide ? scaleF(ph.glide) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : prev?.kind === 'moraic-nasal' ? scaleF(NASAL_FORMANTS) : undefined;
     const startGlideMs = ph.glide ? GLIDE_MS : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
+    const diphthongOffKey = ph.offGlide && ph.vowelKey
+      ? ({ ay: 'iy', aw: 'uw', oy: 'iy', ey: 'iy', ow: 'uw' } as Record<string, string>)[ph.vowelKey]
+      : undefined;
+    const toSource = diphthongOffKey ? ctx.vowelSources?.[diphthongOffKey] : undefined;
     const samples = renderVowel(vSrc, {
       durationMs: ph.ms + (afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0),
       formants: scaleF(ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel]),
@@ -316,6 +341,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       locusF3: locus?.f3 ? locus.f3 * fs : undefined,
       fromFormants,
       toFormants: ph.offGlide ? scaleF(ph.offGlide) : undefined,
+      toSource,
       transitionMs: startGlideMs !== undefined ? startGlideMs * (ctx.transitionScale ?? 1) : undefined,
       endLocusF2: endLocus ? endLocus.f2 * fs : undefined,
       endLocusF3: endLocus?.f3 ? endLocus.f3 * fs : undefined,

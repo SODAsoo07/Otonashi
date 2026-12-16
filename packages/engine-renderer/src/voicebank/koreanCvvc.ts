@@ -1,6 +1,6 @@
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import {
-  cellConsonantSpec, consonantLevelDb, consonantLevelDbByVowel, renderSliced,
+  cellConsonantSpec, consonantLengthFactor, consonantLevelDb, consonantLevelDbByVowel, renderSliced,
   renderTandokuEntry, voicebankFilesAsync,
   type BuildOptions, type PreparedTandoku, type RenderedEntry, type TandokuSettings,
 } from './build.js';
@@ -204,7 +204,7 @@ export async function buildKoreanCvvcVoicebankAsync(
   if (!renderedCv) return null;
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
-      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, consonantClipScale: consonantLengthFactor(settings, settings.level), materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),

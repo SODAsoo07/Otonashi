@@ -1,5 +1,5 @@
 import { fft } from '../fft.js';
-import { detectFundamentalPitch } from '../pitch.js';
+import { detectFundamentalPitch, detectYinPitch } from '../pitch.js';
 
 /**
  * Step 1 of the easy-mode pipeline: find where a found sound starts, where its attack settles,
@@ -81,14 +81,44 @@ export function analyzeSource(
     bestStart = searchFrom;
     bestLen = Math.max(1, last - searchFrom + 1);
   }
+  // If the strict +-6 dB window is too short (< 220 ms) on a decaying clip (common in imported UTAU vowels),
+  // widen the lower bound to -9 dB (which flattenEnvelope easily evens out) to avoid ultra-short buzzy loops.
+  const minPreferredFrames = Math.round(220 / FRAME_MS);
+  if (bestLen < minPreferredFrames && last - searchFrom + 1 > bestLen) {
+    const wideLo = median * Math.pow(10, -9 / 20);
+    let wStart = bestStart;
+    let wLen = bestLen;
+    let rStart = -1;
+    for (let k = searchFrom; k <= last + 1; k++) {
+      const inside = k <= last && rms[k] >= wideLo && rms[k] <= hi;
+      if (inside && rStart < 0) rStart = k;
+      if (!inside && rStart >= 0) {
+        if (k - rStart > wLen) {
+          wLen = k - rStart;
+          wStart = rStart;
+        }
+        rStart = -1;
+      }
+    }
+    bestStart = wStart;
+    bestLen = wLen;
+  }
 
   const stableStart = bestStart * hop;
   const stableEnd = Math.min(samples.length, (bestStart + bestLen) * hop);
   const steady = samples.subarray(stableStart, stableEnd);
   let f0: number | null = null;
   if (!options.skipPitch && steady.length > sampleRate * 0.04) {
-    const raw = detectFundamentalPitch(steady, sampleRate);
-    f0 = raw !== null && raw >= 50 && raw <= 1200 ? raw : detectNormalizedAutocorrPitch(steady, sampleRate);
+    // Primary detector: multi-frame YIN (amplitude-invariant, octave-error-resistant).
+    const yin = detectYinPitch(steady, sampleRate);
+    if (yin !== null) {
+      // If the legacy AMDF detector agrees with YIN within 0.5% (~8 cents), keep its exact value
+      // so existing recipes stay reproducible while quiet/vibrato/octave-prone sources use YIN.
+      const legacy = detectFundamentalPitch(steady, sampleRate);
+      f0 = legacy !== null && Math.abs(legacy - yin) / yin < 0.005 ? legacy : yin;
+    } else {
+      f0 = detectNormalizedAutocorrPitch(steady, sampleRate);
+    }
   }
 
   return {

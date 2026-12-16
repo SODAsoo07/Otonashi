@@ -13,6 +13,7 @@ import {
 import { ENGLISH_CONSONANTS, ENGLISH_VOWELS, type EnglishConsonant, type EnglishVowel } from './english.js';
 import { KOREAN_ONSET_LIST, KOREAN_VOWEL_FORMANTS, koreanVowelFields, type KoreanVowel } from './korean.js';
 import type { VoicebankLanguageId } from './languageAdapter.js';
+import { aWeightedOffsetDb } from './loudness.js';
 import { renderPhonemeSequence, type Phoneme } from './sequence.js';
 import { toMaterialNoiseMap } from './sourceManager.js';
 import type { PreparedVowelSource } from './vowel.js';
@@ -268,7 +269,7 @@ export function renderTestPhrase(
   const cLevelDb = consonantLevelDb(prepared, settings, settings.level);
   const cLevelByVowel = consonantLevelDbByVowel(prepared, settings, settings.level);
 
-  const placed: Array<{ startSample: number; samples: Float32Array }> = [];
+  const placed: Array<{ startSample: number; samples: Float32Array; perceivedDb: number | null }> = [];
   let beatCursorMs = 220; // Room for initial pre-utterance consonant
 
   // Center the 9-semitone melody span (-4..+5 st) around the bank's base pitch (targetHz) so pitch
@@ -279,9 +280,13 @@ export function renderTestPhrase(
     const noteSemitones = note.semitones + MELODY_CENTER_OFFSET;
     // Only pitch-shift the specific vowel source(s) actually sung by this note (avoids shifting unused vowels).
     const usedVowelKeys = new Set<string>();
+    const DIPHTHONG_OFF: Record<string, string> = { ay: 'iy', aw: 'uw', oy: 'iy', ey: 'iy', ow: 'uw' };
     for (const ph of note.phonemes) {
       if (ph.kind === 'vowel') {
-        if (ph.vowelKey) usedVowelKeys.add(ph.vowelKey);
+        if (ph.vowelKey) {
+          usedVowelKeys.add(ph.vowelKey);
+          if (ph.offGlide && DIPHTHONG_OFF[ph.vowelKey]) usedVowelKeys.add(DIPHTHONG_OFF[ph.vowelKey]);
+        }
         if (ph.korean) usedVowelKeys.add(ph.korean);
         if (ph.vowel) usedVowelKeys.add(ph.vowel);
       }
@@ -326,6 +331,7 @@ export function renderTestPhrase(
       consonantNoises: prepared.consonantNoises,
       consonantClips: prepared.consonantClips,
       consonantSourceMode: settings.consonantSourceMode,
+      consonantClipScale: consonantLengthFactor(settings, settings.level),
       materialNoise: prepared.materialNoise,
       level: settings.level,
       material: settings.material,
@@ -341,12 +347,36 @@ export function renderTestPhrase(
     });
 
     const vowel = r.phonemes.find(ph => ph.kind === 'vowel' || ph.kind === 'moraic-nasal');
+    let perceivedDb: number | null = null;
+    if (vowel && vowel.end - vowel.start >= 512) {
+      const margin = Math.min(Math.round(0.04 * sr), Math.floor((vowel.end - vowel.start) / 4));
+      const vPart = r.samples.subarray(vowel.start + margin, vowel.end - margin);
+      let sq = 0;
+      for (let i = 0; i < vPart.length; i++) sq += vPart[i] * vPart[i];
+      const rmsDb = 10 * Math.log10(sq / Math.max(1, vPart.length) + 1e-20);
+      perceivedDb = rmsDb + aWeightedOffsetDb(vPart, sr);
+    }
     const preutterSamples = vowel ? vowel.start : 0;
     const beatSample = Math.round((beatCursorMs / 1000) * sr);
     const startSample = Math.max(0, beatSample - preutterSamples);
-    placed.push({ startSample, samples: r.samples });
+    placed.push({ startSample, samples: r.samples, perceivedDb });
     beatCursorMs += note.beats * BEAT_MS;
   });
+
+  // Match every sung note's steady vowel to the phrase's median A-weighted perceived loudness
+  // (clamped +-8 dB) so melody pitch shifts and mixed per-vowel sources sing evenly.
+  const measured = placed.map(p => p.perceivedDb).filter((v): v is number => v !== null).sort((a, b) => a - b);
+  if (measured.length > 0) {
+    const medianDb = measured[measured.length >> 1];
+    for (const p of placed) {
+      if (p.perceivedDb === null) continue;
+      const trimDb = Math.max(-8, Math.min(8, medianDb - p.perceivedDb));
+      if (Math.abs(trimDb) > 0.2) {
+        const g = Math.pow(10, trimDb / 20);
+        for (let i = 0; i < p.samples.length; i++) p.samples[i] *= g;
+      }
+    }
+  }
 
   // Trim any overlap where a previous note's tail runs deep into the next note (keep a clean 20 ms crossfade).
   const xfade = Math.round(0.02 * sr);

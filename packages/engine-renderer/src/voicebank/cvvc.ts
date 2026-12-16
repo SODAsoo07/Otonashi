@@ -247,6 +247,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     consonantNoises: prepared.consonantNoises,
     consonantClips: prepared.consonantClips,
     consonantSourceMode: settings.consonantSourceMode,
+    consonantClipScale: consonantLengthFactor(settings, settings.level),
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,

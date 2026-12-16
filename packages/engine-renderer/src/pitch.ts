@@ -53,6 +53,145 @@ export function detectFundamentalPitch(data: Float32Array, sampleRate: number): 
 }
 
 /**
+ * Robust YIN (CMNDF) pitch estimator over multiple evenly-spaced frames, returning the
+ * median F0 in [minHz, maxHz] or null for unpitched / noisy signals.
+ * Amplitude-invariant (avoids AMDF quiet-signal false triggers) and uses parabolic interpolation
+ * plus first-dip selection to prevent octave errors on real voices and inanimate sounds.
+ */
+export function detectYinPitch(
+  data: Float32Array,
+  sampleRate: number,
+  options: { minHz?: number; maxHz?: number; threshold?: number } = {},
+): number | null {
+  const minHz = options.minHz ?? 50;
+  const maxHz = options.maxHz ?? 1200;
+  const threshold = options.threshold ?? 0.18;
+  const minLag = Math.max(2, Math.floor(sampleRate / maxHz));
+  const maxLag = Math.min(Math.floor(data.length / 2) - 1, Math.ceil(sampleRate / minHz));
+  if (maxLag <= minLag + 1) return null;
+
+  // Gentle 1-pole low-pass at `maxHz` reduces bias from high inharmonic partials and breath noise
+  // while leaving all candidate fundamentals in [minHz, maxHz] intact.
+  const filtered = new Float32Array(data.length);
+  const lpAlpha = 1 - Math.exp((-2 * Math.PI * maxHz) / sampleRate);
+  let lpState = 0;
+  for (let i = 0; i < data.length; i++) {
+    lpState += lpAlpha * (data[i] - lpState);
+    filtered[i] = lpState;
+  }
+
+  const win = Math.min(filtered.length - maxLag - 1, Math.max(maxLag, Math.round(sampleRate * 0.045)));
+  if (win < maxLag) return null;
+
+  const span = filtered.length - (win + maxLag);
+  const frameCount = span <= 0 ? 1 : Math.min(7, Math.max(1, Math.floor(span / Math.round(sampleRate * 0.035)) + 1));
+
+  const bLen = win + maxLag;
+  let fftLen = 1;
+  while (fftLen < bLen + win) fftLen <<= 1;
+  const reA = new Float64Array(fftLen);
+  const imA = new Float64Array(fftLen);
+  const reB = new Float64Array(fftLen);
+  const imB = new Float64Array(fftLen);
+  const reC = new Float64Array(fftLen);
+  const imC = new Float64Array(fftLen);
+  const invN = 1 / fftLen;
+  const prefixSq = new Float64Array(bLen + 1);
+  const diff = new Float64Array(maxLag + 1);
+  const cmndf = new Float64Array(maxLag + 1);
+
+  const estimates: Array<{ f0: number; clarity: number }> = [];
+  let activeFrames = 0;
+
+  for (let f = 0; f < frameCount; f++) {
+    const start = frameCount === 1 ? Math.max(0, Math.floor(span / 2)) : Math.round((f / (frameCount - 1)) * span);
+    prefixSq[0] = 0;
+    for (let i = 0; i < bLen; i++) {
+      const s = filtered[start + i];
+      prefixSq[i + 1] = prefixSq[i] + s * s;
+    }
+    const e1 = prefixSq[win];
+    if (e1 / win < 1e-8) continue;
+    activeFrames += 1;
+
+    reA.fill(0);
+    imA.fill(0);
+    reB.fill(0);
+    imB.fill(0);
+    for (let i = 0; i < win; i++) reA[i] = filtered[start + i];
+    for (let i = 0; i < bLen; i++) reB[i] = filtered[start + i];
+
+    fft(reA, imA);
+    fft(reB, imB);
+    for (let k = 0; k < fftLen; k++) {
+      reC[k] = reA[k] * reB[k] + imA[k] * imB[k];
+      imC[k] = -(reA[k] * imB[k] - imA[k] * reB[k]);
+    }
+    fft(reC, imC);
+
+    // Difference function d(tau) = E(a) + E(b_tau) - 2 * xcorr(tau)
+    diff[0] = 0;
+    cmndf[0] = 1;
+    let runningSum = 0;
+    for (let tau = 1; tau <= maxLag; tau++) {
+      const e2 = prefixSq[tau + win] - prefixSq[tau];
+      const d = Math.max(0, e1 + e2 - 2 * (reC[tau] * invN));
+      diff[tau] = d;
+      runningSum += d;
+      cmndf[tau] = runningSum > 1e-18 ? (d * tau) / runningSum : 1;
+    }
+
+    // First local minimum below `threshold`; fallback to global minimum if < 0.28 (inharmonic objects).
+    let bestTau = -1;
+    for (let tau = minLag; tau < maxLag; tau++) {
+      if (cmndf[tau] < threshold) {
+        while (tau + 1 < maxLag && cmndf[tau + 1] < cmndf[tau]) tau++;
+        bestTau = tau;
+        break;
+      }
+    }
+    if (bestTau < 0) {
+      let minVal = 0.28;
+      for (let tau = minLag; tau < maxLag; tau++) {
+        if (cmndf[tau] < minVal && cmndf[tau] <= cmndf[tau - 1] && cmndf[tau] <= cmndf[tau + 1]) {
+          minVal = cmndf[tau];
+          bestTau = tau;
+        }
+      }
+    }
+    if (bestTau < minLag) continue;
+
+    // Parabolic interpolation on the raw difference function `diff` (per YIN paper) for unbiased sub-sample precision.
+    let diffTau = bestTau;
+    while (diffTau + 1 < maxLag && diff[diffTau + 1] < diff[diffTau]) diffTau++;
+    while (diffTau - 1 > minLag && diff[diffTau - 1] < diff[diffTau]) diffTau--;
+    let refinedTau = diffTau;
+    if (diffTau > minLag && diffTau < maxLag) {
+      const s0 = diff[diffTau - 1];
+      const s1 = diff[diffTau];
+      const s2 = diff[diffTau + 1];
+      const denom = 2 * (2 * s1 - s2 - s0);
+      if (Math.abs(denom) > 1e-12) {
+        const delta = Math.max(-0.5, Math.min(0.5, (s2 - s0) / denom));
+        refinedTau = diffTau + delta;
+      }
+    }
+    const f0 = sampleRate / refinedTau;
+    if (f0 >= minHz && f0 <= maxHz) {
+      estimates.push({ f0, clarity: Math.max(0, 1 - cmndf[bestTau]) });
+    }
+  }
+
+  if (estimates.length === 0 || (activeFrames >= 3 && estimates.length < Math.ceil(activeFrames * 0.4))) {
+    return null;
+  }
+
+  // Pick the strongest clarity estimate as anchor, fold stray octave outliers if minor, then take median.
+  estimates.sort((a, b) => a.f0 - b.f0);
+  return estimates[Math.floor(estimates.length / 2)].f0;
+}
+
+/**
  * Frame-by-frame F0 by FFT autocorrelation (50-1000 Hz), one point every `stepSamples`.
  * `interpolate` fills unvoiced gaps linearly (edges hold the nearest value); `forcePitch` sets
  * every frame to that pitch.

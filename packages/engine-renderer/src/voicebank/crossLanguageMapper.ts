@@ -1,16 +1,30 @@
+import type { VowelFormants } from '../consonant/types.js';
+import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
+import { ENGLISH_VOWELS, type EnglishVowel } from './english.js';
+import { KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 import { getLanguageAdapter, type EasyFormatId, type VoicebankLanguageId } from './languageAdapter.js';
+import {
+  deriveConsonantPcm,
+  warpVowelFormantsPcm,
+  type ConsonantTransformKind,
+} from './phonemeTransform.js';
 import type { ExtractedAudioSegment, ExtractedBakedCv, ExtractedVoicebank } from './voicebankExtractor.js';
 
 /**
- * Cross-language phoneme mapper: projects vowels and consonants extracted from an existing UTAU
- * voicebank (sourceLanguage) onto any target language (ja / ko / en) for Easy Mode expansion.
+ * Cross-language & partial-bank phoneme mapper: projects vowels and consonants extracted from
+ * an existing UTAU voicebank (sourceLanguage) onto any target language (ja / ko / en).
+ * Missing vowels are derived from the closest original vowel via formant warping (preserving
+ * original inanimate harmonic texture even at low clarity), and missing consonants are derived
+ * from the closest original consonant (or vowel onset for w/y) via lightweight spectral shaping.
  */
 
 export interface MappedPhoneme {
   targetKey: string;
   sourceKey: string;
-  /** True when source and target share the same phonetic vowel/consonant; false when nearest formant-reshaped fallback. */
+  /** True when source and target share the same phonetic vowel/consonant. */
   direct: boolean;
+  /** True when the segment was acoustically transformed from a neighboring source phoneme. */
+  derived?: boolean;
   segment: ExtractedAudioSegment;
 }
 
@@ -33,21 +47,21 @@ export interface VoicebankExpansionPlan {
 /** Ordered source-key preference list for each target vowel, by (sourceLang -> targetLang). */
 const VOWEL_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Record<string, readonly string[]>>> = {
   ja: {
-    ja: { a: ['a'], i: ['i'], u: ['u'], e: ['e'], o: ['o'] },
-    ko: { a: ['a'], eo: ['o', 'a'], o: ['o'], u: ['u'], eu: ['u', 'i'], i: ['i'], e: ['e'] },
+    ja: { a: ['a', 'o', 'e'], i: ['i', 'e'], u: ['u', 'o'], e: ['e', 'i', 'a'], o: ['o', 'u', 'a'] },
+    ko: { a: ['a', 'o'], eo: ['o', 'a'], o: ['o', 'u'], u: ['u', 'o'], eu: ['u', 'i'], i: ['i', 'e'], e: ['e', 'i', 'a'] },
     en: {
-      aa: ['a'], ae: ['e', 'a'], ah: ['a', 'o'], ao: ['o', 'a'], aw: ['a', 'o'],
-      ax: ['a', 'u'], ay: ['a', 'i'], eh: ['e', 'a'], er: ['u', 'o'], ey: ['e', 'i'],
-      ih: ['i', 'e'], iy: ['i'], ow: ['o', 'u'], oy: ['o', 'i'], uh: ['u', 'o'], uw: ['u'],
+      aa: ['a', 'o'], ae: ['e', 'a'], ah: ['a', 'o'], ao: ['o', 'a'], aw: ['a', 'o'],
+      ax: ['a', 'u', 'o'], ay: ['a', 'i'], eh: ['e', 'a'], er: ['u', 'o', 'a'], ey: ['e', 'i'],
+      ih: ['i', 'e'], iy: ['i', 'e'], ow: ['o', 'u'], oy: ['o', 'i'], uh: ['u', 'o'], uw: ['u', 'o'],
     },
   },
   ko: {
-    ja: { a: ['a', 'eo'], i: ['i'], u: ['u', 'eu'], e: ['e'], o: ['o', 'eo'] },
-    ko: { a: ['a'], eo: ['eo'], o: ['o'], u: ['u'], eu: ['eu'], i: ['i'], e: ['e'] },
+    ja: { a: ['a', 'eo'], i: ['i', 'e'], u: ['u', 'eu'], e: ['e', 'i'], o: ['o', 'eo'] },
+    ko: { a: ['a', 'eo'], eo: ['eo', 'o', 'a'], o: ['o', 'u', 'eo'], u: ['u', 'o', 'eu'], eu: ['eu', 'u', 'i'], i: ['i', 'e'], e: ['e', 'i', 'a'] },
     en: {
       aa: ['a', 'eo'], ae: ['e', 'a'], ah: ['eo', 'a'], ao: ['o', 'eo'], aw: ['a', 'o'],
-      ax: ['eo', 'eu', 'a'], ay: ['a', 'i'], eh: ['e'], er: ['eu', 'eo', 'u'], ey: ['e', 'i'],
-      ih: ['i', 'e'], iy: ['i'], ow: ['o', 'u'], oy: ['o', 'i'], uh: ['u', 'eu'], uw: ['u'],
+      ax: ['eo', 'eu', 'a'], ay: ['a', 'i'], eh: ['e', 'a'], er: ['eu', 'eo', 'u'], ey: ['e', 'i'],
+      ih: ['i', 'e'], iy: ['i', 'e'], ow: ['o', 'u'], oy: ['o', 'i'], uh: ['u', 'eu', 'o'], uw: ['u', 'eu'],
     },
   },
   en: {
@@ -56,12 +70,13 @@ const VOWEL_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Record<
     },
     ko: {
       a: ['aa', 'ah', 'ae'], eo: ['ah', 'ao', 'ax'], o: ['ao', 'ow'], u: ['uw', 'uh'],
-      eu: ['uh', 'er', 'ax'], i: ['iy', 'ih'], e: ['eh', 'ey', 'ae'],
+      eu: ['uh', 'er', 'ax', 'uw'], i: ['iy', 'ih'], e: ['eh', 'ey', 'ae'],
     },
     en: {
-      aa: ['aa'], ae: ['ae'], ah: ['ah'], ao: ['ao'], aw: ['aw', 'aa'], ax: ['ax', 'ah'],
-      ay: ['ay', 'aa'], eh: ['eh'], er: ['er'], ey: ['ey', 'eh'], ih: ['ih', 'iy'],
-      iy: ['iy'], ow: ['ow', 'ao'], oy: ['oy', 'ao'], uh: ['uh', 'uw'], uw: ['uw'],
+      aa: ['aa', 'ah', 'ao'], ae: ['ae', 'eh', 'aa'], ah: ['ah', 'aa', 'ax'], ao: ['ao', 'ow', 'aa'],
+      aw: ['aw', 'aa', 'ao'], ax: ['ax', 'ah', 'uh'], ay: ['ay', 'aa', 'ih'], eh: ['eh', 'ae', 'ih'],
+      er: ['er', 'uh', 'ax'], ey: ['ey', 'eh', 'iy'], ih: ['ih', 'iy', 'eh'], iy: ['iy', 'ih', 'eh'],
+      ow: ['ow', 'ao', 'uw'], oy: ['oy', 'ao', 'iy'], uh: ['uh', 'uw', 'ao'], uw: ['uw', 'uh', 'ao'],
     },
   },
 };
@@ -72,60 +87,201 @@ const DIRECT_VOWELS: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rea
   en: { ja: new Set(['a', 'i', 'u', 'e', 'o']), ko: new Set(['a', 'eo', 'o', 'u', 'i', 'e']), en: new Set(['aa', 'ae', 'ah', 'ao', 'aw', 'ax', 'ay', 'eh', 'er', 'ey', 'ih', 'iy', 'ow', 'oy', 'uh', 'uw']) },
 };
 
-/** Ordered source-key preference list for shared consonants across languages (unmapped target consonants stay synthesized). */
-const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Record<string, readonly string[]>>> = {
+/** English diphthongs keep their clean starting vowel because `renderVowel` morphs directly into the off-glide WAV. */
+const ENGLISH_DIPHTHONG_KEYS = new Set(['ay', 'aw', 'oy', 'ey', 'ow']);
+
+function formantsForVowel(lang: VoicebankLanguageId, key: string): VowelFormants | null {
+  if (lang === 'ja') return JAPANESE_VOWEL_FORMANTS[key as JapaneseVowel] ?? null;
+  if (lang === 'ko') return KOREAN_VOWEL_FORMANTS[key as KoreanVowel] ?? null;
+  return ENGLISH_VOWELS[key as EnglishVowel]?.formants ?? null;
+}
+
+interface ConsonantCandidate {
+  /** Source consonant key, or `vowel:<key>` to borrow a glide onset from an extracted vowel (e.g. w <- u, y <- i). */
+  src: string;
+  /** Optional acoustic transform when deriving a non-identical target consonant. */
+  transform?: ConsonantTransformKind;
+  /** True when the candidate is phonetically the same consonant (no derivation needed). */
+  direct?: boolean;
+}
+
+const direct = (src: string): ConsonantCandidate => ({ src, direct: true });
+const derived = (src: string, transform: ConsonantTransformKind): ConsonantCandidate => ({ src, transform, direct: false });
+
+/** Ordered candidate list (direct match first, then acoustically derived nearest consonant) for every language pair. */
+const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Record<string, readonly ConsonantCandidate[]>>> = {
   ja: {
     ja: {
-      k: ['k'], s: ['s'], sh: ['sh'], t: ['t'], ch: ['ch'], ts: ['ts'], n: ['n'], h: ['h'],
-      ç: ['ç', 'h'], ɸ: ['ɸ', 'h'], m: ['m'], y: ['y'], r: ['r'], w: ['w'],
-      g: ['g'], z: ['z'], j: ['j'], d: ['d'], b: ['b'], p: ['p'],
+      k: [direct('k'), derived('g', 'tense')],
+      s: [direct('s'), derived('sh', 'affricate-ts')],
+      sh: [direct('sh'), derived('s', 'palatal-fricative')],
+      t: [direct('t'), derived('d', 'tense')],
+      ch: [direct('ch'), derived('sh', 'tense')],
+      ts: [direct('ts'), derived('s', 'affricate-ts'), derived('t', 'affricate-ts')],
+      n: [direct('n'), derived('m', 'velar-nasal')],
+      h: [direct('h'), derived('ɸ', 'aspirated'), derived('ç', 'aspirated')],
+      ç: [direct('ç'), derived('h', 'palatal-fricative'), derived('sh', 'palatal-fricative')],
+      ɸ: [direct('ɸ'), derived('h', 'labiodental-unvoiced'), derived('p', 'labiodental-unvoiced')],
+      m: [direct('m'), derived('n', 'velar-nasal')],
+      y: [direct('y'), derived('vowel:i', 'glide-onset')],
+      r: [direct('r'), derived('d', 'lenis')],
+      w: [direct('w'), derived('vowel:u', 'glide-onset')],
+      g: [direct('g'), derived('k', 'lenis')],
+      z: [direct('z'), derived('j', 'sibilant-voiced'), derived('s', 'sibilant-voiced')],
+      j: [direct('j'), derived('z', 'postalveolar-voiced'), derived('ch', 'lenis')],
+      d: [direct('d'), derived('t', 'lenis')],
+      b: [direct('b'), derived('p', 'lenis')],
+      p: [direct('p'), derived('b', 'tense')],
     },
     ko: {
-      'ㄱ': ['k', 'g'], 'ㄲ': ['k'], 'ㄴ': ['n'], 'ㄷ': ['t', 'd'], 'ㄸ': ['t'], 'ㄹ': ['r'],
-      'ㅁ': ['m'], 'ㅂ': ['p', 'b'], 'ㅃ': ['p'], 'ㅅ': ['s'], 'ㅆ': ['s'],
-      'ㅈ': ['j', 'ch'], 'ㅉ': ['ch'], 'ㅊ': ['ch'], 'ㅋ': ['k'], 'ㅌ': ['t'], 'ㅍ': ['p'], 'ㅎ': ['h'],
+      'ㄱ': [direct('k'), direct('g')],
+      'ㄲ': [derived('k', 'tense'), derived('g', 'tense')],
+      'ㄴ': [direct('n'), derived('m', 'velar-nasal')],
+      'ㄷ': [direct('t'), direct('d')],
+      'ㄸ': [derived('t', 'tense'), derived('d', 'tense')],
+      'ㄹ': [direct('r')],
+      'ㅁ': [direct('m'), derived('n', 'velar-nasal')],
+      'ㅂ': [direct('p'), direct('b')],
+      'ㅃ': [derived('p', 'tense'), derived('b', 'tense')],
+      'ㅅ': [direct('s'), direct('sh')],
+      'ㅆ': [derived('s', 'tense'), derived('sh', 'tense')],
+      'ㅈ': [direct('j'), derived('ch', 'lenis')],
+      'ㅉ': [derived('ch', 'tense'), derived('j', 'tense')],
+      'ㅊ': [derived('ch', 'aspirated'), derived('sh', 'aspirated')],
+      'ㅋ': [derived('k', 'aspirated')],
+      'ㅌ': [derived('t', 'aspirated')],
+      'ㅍ': [derived('p', 'aspirated'), derived('ɸ', 'aspirated')],
+      'ㅎ': [direct('h'), derived('ɸ', 'aspirated')],
     },
     en: {
-      p: ['p'], t: ['t'], k: ['k'], b: ['b'], d: ['d'], g: ['g'],
-      ch: ['ch'], jh: ['j'], f: ['ɸ'], s: ['s'], z: ['z'], sh: ['sh'], hh: ['h'],
-      m: ['m'], n: ['n'], w: ['w'], y: ['y'], dx: ['r'],
+      p: [direct('p')], t: [direct('t')], k: [direct('k')],
+      b: [direct('b')], d: [direct('d')], g: [direct('g')],
+      ch: [direct('ch')], jh: [direct('j')],
+      f: [direct('ɸ'), derived('h', 'labiodental-unvoiced'), derived('p', 'labiodental-unvoiced')],
+      v: [derived('b', 'labiodental-voiced'), derived('ɸ', 'labiodental-voiced'), derived('w', 'labiodental-voiced')],
+      th: [derived('s', 'dental-fricative'), derived('ɸ', 'dental-fricative'), derived('h', 'dental-fricative')],
+      dh: [derived('z', 'voiced-dental'), derived('d', 'voiced-dental'), derived('j', 'voiced-dental')],
+      s: [direct('s')], z: [direct('z'), derived('s', 'sibilant-voiced')],
+      sh: [direct('sh')],
+      zh: [derived('j', 'postalveolar-voiced'), derived('z', 'postalveolar-voiced'), derived('sh', 'postalveolar-voiced')],
+      hh: [direct('h')],
+      m: [direct('m')], n: [direct('n')],
+      ng: [derived('n', 'velar-nasal'), derived('m', 'velar-nasal')],
+      l: [derived('r', 'lateral'), derived('n', 'lateral')],
+      r: [derived('r', 'rhotic')],
+      w: [direct('w'), derived('vowel:u', 'glide-onset')],
+      y: [direct('y'), derived('vowel:i', 'glide-onset')],
+      dx: [direct('r'), derived('d', 'lenis')],
     },
   },
   ko: {
     ja: {
-      k: ['ㅋ', 'ㄱ'], s: ['ㅅ', 'ㅆ'], sh: ['ㅅ'], t: ['ㅌ', 'ㄷ'], ch: ['ㅊ', 'ㅈ'], ts: ['ㅅ'],
-      n: ['ㄴ'], h: ['ㅎ'], ç: ['ㅎ'], ɸ: ['ㅎ'], m: ['ㅁ'], r: ['ㄹ'],
-      g: ['ㄱ'], z: ['ㅈ'], j: ['ㅈ'], d: ['ㄷ'], b: ['ㅂ'], p: ['ㅍ', 'ㅂ'],
+      k: [direct('ㅋ'), direct('ㄱ')],
+      s: [direct('ㅅ'), direct('ㅆ')],
+      sh: [direct('ㅅ'), direct('ㅆ')],
+      t: [direct('ㅌ'), direct('ㄷ')],
+      ch: [direct('ㅊ'), direct('ㅈ')],
+      ts: [derived('ㅅ', 'affricate-ts'), derived('ㅊ', 'affricate-ts'), derived('ㅌ', 'affricate-ts')],
+      n: [direct('ㄴ')],
+      h: [direct('ㅎ')],
+      ç: [derived('ㅎ', 'palatal-fricative'), derived('ㅅ', 'palatal-fricative')],
+      ɸ: [derived('ㅎ', 'labiodental-unvoiced'), derived('ㅍ', 'labiodental-unvoiced')],
+      m: [direct('ㅁ')],
+      y: [derived('vowel:i', 'glide-onset')],
+      r: [direct('ㄹ')],
+      w: [derived('vowel:u', 'glide-onset')],
+      g: [direct('ㄱ')],
+      z: [derived('ㅈ', 'sibilant-voiced'), derived('ㅅ', 'sibilant-voiced')],
+      j: [direct('ㅈ'), derived('ㅊ', 'lenis')],
+      d: [direct('ㄷ')],
+      b: [direct('ㅂ')],
+      p: [direct('ㅍ'), direct('ㅂ')],
     },
     ko: {
-      'ㄱ': ['ㄱ'], 'ㄲ': ['ㄲ', 'ㄱ'], 'ㄴ': ['ㄴ'], 'ㄷ': ['ㄷ'], 'ㄸ': ['ㄸ', 'ㄷ'], 'ㄹ': ['ㄹ'],
-      'ㅁ': ['ㅁ'], 'ㅂ': ['ㅂ'], 'ㅃ': ['ㅃ', 'ㅂ'], 'ㅅ': ['ㅅ'], 'ㅆ': ['ㅆ', 'ㅅ'],
-      'ㅈ': ['ㅈ'], 'ㅉ': ['ㅉ', 'ㅈ'], 'ㅊ': ['ㅊ', 'ㅈ'], 'ㅋ': ['ㅋ', 'ㄱ'], 'ㅌ': ['ㅌ', 'ㄷ'], 'ㅍ': ['ㅍ', 'ㅂ'], 'ㅎ': ['ㅎ'],
+      'ㄱ': [direct('ㄱ'), derived('ㅋ', 'lenis')],
+      'ㄲ': [direct('ㄲ'), derived('ㄱ', 'tense')],
+      'ㄴ': [direct('ㄴ')],
+      'ㄷ': [direct('ㄷ'), derived('ㅌ', 'lenis')],
+      'ㄸ': [direct('ㄸ'), derived('ㄷ', 'tense')],
+      'ㄹ': [direct('ㄹ')],
+      'ㅁ': [direct('ㅁ')],
+      'ㅂ': [direct('ㅂ'), derived('ㅍ', 'lenis')],
+      'ㅃ': [direct('ㅃ'), derived('ㅂ', 'tense')],
+      'ㅅ': [direct('ㅅ'), derived('ㅆ', 'lenis')],
+      'ㅆ': [direct('ㅆ'), derived('ㅅ', 'tense')],
+      'ㅈ': [direct('ㅈ'), derived('ㅊ', 'lenis')],
+      'ㅉ': [direct('ㅉ'), derived('ㅈ', 'tense')],
+      'ㅊ': [direct('ㅊ'), derived('ㅈ', 'aspirated')],
+      'ㅋ': [direct('ㅋ'), derived('ㄱ', 'aspirated')],
+      'ㅌ': [direct('ㅌ'), derived('ㄷ', 'aspirated')],
+      'ㅍ': [direct('ㅍ'), derived('ㅂ', 'aspirated')],
+      'ㅎ': [direct('ㅎ')],
     },
     en: {
-      p: ['ㅍ', 'ㅂ'], t: ['ㅌ', 'ㄷ'], k: ['ㅋ', 'ㄱ'], b: ['ㅂ'], d: ['ㄷ'], g: ['ㄱ'],
-      ch: ['ㅊ'], jh: ['ㅈ'], s: ['ㅅ', 'ㅆ'], sh: ['ㅅ'], hh: ['ㅎ'], m: ['ㅁ'], n: ['ㄴ'], dx: ['ㄹ'],
+      p: [direct('ㅍ'), direct('ㅂ')], t: [direct('ㅌ'), direct('ㄷ')], k: [direct('ㅋ'), direct('ㄱ')],
+      b: [direct('ㅂ')], d: [direct('ㄷ')], g: [direct('ㄱ')],
+      ch: [direct('ㅊ'), direct('ㅈ')], jh: [direct('ㅈ')],
+      f: [derived('ㅎ', 'labiodental-unvoiced'), derived('ㅍ', 'labiodental-unvoiced')],
+      v: [derived('ㅂ', 'labiodental-voiced'), derived('ㅍ', 'labiodental-voiced')],
+      th: [derived('ㅅ', 'dental-fricative'), derived('ㅆ', 'dental-fricative'), derived('ㅎ', 'dental-fricative')],
+      dh: [derived('ㄷ', 'voiced-dental'), derived('ㅈ', 'voiced-dental')],
+      s: [direct('ㅅ'), direct('ㅆ')],
+      z: [derived('ㅈ', 'sibilant-voiced'), derived('ㅅ', 'sibilant-voiced')],
+      sh: [direct('ㅅ'), derived('ㅆ', 'palatal-fricative')],
+      zh: [derived('ㅈ', 'postalveolar-voiced'), derived('ㅅ', 'postalveolar-voiced')],
+      hh: [direct('ㅎ')],
+      m: [direct('ㅁ')], n: [direct('ㄴ')],
+      ng: [derived('ㄴ', 'velar-nasal'), derived('ㅁ', 'velar-nasal')],
+      l: [derived('ㄹ', 'lateral'), derived('ㄴ', 'lateral')],
+      r: [derived('ㄹ', 'rhotic')],
+      w: [derived('vowel:u', 'glide-onset')],
+      y: [derived('vowel:i', 'glide-onset')],
+      dx: [direct('ㄹ'), derived('ㄷ', 'lenis')],
     },
   },
   en: {
     ja: {
-      k: ['k'], s: ['s'], sh: ['sh'], t: ['t'], ch: ['ch'], n: ['n'], h: ['hh'],
-      ç: ['hh'], ɸ: ['f'], m: ['m'], y: ['y'], r: ['dx', 'r'], w: ['w'],
-      g: ['g'], z: ['z'], j: ['jh', 'zh'], d: ['d'], b: ['b'], p: ['p'],
+      k: [direct('k')], s: [direct('s')], sh: [direct('sh')], t: [direct('t')], ch: [direct('ch')],
+      ts: [derived('s', 'affricate-ts'), derived('t', 'affricate-ts'), derived('ch', 'affricate-ts')],
+      n: [direct('n')], h: [direct('hh')],
+      ç: [derived('hh', 'palatal-fricative'), derived('sh', 'palatal-fricative')],
+      ɸ: [direct('f'), derived('hh', 'labiodental-unvoiced')],
+      m: [direct('m')], y: [direct('y'), derived('vowel:iy', 'glide-onset')],
+      r: [direct('dx'), direct('r'), derived('l', 'rhotic')],
+      w: [direct('w'), derived('vowel:uw', 'glide-onset')],
+      g: [direct('g')], z: [direct('z')], j: [direct('jh'), direct('zh')],
+      d: [direct('d')], b: [direct('b')], p: [direct('p')],
     },
     ko: {
-      'ㄱ': ['g', 'k'], 'ㄲ': ['k'], 'ㄴ': ['n'], 'ㄷ': ['d', 't'], 'ㄸ': ['t'], 'ㄹ': ['dx', 'l', 'r'],
-      'ㅁ': ['m'], 'ㅂ': ['b', 'p'], 'ㅃ': ['p'], 'ㅅ': ['s'], 'ㅆ': ['s'],
-      'ㅈ': ['jh'], 'ㅉ': ['ch'], 'ㅊ': ['ch'], 'ㅋ': ['k'], 'ㅌ': ['t'], 'ㅍ': ['p'], 'ㅎ': ['hh'],
+      'ㄱ': [direct('g'), direct('k')],
+      'ㄲ': [derived('k', 'tense'), derived('g', 'tense')],
+      'ㄴ': [direct('n')],
+      'ㄷ': [direct('d'), direct('t')],
+      'ㄸ': [derived('t', 'tense'), derived('d', 'tense')],
+      'ㄹ': [direct('dx'), direct('l'), direct('r')],
+      'ㅁ': [direct('m')],
+      'ㅂ': [direct('b'), direct('p')],
+      'ㅃ': [derived('p', 'tense'), derived('b', 'tense')],
+      'ㅅ': [direct('s'), direct('sh')],
+      'ㅆ': [derived('s', 'tense')],
+      'ㅈ': [direct('jh'), derived('ch', 'lenis')],
+      'ㅉ': [derived('ch', 'tense'), derived('jh', 'tense')],
+      'ㅊ': [derived('ch', 'aspirated')],
+      'ㅋ': [derived('k', 'aspirated')],
+      'ㅌ': [derived('t', 'aspirated')],
+      'ㅍ': [derived('p', 'aspirated')],
+      'ㅎ': [direct('hh'), derived('f', 'aspirated')],
     },
     en: Object.fromEntries(
-      ['p', 't', 'k', 'b', 'd', 'g', 'ch', 'jh', 'f', 'v', 'th', 'dh', 's', 'z', 'sh', 'zh', 'hh', 'm', 'n', 'ng', 'l', 'r', 'w', 'y', 'dx', 'q'].map(c => [c, [c]]),
+      ['p', 't', 'k', 'b', 'd', 'g', 'ch', 'jh', 'f', 'v', 'th', 'dh', 's', 'z', 'sh', 'zh', 'hh', 'm', 'n', 'ng', 'l', 'r', 'w', 'y', 'dx', 'q'].map(c => [c, [direct(c)]]),
     ),
   },
 };
 
 /**
- * Produces a complete expansion plan mapping an extracted voicebank onto `targetLanguage` and `targetFormat`.
+ * Produces a complete expansion plan mapping an extracted voicebank onto `targetLanguage` and `targetFormat`,
+ * acoustically deriving missing target vowels (formant warping) and missing target consonants (spectral shaping)
+ * from the source voicebank's own phonemes so inanimate character is preserved across languages.
  */
 export function planVoicebankExpansion(
   extracted: ExtractedVoicebank,
@@ -142,24 +298,53 @@ export function planVoicebankExpansion(
     ?? extracted.vowels['aa']
     ?? Object.values(extracted.vowels)[0]
     ?? null;
+  const fallbackVowelEntry = Object.entries(extracted.vowels)[0] ?? null;
 
   const vTable = VOWEL_MAP[srcLang][targetLanguage];
   const directSet = DIRECT_VOWELS[srcLang][targetLanguage];
   const mappedVowels: Record<string, MappedPhoneme> = {};
   for (const v of targetAdapter.vowels) {
     const candidates = vTable[v.key] ?? [];
+    let pickedKey: string | null = null;
+    let pickedSeg: ExtractedAudioSegment | null = null;
     for (const srcKey of candidates) {
       const seg = extracted.vowels[srcKey];
       if (seg) {
-        mappedVowels[v.key] = {
-          targetKey: v.key,
-          sourceKey: srcKey,
-          direct: directSet.has(v.key) && srcKey === candidates[0],
-          segment: seg,
-        };
+        pickedKey = srcKey;
+        pickedSeg = seg;
         break;
       }
     }
+    // Partial-bank universal fallback: borrow any available extracted vowel and warp it to the target vowel.
+    if (!pickedSeg && fallbackVowelEntry) {
+      pickedKey = fallbackVowelEntry[0];
+      pickedSeg = fallbackVowelEntry[1];
+    }
+    if (!pickedSeg || !pickedKey) continue;
+
+    const isDirect = directSet.has(v.key) && pickedKey === candidates[0];
+    const isEnDiphthong = targetLanguage === 'en' && ENGLISH_DIPHTHONG_KEYS.has(v.key);
+    let finalSeg = pickedSeg;
+    let isDerived = false;
+
+    // Formant-warp missing monophthongs from source vowel toward target vowel while keeping original texture.
+    if (!isDirect && !isEnDiphthong) {
+      const fromF = formantsForVowel(srcLang, pickedKey);
+      const toF = formantsForVowel(targetLanguage, v.key);
+      if (fromF && toF) {
+        const warped = warpVowelFormantsPcm(pickedSeg.samples, pickedSeg.sampleRate, fromF, toF, 0.72);
+        finalSeg = { ...pickedSeg, key: v.key, samples: warped };
+        isDerived = true;
+      }
+    }
+
+    mappedVowels[v.key] = {
+      targetKey: v.key,
+      sourceKey: pickedKey,
+      direct: isDirect,
+      derived: isDerived,
+      segment: finalSeg,
+    };
   }
 
   const cTable = CONSONANT_MAP[srcLang][targetLanguage];
@@ -168,17 +353,27 @@ export function planVoicebankExpansion(
   for (const c of targetAdapter.consonants) {
     const candidates = cTable[c.key] ?? [];
     let found: MappedPhoneme | null = null;
-    for (const srcKey of candidates) {
-      const seg = extracted.consonants[srcKey];
-      if (seg) {
-        found = {
-          targetKey: c.key,
-          sourceKey: srcKey,
-          direct: srcKey === candidates[0],
-          segment: seg,
-        };
-        break;
+    for (const cand of candidates) {
+      const isVowelBorrow = cand.src.startsWith('vowel:');
+      const srcKey = isVowelBorrow ? cand.src.slice('vowel:'.length) : cand.src;
+      const seg = isVowelBorrow ? extracted.vowels[srcKey] : extracted.consonants[srcKey];
+      if (!seg) continue;
+
+      let finalSeg = seg;
+      let isDerived = false;
+      if (cand.transform) {
+        const shaped = deriveConsonantPcm(seg.samples, seg.sampleRate, cand.transform);
+        finalSeg = { ...seg, key: c.key, samples: shaped };
+        isDerived = true;
       }
+      found = {
+        targetKey: c.key,
+        sourceKey: srcKey,
+        direct: Boolean(cand.direct && !isDerived),
+        derived: isDerived,
+        segment: finalSeg,
+      };
+      break;
     }
     if (found) mappedConsonants[c.key] = found;
     else synthesizedConsonants.push(c.key);

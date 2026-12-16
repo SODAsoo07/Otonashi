@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -30,6 +30,8 @@ import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/ba
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
 import VoicebankImportModal, { type RegisteredAudioInput } from './VoicebankImportModal';
 import EasyQualityHelpModal from './EasyQualityHelpModal';
+import SourceRangePickerModal from './SourceRangePickerModal';
+import OtoSplitModal from './OtoSplitModal';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
@@ -60,7 +62,7 @@ interface EasyModeScreenProps {
   onRecipeChange: (recipe: EasyRecipe) => void;
   onUploadFiles: (files: File[]) => Promise<void> | void;
   /** Registers decoded mono PCM buffers directly into the file rack and returns their new ids. */
-  onRegisterAudioBuffers?: (items: RegisteredAudioInput[]) => string[];
+  onRegisterAudioBuffers?: (items: RegisteredAudioInput[], replacedFileIds?: string[]) => string[];
   isActive: boolean;
   monitorGainValue?: number;
   onOpenInAdvanced: (request: Omit<ConsonantEditRequest, 'token'>) => void;
@@ -73,7 +75,7 @@ interface EasyModeScreenProps {
 const TEXT = {
   ko: {
     title: '간편 모드',
-    subtitle: '소리를 넣고, 기본·모음별 소스와 강도를 고른 뒤 일본어(단독음·CVVC·연속음)·한국어(단독음·CVVC 베타)·영어(ARPAsing) 음원 ZIP을 받습니다.',
+    subtitle: '소리를 넣고, 기본·모음별 소스와 강도를 고른 뒤 일본어(단독음·CVVC·연속음)·한국어(단독음·CVVC)·영어(ARPAsing) 음원 ZIP을 받습니다.',
     vowelSource: '기본 모음 소스 (필수)',
     perVowelSources: '모음별 개별 소스 (선택)',
     perVowelSourcesHint: '개별 WAV를 지정한 모음은 해당 소스를 독립 분석·피치 보정해 사용합니다. 비워 둔 모음은 기본 모음 소스를 사용합니다.',
@@ -85,6 +87,11 @@ const TEXT = {
     useDefaultConsonant: '기본 자음 소스 / 프리셋',
     resetConsonantSources: '자음 소스 초기화',
     vowelPitchLabel: '음고',
+    bulkVowelPitch: '원본 음고 일괄 설정',
+    bulkVowelPitchPlaceholder: '모든 개별 모음 음고 변경...',
+    bulkVowelPitchAuto: '자동 (일괄 초기화)',
+    otoSplitButton: 'OTO로 자·모음 자동 분할',
+    trimRange: '구간 수동 선택',
     quickPlay: '미리듣기',
     importBank: '기존 UTAU 음원 불러와 확장',
     bulkMapVowels: '모음 WAV 일괄 매핑',
@@ -102,6 +109,12 @@ const TEXT = {
     clarityLevels: ['개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
     clarityCustom: '사용자 지정',
     qualityGuideButton: '품질 확인 가이드',
+    clearAllBaked: (n: number) => `구운 칸 ${n}개 모두 해제`,
+    errorAnalyze: '소스 분석 중 오류가 발생했습니다',
+    errorBuild: '음원 점검 중 오류가 발생했습니다',
+    errorPreview: '미리듣기 합성 중 오류가 발생했습니다',
+    errorExport: 'ZIP 내보내기 중 오류가 발생했습니다',
+    dismissError: '닫기',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
@@ -127,7 +140,7 @@ const TEXT = {
     batchim: '받침',
     englishVowelsLabel: '영어 모음 (16)',
     englishConsonantsLabel: '자음 + 모음 미리듣기',
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': '한국어 CVVC (베타)', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
     vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -203,7 +216,7 @@ const TEXT = {
   },
   en: {
     title: 'Easy Mode',
-    subtitle: 'Drop in sounds, pick default or per-vowel sources and strengths, listen, and get a Japanese (CV/CVVC/VCV), Korean (CV/CVVC beta), or English (ARPAsing) voicebank ZIP.',
+    subtitle: 'Drop in sounds, pick default or per-vowel sources and strengths, listen, and get a Japanese (CV/CVVC/VCV), Korean (CV/CVVC), or English (ARPAsing) voicebank ZIP.',
     vowelSource: 'Default vowel source (required)',
     perVowelSources: 'Per-vowel sources (optional)',
     perVowelSourcesHint: 'Assigned vowels use their own WAV (analyzed and pitch-matched independently). Unassigned vowels fall back to the default vowel source.',
@@ -215,6 +228,11 @@ const TEXT = {
     useDefaultConsonant: 'Default source / preset',
     resetConsonantSources: 'Reset consonant sources',
     vowelPitchLabel: 'Pitch',
+    bulkVowelPitch: 'Set pitch for all vowels',
+    bulkVowelPitchPlaceholder: 'Apply pitch to all vowels...',
+    bulkVowelPitchAuto: 'Auto (reset all)',
+    otoSplitButton: 'Auto-split via oto.ini',
+    trimRange: 'Pick range',
     quickPlay: 'Preview',
     importBank: 'Import & Expand Existing UTAU',
     bulkMapVowels: 'Auto-map vowel WAVs',
@@ -232,6 +250,12 @@ const TEXT = {
     clarityLevels: ['Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
     clarityCustom: 'Custom',
     qualityGuideButton: 'Quality guide',
+    clearAllBaked: (n: number) => `Unbake all ${n} cells`,
+    errorAnalyze: 'Source analysis failed',
+    errorBuild: 'Voicebank check failed',
+    errorPreview: 'Preview rendering failed',
+    errorExport: 'ZIP export failed',
+    dismissError: 'Dismiss',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
@@ -257,7 +281,7 @@ const TEXT = {
     batchim: 'Batchim',
     englishVowelsLabel: 'English vowels (16)',
     englishConsonantsLabel: 'Consonant + vowel preview',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'Korean CVVC (Beta)', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
     vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -333,7 +357,7 @@ const TEXT = {
   },
   ja: {
     title: '簡単モード',
-    subtitle: '音を入れて、基本・母音別ソースと強さを選び、日本語 (単独音・CVVC・連続音)・韓国語 (単独音・CVVC ベータ)・英語 (ARPAsing) の音源 ZIP を受け取ります。',
+    subtitle: '音を入れて、基本・母音別ソースと強さを選び、日本語 (単独音・CVVC・連続音)・韓国語 (単独音・CVVC)・英語 (ARPAsing) の音源 ZIP を受け取ります。',
     vowelSource: '基本母音ソース (必須)',
     perVowelSources: '母音別ソース (任意)',
     perVowelSourcesHint: '個別に WAV を指定した母音はそのソースを独立解析・音高補正して使います。未指定の母音は基本母音ソースを使います。',
@@ -345,6 +369,11 @@ const TEXT = {
     useDefaultConsonant: '基本子音ソース / プリセット',
     resetConsonantSources: '子音ソースをリセット',
     vowelPitchLabel: '音高',
+    bulkVowelPitch: '母音音高を一括設定',
+    bulkVowelPitchPlaceholder: '個別母音の音高を一括変更...',
+    bulkVowelPitchAuto: '自動 (一括リセット)',
+    otoSplitButton: 'oto.ini で自動分割',
+    trimRange: '区間を手動選択',
     quickPlay: '試聴',
     importBank: '既存 UTAU 音源から拡張',
     bulkMapVowels: '母音 WAV 一括割当',
@@ -362,6 +391,12 @@ const TEXT = {
     clarityLevels: ['個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
     clarityCustom: 'カスタム',
     qualityGuideButton: '品質ガイド',
+    clearAllBaked: (n: number) => `焼き込み ${n} 件をすべて解除`,
+    errorAnalyze: 'ソース解析中にエラーが発生しました',
+    errorBuild: '音源チェック中にエラーが発生しました',
+    errorPreview: '試聴の合成中にエラーが発生しました',
+    errorExport: 'ZIP 書き出し中にエラーが発生しました',
+    dismissError: '閉じる',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
@@ -387,7 +422,7 @@ const TEXT = {
     batchim: 'パッチム',
     englishVowelsLabel: '英語母音 (16)',
     englishConsonantsLabel: '子音＋母音プレビュー',
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': '韓国語 CVVC (ベータ)', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
     vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -603,6 +638,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
   const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [otoSplitOpen, setOtoSplitOpen] = useState(false);
+  const [rangePicker, setRangePicker] = useState<{
+    target: 'defaultVowel' | 'vowel' | 'consonant';
+    key?: string;
+    title: string;
+    file: AudioFile;
+  } | null>(null);
   const [qualityHelpOpen, setQualityHelpOpen] = useState(false);
   const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const vowelBulkRef = useRef<HTMLInputElement>(null);
@@ -630,6 +672,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   });
   const [playing, setPlaying] = useState<string | null>(null);
   const [renderingPhrase, setRenderingPhrase] = useState(false);
+  const [renderingRow, setRenderingRow] = useState<string | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const autoSelectRef = useRef(false);
@@ -759,6 +803,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     else next[vowelKey] = hz;
     setSettings({ vowelSourceHz: Object.keys(next).length > 0 ? next : undefined });
   }, [settings.vowelSourceHz, setSettings]);
+
+  /** Applies one source pitch (or resets to Auto) across every currently assigned per-vowel source. */
+  const setAllVowelSourceHz = useCallback((hz: number | null) => {
+    const next = { ...(settings.vowelSourceHz ?? {}) };
+    if (hz === null) {
+      for (const v of langAdapter.vowels) delete next[v.key];
+    } else {
+      for (const key of Object.keys(activeVowelSourceIds)) next[key] = hz;
+    }
+    setSettings({ vowelSourceHz: Object.keys(next).length > 0 ? next : undefined });
+  }, [settings.vowelSourceHz, langAdapter.vowels, activeVowelSourceIds, setSettings]);
 
   const setConsonantSource = useCallback((consonantKey: string, fileId: string | null) => {
     const next = { ...(recipe.consonantSources ?? {}) };
@@ -900,13 +955,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         if (res) {
           preparedIdRef.current = res.preparedId;
           setPrepared(res.prepared);
+          setRuntimeError(null);
         }
         setAnalyzing(false);
         setAnalyzeProgress(null);
-      }).catch(() => {
+      }).catch(err => {
         if (!signal.cancelled) {
           setAnalyzing(false);
           setAnalyzeProgress(null);
+          const msg = err instanceof Error ? err.message : String(err);
+          setRuntimeError(`${text.errorAnalyze}: ${msg}`);
         }
       });
     }, 30);
@@ -987,9 +1045,18 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     const t = window.setTimeout(() => {
       void buildBank(prepared, buildInputToken, signal, id => { activeJobId = id; }).then(result => {
         if (signal.cancelled) return;
-        if (result) setBank(result);
+        if (result) {
+          setBank(result);
+          setRuntimeError(null);
+        }
         setChecking(false);
-      }).catch(() => { if (!signal.cancelled) setChecking(false); });
+      }).catch(err => {
+        if (!signal.cancelled) {
+          setChecking(false);
+          const msg = err instanceof Error ? err.message : String(err);
+          setRuntimeError(`${text.errorBuild}: ${msg}`);
+        }
+      });
     }, 600);
     return () => {
       signal.cancelled = true;
@@ -1022,6 +1089,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       stop();
       synthClientRef.current?.cancelTestPhrase();
       setRenderingPhrase(false);
+      setRenderingRow(null);
     }
   }, [isActive, stop]);
 
@@ -1109,29 +1177,62 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     }
     if (!prepared) return;
     stop();
+    setRenderingRow(null);
     setRenderingPhrase(true);
     try {
       const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage);
-      if (r) void playSamples(r.samples, 'test-phrase');
+      if (r) {
+        setRuntimeError(null);
+        void playSamples(r.samples, 'test-phrase');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRuntimeError(`${text.errorPreview}: ${msg}`);
     } finally {
       setRenderingPhrase(false);
     }
   };
 
-  const playRow = (row: string) => {
+  const playRow = async (row: string) => {
+    if (renderingRow === row) {
+      synthClientRef.current?.cancelTestPhrase();
+      setRenderingRow(null);
+      return;
+    }
+    if (!prepared) return;
     const gridRow = grid.find(g => g.row === row);
     const entries = gridRow ? gridRow.cells.filter((c): c is TandokuEntry => c !== null) : bankEntries.filter(e => e.row === row);
-    const trimmed = entries.map(e => renderCell(e)).filter((r): r is NonNullable<typeof r> => !!r).map(r => {
-      const start = Math.max(0, Math.round(((settings.leadMs - 10) / 1000) * UTAU_SAMPLE_RATE));
-      const end = r.samples.length - Math.round((settings.tailMs / 1000) * UTAU_SAMPLE_RATE);
-      return r.samples.subarray(start, Math.max(start, end));
-    });
-    const gap = Math.round(0.06 * UTAU_SAMPLE_RATE);
-    const total = trimmed.reduce((a, x) => a + x.length + gap, 0);
-    const out = new Float32Array(total);
-    let at = 0;
-    for (const x of trimmed) { out.set(x, at); at += x.length + gap; }
-    void playSamples(out, `row:${row}`);
+    if (entries.length === 0) return;
+    stop();
+    setRenderingPhrase(false);
+    setRenderingRow(row);
+    try {
+      const samples = await synthClientRef.current!.renderRow(prepared, entries, settings, bakedAudio, bank?.gain);
+      if (samples) {
+        setRuntimeError(null);
+        void playSamples(samples, `row:${row}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRuntimeError(`${text.errorPreview}: ${msg}`);
+    } finally {
+      setRenderingRow(cur => (cur === row ? null : cur));
+    }
+  };
+
+  const bakedCount = useMemo(
+    () => (Object.values(settings.overrides) as EntryOverride[]).filter(ov => Boolean(ov?.baked)).length,
+    [settings.overrides],
+  );
+
+  const clearAllBaked = () => {
+    const nextOverrides: Record<string, EntryOverride> = {};
+    for (const [alias, ov] of Object.entries(settings.overrides) as Array<[string, EntryOverride]>) {
+      if (!ov) continue;
+      const { baked: _b, ...rest } = ov;
+      if (Object.keys(rest).length > 0) nextOverrides[alias] = rest;
+    }
+    setSettings({ overrides: nextOverrides });
   };
 
   const handleExport = async () => {
@@ -1172,6 +1273,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       });
       const blob = await buildZipBlobAsync(zipEntries);
       triggerBlobDownload(blob, `${folderName}.zip`);
+      setRuntimeError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRuntimeError(`${text.errorExport}: ${msg}`);
     } finally {
       setExporting(false);
       setExportProgress(null);
@@ -1223,6 +1328,20 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         </button>
       </div>
 
+      {runtimeError && (
+        <div data-testid="easy-runtime-error" className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800">
+          <span className="flex items-center gap-2"><XCircle size={15} className="shrink-0 text-rose-500" /> {runtimeError}</span>
+          <button
+            type="button"
+            onClick={() => setRuntimeError(null)}
+            aria-label={text.dismissError}
+            className="rounded-md bg-white p-1 text-rose-700 shadow-sm hover:bg-rose-100"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       {outdated && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800">
           {text.versionNotice}
@@ -1273,13 +1392,26 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </div>
           )}
 
-          <label className="block space-y-1">
+          <div className="block space-y-1">
             <span className="text-[11px] font-black text-slate-500">{text.vowelSource}</span>
-            <select data-testid="easy-vowel-source" value={recipe.vowelSourceId ?? ''} onChange={e => onRecipeChange({ ...recipe, vowelSourceId: e.target.value || null })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
-              <option value="">{text.pick}</option>
-              {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-            </select>
-          </label>
+            <div className="flex items-center gap-1.5">
+              <select data-testid="easy-vowel-source" value={recipe.vowelSourceId ?? ''} onChange={e => onRecipeChange({ ...recipe, vowelSourceId: e.target.value || null })} className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
+                <option value="">{text.pick}</option>
+                {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
+              {vowelFile && onRegisterAudioBuffers && (
+                <button
+                  type="button"
+                  data-testid="easy-default-vowel-trim"
+                  title={text.trimRange}
+                  onClick={() => setRangePicker({ target: 'defaultVowel', title: text.vowelSource, file: vowelFile })}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                >
+                  <Scissors size={13} />
+                </button>
+              )}
+            </div>
+          </div>
 
           <div data-testid="easy-vowel-sources" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1301,14 +1433,22 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               <div className="space-y-2 pt-1">
                 <p className="text-[10px] font-bold leading-snug text-slate-400">{text.perVowelSourcesHint}</p>
                 {onRegisterAudioBuffers && (
-                  <>
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       data-testid="easy-vowel-bulk-import"
                       onClick={() => vowelBulkRef.current?.click()}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100"
+                      className="flex items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
                     >
-                      <Upload size={12} /> {text.bulkMapVowels}
+                      <Upload size={11} /> {text.bulkMapVowels}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="easy-oto-split-open"
+                      onClick={() => setOtoSplitOpen(true)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[10px] font-black text-sky-700 hover:bg-sky-100"
+                    >
+                      <Scissors size={11} /> {text.otoSplitButton}
                     </button>
                     <input
                       ref={vowelBulkRef}
@@ -1322,11 +1462,31 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                         void handleBulkSourceUpload(picked, 'vowel');
                       }}
                     />
-                  </>
+                  </div>
+                )}
+                {activeVowelSourceCount > 0 && (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5">
+                    <span className="shrink-0 text-[10px] font-black text-slate-500">{text.bulkVowelPitch}</span>
+                    <select
+                      data-testid="easy-vowel-pitch-bulk"
+                      value=""
+                      onChange={e => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        setAllVowelSourceHz(val === 'auto' ? null : Number(val));
+                      }}
+                      className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700"
+                    >
+                      <option value="">{text.bulkVowelPitchPlaceholder}</option>
+                      <option value="auto">{text.bulkVowelPitchAuto}</option>
+                      {SOURCE_PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
+                    </select>
+                  </div>
                 )}
                 <div className="max-h-64 space-y-2 overflow-y-auto pr-1 custom-scrollbar">
                   {langAdapter.vowels.map(v => {
                     const currentId = activeVowelSourceIds[v.key] ?? '';
+                    const currentFile = currentId ? files.find(f => f.id === currentId) ?? null : null;
                     const entryPrepared = prepared?.vowelSources?.[v.key];
                     const manualHz = settings.vowelSourceHz?.[v.key] ?? null;
                     const playKey = `vsrc:${v.key}`;
@@ -1343,6 +1503,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                             <option value="">{text.useDefaultVowel}</option>
                             {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
                           </select>
+                          {currentFile && onRegisterAudioBuffers && (
+                            <button
+                              type="button"
+                              data-testid={`easy-vowel-trim-${v.key}`}
+                              title={text.trimRange}
+                              onClick={() => setRangePicker({ target: 'vowel', key: v.key, title: v.label, file: currentFile })}
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100"
+                            >
+                              <Scissors size={10} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             data-testid={`easy-vowel-source-play-${v.key}`}
@@ -1434,14 +1605,22 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   </div>
                 </div>
                 {onRegisterAudioBuffers && (
-                  <>
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       data-testid="easy-consonant-bulk-import"
                       onClick={() => consonantBulkRef.current?.click()}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100"
+                      className="flex items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
                     >
-                      <Upload size={12} /> {text.bulkMapConsonants}
+                      <Upload size={11} /> {text.bulkMapConsonants}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="easy-consonant-oto-split-open"
+                      onClick={() => setOtoSplitOpen(true)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[10px] font-black text-sky-700 hover:bg-sky-100"
+                    >
+                      <Scissors size={11} /> {text.otoSplitButton}
                     </button>
                     <input
                       ref={consonantBulkRef}
@@ -1455,11 +1634,12 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                         void handleBulkSourceUpload(picked, 'consonant');
                       }}
                     />
-                  </>
+                  </div>
                 )}
                 <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1 custom-scrollbar">
                   {langAdapter.consonants.map(c => {
                     const currentId = activeConsonantSourceIds[c.key] ?? '';
+                    const currentFile = currentId ? files.find(f => f.id === currentId) ?? null : null;
                     const playKey = `csrc:${c.key}`;
                     return (
                       <div key={c.key} className="flex items-center gap-1.5">
@@ -1473,6 +1653,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                           <option value="">{text.useDefaultConsonant}</option>
                           {files.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
                         </select>
+                        {currentFile && onRegisterAudioBuffers && (
+                          <button
+                            type="button"
+                            data-testid={`easy-consonant-trim-${c.key}`}
+                            title={text.trimRange}
+                            onClick={() => setRangePicker({ target: 'consonant', key: c.key, title: c.label, file: currentFile })}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100"
+                          >
+                            <Scissors size={10} />
+                          </button>
+                        )}
                         {c.previewAlias && (
                           <button
                             type="button"
@@ -1689,6 +1880,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <span className="font-bold text-slate-400">({bankEntries.length})</span>
                 </button>
                 {gridOpen && <span className="text-[11px] font-bold text-slate-400">{text.cellHint}</span>}
+                {bakedCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="easy-clear-all-baked"
+                    onClick={clearAllBaked}
+                    className="ml-auto flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[10px] font-black text-orange-700 hover:bg-orange-100"
+                  >
+                    <Flame size={11} /> {text.clearAllBaked(bakedCount)}
+                  </button>
+                )}
               </div>
               {gridOpen && grid.map(({ row, label, cells }) => (
                 <React.Fragment key={row}>
@@ -1699,11 +1900,11 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <button
                     data-testid={`easy-row-${row}`}
                     title={text.rowPlay}
-                    onClick={() => (playing === `row:${row}` ? stop() : playRow(row))}
+                    onClick={() => (playing === `row:${row}` ? stop() : void playRow(row))}
                     disabled={!prepared}
                     className="flex h-9 w-12 shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 text-[10px] font-black text-slate-500 hover:bg-slate-100 disabled:opacity-40"
                   >
-                    {playing === `row:${row}` ? <Square size={11} /> : <Play size={11} />} {label}
+                    {renderingRow === row ? <Loader2 size={11} className="animate-spin text-indigo-500" /> : playing === `row:${row}` ? <Square size={11} /> : <Play size={11} />} {label}
                   </button>
                   {cells.map((entry, k) => {
                     if (!entry) return <div key={k} className={`h-9 flex-1 ${bankLanguage === 'ko' ? 'min-w-[2.75rem]' : bankLanguage === 'en' ? 'min-w-[3.25rem]' : ''}`} />;
@@ -2069,6 +2270,52 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             if (Object.keys(next.consonantSources ?? {}).length > 0) setConsonantSourcesOpen(true);
           }}
           onClose={() => setImportModalOpen(false)}
+        />
+      )}
+      {otoSplitOpen && onRegisterAudioBuffers && (
+        <OtoSplitModal
+          audioContext={audioContext}
+          languageId={bankLanguage}
+          onRegisterAudioBuffers={onRegisterAudioBuffers}
+          onApplySplits={res => {
+            const nextVowels = { ...(recipe.vowelSources ?? {}), ...res.vowelSources };
+            const nextConsonants = { ...(recipe.consonantSources ?? {}), ...res.consonantSources };
+            const nextDefault = recipe.vowelSourceId ?? res.defaultVowelId ?? Object.values(res.vowelSources)[0] ?? null;
+            onRecipeChange({
+              ...recipe,
+              vowelSourceId: nextDefault,
+              vowelSources: nextVowels,
+              consonantSources: nextConsonants,
+            });
+            if (Object.keys(res.vowelSources).length > 0) setVowelSourcesOpen(true);
+            if (Object.keys(res.consonantSources).length > 0) setConsonantSourcesOpen(true);
+            setOtoSplitOpen(false);
+          }}
+          onClose={() => setOtoSplitOpen(false)}
+        />
+      )}
+      {rangePicker && onRegisterAudioBuffers && (
+        <SourceRangePickerModal
+          audioContext={audioContext}
+          monitorGainValue={monitorGainValue}
+          title={rangePicker.title}
+          fileName={rangePicker.file.name}
+          buffer={rangePicker.file.buffer}
+          kind={rangePicker.target === 'consonant' ? 'consonant' : 'vowel'}
+          onApply={trimmed => {
+            const [newId] = onRegisterAudioBuffers([trimmed]);
+            if (newId) {
+              if (rangePicker.target === 'defaultVowel') {
+                onRecipeChange({ ...recipe, vowelSourceId: newId });
+              } else if (rangePicker.target === 'vowel' && rangePicker.key) {
+                setVowelSource(rangePicker.key, newId);
+              } else if (rangePicker.target === 'consonant' && rangePicker.key) {
+                setConsonantSource(rangePicker.key, newId);
+              }
+            }
+            setRangePicker(null);
+          }}
+          onClose={() => setRangePicker(null)}
         />
       )}
       {qualityHelpOpen && (

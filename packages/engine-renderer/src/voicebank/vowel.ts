@@ -41,7 +41,7 @@ export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalys
   }
   return {
     sampleRate: sr,
-    loop: flattenEnvelope(loop, sr),
+    loop: trimToSeamlessLoop(flattenEnvelope(loop, sr), sr, targetHz),
     attack: shift(samples.subarray(analysis.start, analysis.stableStart)),
     tail: flattenEnvelope(tail, sr),
     f0: targetHz,
@@ -74,6 +74,66 @@ export function flattenEnvelope(x: Float32Array, sampleRate: number): Float32Arr
     out[i] = x[i] * Math.min(4, ref / Math.max(env, ref / 4));
   }
   return out;
+}
+
+/**
+ * Trims `loop` by at most 16 ms so that `period = loop.length - fade` aligns in phase with
+ * `loop[0 .. fade)`, eliminating out-of-phase crossfade cancellation ("buzzing / ringing") while
+ * keeping `extendLoop`'s period equal to `loop.length - fade`.
+ */
+function trimToSeamlessLoop(loop: Float32Array, sampleRate: number, f0Hz = 220): Float32Array {
+  // Long steady loops (>= 600 ms) rarely wrap audibly on typical notes; only snap short loops that repeat fast.
+  if (loop.length >= Math.round(sampleRate * 0.6)) return loop;
+  const fade = Math.min(Math.round(sampleRate * 0.03), Math.floor(loop.length / 3));
+  if (fade < 4) return loop;
+  const maxPeriod = loop.length - fade;
+  // Search ~1.5 pitch periods (clamped 4..16 ms) to lock phase with minimal trimming.
+  const oneAndHalfPeriods = Math.round((sampleRate / Math.max(80, f0Hz)) * 1.5);
+  const searchSpan = Math.min(Math.max(Math.round(sampleRate * 0.004), Math.min(Math.round(sampleRate * 0.016), oneAndHalfPeriods)), Math.floor(maxPeriod * 0.2));
+  const minPeriod = Math.max(fade + 1, maxPeriod - searchSpan);
+  if (minPeriod >= maxPeriod) return loop;
+
+  let eStart = 0;
+  for (let i = 0; i < fade; i++) eStart += loop[i] * loop[i];
+  if (eStart <= 1e-12) return loop;
+
+  let bestPeriod = maxPeriod;
+  let bestScore = -Infinity;
+  for (let p = minPeriod; p <= maxPeriod; p += 2) {
+    let dot = 0;
+    let eEnd = 0;
+    for (let i = 0; i < fade; i += 2) {
+      const a = loop[i];
+      const b = loop[p + i];
+      dot += a * b;
+      eEnd += b * b;
+    }
+    const score = dot / Math.sqrt(eStart * eEnd + 1e-12);
+    if (score > bestScore) {
+      bestScore = score;
+      bestPeriod = p;
+    }
+  }
+  const fLo = Math.max(minPeriod, bestPeriod - 3);
+  const fHi = Math.min(maxPeriod, bestPeriod + 3);
+  bestScore = -Infinity;
+  for (let p = fLo; p <= fHi; p++) {
+    let dot = 0;
+    let eEnd = 0;
+    for (let i = 0; i < fade; i++) {
+      const a = loop[i];
+      const b = loop[p + i];
+      dot += a * b;
+      eEnd += b * b;
+    }
+    const score = dot / Math.sqrt(eStart * eEnd + 1e-12);
+    if (score > bestScore) {
+      bestScore = score;
+      bestPeriod = p;
+    }
+  }
+  const targetLen = bestPeriod + fade;
+  return targetLen < loop.length ? loop.slice(0, targetLen) : loop;
 }
 
 /** Loops `loop` to `length` samples with equal-power crossfades, starting at `offset` into the loop. */
@@ -156,6 +216,8 @@ export interface VowelRenderOptions {
   fromFormants?: VowelFormants;
   /** F1-F3 glide from `formants` toward this target in the tail of a diphthong (e.g. English ay/aw/oy/ey/ow). */
   toFormants?: VowelFormants;
+  /** Optional second prepared vowel source for diphthongs (morphs original WAV A -> original WAV B on off-glide). */
+  toSource?: PreparedVowelSource;
   /** Duration of the diphthong off-glide, ms (defaults to ~45% of vowel duration, clamped 80..180 ms). */
   offGlideMs?: number;
   /** F2 glides toward this locus (F1 drops a little) over the last `endTransitionMs` (VC transitions, M4). */
@@ -198,6 +260,38 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   const dry = new Float32Array(length);
   dry.set(attack.subarray(0, Math.min(attack.length, length)));
   dry.set(body.subarray(0, length - Math.min(attack.length, length)), Math.min(attack.length, length));
+
+  // Pre-compute diphthong off-glide timing so both 2-source dry morphing and formant sweep stay synchronized.
+  const preTransition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
+  const preEndTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
+  const preEndFrom = length - preEndTransition;
+  const preBodySpan = Math.max(0, preEndFrom - preTransition);
+  const preOffGlideLen = o.toFormants
+    ? Math.min(Math.floor(preBodySpan * 0.45), Math.round((Math.min(150, Math.max(60, o.offGlideMs ?? o.durationMs * 0.3)) / 1000) * sr))
+    : 0;
+  const preOffGlideFrom = preTransition + Math.floor((preBodySpan - preOffGlideLen) * 0.45);
+
+  // Two-source diphthong morphing: when a distinct off-glide vowel WAV exists (e.g. ay = a -> i),
+  // crossfade `dry` directly into the second original vowel WAV so raw character keeps both authentic timbres.
+  if (o.toFormants && o.toSource && o.toSource !== source && preOffGlideLen > 16) {
+    const toBody = vowelBody(o.toSource, length, o.mode ?? 'loop', o.loopOffset);
+    // Match toBody RMS to dry RMS over the steady span so the crossfade has no loudness step.
+    let drySq = 0;
+    let toSq = 0;
+    const mStart = Math.min(length - 1, Math.max(attack.length, preTransition));
+    const mEnd = Math.max(mStart + 1, preEndFrom);
+    for (let i = mStart; i < mEnd; i++) {
+      drySq += dry[i] * dry[i];
+      toSq += toBody[i] * toBody[i];
+    }
+    const rmsMatch = toSq > 1e-12 ? Math.min(4, Math.sqrt(drySq / toSq)) : 1;
+    for (let i = preOffGlideFrom; i < length; i++) {
+      const p = Math.min(1, (i - preOffGlideFrom) / Math.max(1, preOffGlideLen));
+      const wTo = Math.sin((p * Math.PI) / 2);
+      const wFrom = Math.cos((p * Math.PI) / 2);
+      dry[i] = dry[i] * wFrom + toBody[i] * rmsMatch * wTo;
+    }
+  }
 
   const wetAmount = Math.max(0, Math.min(1, o.level / 5));
   // Consonant cues need formants even when the vowel keeps the raw material: next to a

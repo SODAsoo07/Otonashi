@@ -14,12 +14,15 @@
         --header-h: 3.5rem;
         --sidebar-w: 256px;
       }
+      /* Resolution-adaptive fluid typography on tablets/desktops (768px..3840px):
+         uses min(0.28vw, 0.5vh) so 16:9 scales ~15.6px (HD) -> ~17.4px (FHD) -> ~19.2px (QHD) -> 22px (4K)
+         without oversizing on 21:9/32:9 ultrawide monitors. Arbitrary text-[9px..12px] map to rem. */
       @media (min-width: 768px) {
-        html { font-size: 112.5%; }
-        [class~="text-[9px]"] { font-size: 11px !important; }
-        [class~="text-[10px]"] { font-size: 12px !important; }
-        [class~="text-[11px]"] { font-size: 13px !important; }
-        [class~="text-[12px]"] { font-size: 14px !important; }
+        html { font-size: clamp(13.5px, calc(12px + min(0.28vw, 0.5vh)), 22px); }
+        [class~="text-[9px]"] { font-size: 0.625rem !important; }
+        [class~="text-[10px]"] { font-size: 0.6875rem !important; }
+        [class~="text-[11px]"] { font-size: 0.75rem !important; }
+        [class~="text-[12px]"] { font-size: 0.8125rem !important; }
       }
       .custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; } 
       .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
@@ -32,7 +35,11 @@
       /* Phones: Korean labels break between words, never inside one (a narrow button otherwise
          stacks its label one syllable per line); taps don't flash or zoom. */
       @media (max-width: 767px) {
-        html { font-size: 100%; }
+        html { font-size: clamp(14px, calc(12.5px + 0.6vw), 16px); }
+        [class~="text-[9px]"] { font-size: 0.625rem !important; }
+        [class~="text-[10px]"] { font-size: 0.6875rem !important; }
+        [class~="text-[11px]"] { font-size: 0.75rem !important; }
+        [class~="text-[12px]"] { font-size: 0.8125rem !important; }
         button, label, h1, h2, h3, h4, span, p { word-break: keep-all; overflow-wrap: anywhere; }
         button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
       }

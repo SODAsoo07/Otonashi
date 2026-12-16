@@ -19,16 +19,41 @@ export function pitchShiftLengthPreservingPcm(input: Float32Array, sampleRate: n
   const stretched = wsolaStretch(input, sampleRate, pitchRatio);
   const resampled = resamplePcm(stretched, sampleRate * pitchRatio, sampleRate);
   const output = new Float32Array(input.length);
-  output.set(resampled.subarray(0, Math.min(resampled.length, output.length)));
+  const copyLen = Math.min(resampled.length, output.length);
+  output.set(resampled.subarray(0, copyLen));
+  if (copyLen > 0 && copyLen < output.length) {
+    output.fill(resampled[copyLen - 1], copyLen);
+  }
   return output;
 }
 
 /**
  * WSOLA time stretch. Each output grain is taken from near its nominal input position, shifted
- * by up to ±tolerance to the spot whose waveform best continues the previous grain, so
- * overlapping grains add in phase and the local pitch is kept.
+ * by up to ±tolerance to the spot whose waveform best continues the previous grain using
+ * normalized cross-correlation (amplitude-invariant, 1-sample fine search). Large stretches
+ * (> 1.8x) run in smooth <=1.6x stages so short clips never suffer backwards-snap crackling.
  */
 export function wsolaStretch(input: Float32Array, sampleRate: number, stretch: number): Float32Array {
+  if (!(stretch > 0)) return input.slice();
+  if (Math.abs(stretch - 1) < 1e-4) return input.slice();
+  // Multi-stage stretch for large factors (> 1.8x) keeps analysisHop large enough for clean phase continuity.
+  if (stretch > 1.8) {
+    const stages = Math.ceil(Math.log(stretch) / Math.log(1.6));
+    const perStage = Math.pow(stretch, 1 / stages);
+    let cur = input;
+    for (let s = 0; s < stages; s++) {
+      cur = wsolaStretchSingle(cur, sampleRate, perStage);
+    }
+    const targetLen = Math.max(1, Math.floor(input.length * stretch));
+    if (cur.length === targetLen) return cur;
+    const trimmed = new Float32Array(targetLen);
+    trimmed.set(cur.subarray(0, Math.min(cur.length, targetLen)));
+    return trimmed;
+  }
+  return wsolaStretchSingle(input, sampleRate, stretch);
+}
+
+function wsolaStretchSingle(input: Float32Array, sampleRate: number, stretch: number): Float32Array {
   const outLength = Math.max(1, Math.floor(input.length * stretch));
   const grain = Math.max(64, Math.floor(sampleRate * 0.04));
   const synthesisHop = Math.floor(grain / 2);
@@ -78,7 +103,7 @@ export function wsolaStretch(input: Float32Array, sampleRate: number, stretch: n
   }
 
   const result = new Float32Array(outLength);
-  for (let i = 0; i < outLength; i++) result[i] = weight[i] > 1e-3 ? out[i] / weight[i] : out[i];
+  for (let i = 0; i < outLength; i++) result[i] = weight[i] > 1e-8 ? out[i] / weight[i] : (i === 0 ? input[0] : 0);
   return result;
 }
 

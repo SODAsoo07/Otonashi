@@ -1,5 +1,6 @@
 import {
   prepareTandokuAsync,
+  renderTandokuEntry,
   type MonoSource,
   type PreparedTandoku,
   type TandokuSettings,
@@ -12,9 +13,11 @@ import {
   type BuiltBankLine,
   type UnifiedVoicebankBuild,
 } from '../packages/engine-renderer/src/voicebank/formatAdapter';
+import type { TandokuEntry } from '../packages/engine-renderer/src/voicebank/japanese';
 import type { EasyFormatId, VoicebankLanguageId } from '../packages/engine-renderer/src/voicebank/languageAdapter';
 import type { ExtraConsonantSources, ExtraVowelSources } from '../packages/engine-renderer/src/voicebank/sourceManager';
 import { renderTestPhrase, type RenderedTestPhrase } from '../packages/engine-renderer/src/voicebank/testPhrase';
+import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../packages/engine-renderer/src/utauPcm';
 import {
   extractVoicebankSources,
   type ExtractedVoicebank,
@@ -346,6 +349,93 @@ export class EasySynthClient {
         prepared,
         settings,
         language,
+      } satisfies EasyWorkerRequest);
+    });
+  }
+
+  /**
+   * Renders a full grid row (e.g. 17 Korean syllables) in the dedicated preview worker lane so
+   * row playback never blocks the main thread and cancels immediately if superseded.
+   */
+  async renderRow(
+    prepared: PreparedTandoku,
+    entries: TandokuEntry[],
+    settings: TandokuSettings,
+    baked: Record<string, BakedEntry>,
+    gain?: number,
+  ): Promise<Float32Array | null> {
+    this.cancelTestPhrase();
+    const renderSyncFallback = () => {
+      const trimmed = entries.map(entry => {
+        const r = renderTandokuEntry(prepared, entry, settings, baked[entry.alias]);
+        const g = gain ?? gainForPeak(peakOf(r.samples), -1);
+        for (let i = 0; i < r.samples.length; i++) r.samples[i] *= g;
+        const start = Math.max(0, Math.round(((settings.leadMs - 10) / 1000) * UTAU_SAMPLE_RATE));
+        const end = r.samples.length - Math.round((settings.tailMs / 1000) * UTAU_SAMPLE_RATE);
+        return r.samples.subarray(start, Math.max(start, end));
+      });
+      const gap = Math.round(0.06 * UTAU_SAMPLE_RATE);
+      const total = trimmed.reduce((a, x) => a + x.length + gap, 0);
+      const out = new Float32Array(Math.max(1, total));
+      let at = 0;
+      for (const x of trimmed) { out.set(x, at); at += x.length + gap; }
+      return out;
+    };
+
+    if (typeof Worker === 'undefined') return renderSyncFallback();
+
+    return new Promise<Float32Array | null>((resolve, reject) => {
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL('./easySynthWorker.ts', import.meta.url), { type: 'module' });
+      } catch {
+        resolve(renderSyncFallback());
+        return;
+      }
+      this.phraseWorker = worker;
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (this.phraseWorker === worker) this.phraseWorker = null;
+        if (this.phraseCancel === onCancel) this.phraseCancel = null;
+        worker.terminate();
+        fn();
+      };
+      const onCancel = () => finish(() => resolve(null));
+      this.phraseCancel = onCancel;
+      const jobId = this.nextJobId++;
+
+      // Pass only the baked entries actually referenced by this row to keep postMessage tiny.
+      const rowBaked: Record<string, BakedEntry> = {};
+      for (const e of entries) {
+        if (baked[e.alias]) rowBaked[e.alias] = baked[e.alias];
+      }
+
+      worker.onmessage = (ev: MessageEvent<EasyWorkerResponse>) => {
+        const msg = ev.data;
+        if (!msg || msg.jobId !== jobId) return;
+        if (msg.type === 'rowAudio') {
+          finish(() => resolve(msg.samples));
+        } else if (msg.type === 'cancelled') {
+          finish(() => resolve(null));
+        } else if (msg.type === 'error') {
+          finish(() => reject(new Error(msg.message)));
+        }
+      };
+
+      worker.onerror = err => {
+        finish(() => reject(err.error instanceof Error ? err.error : new Error(err.message || 'Row render worker failed')));
+      };
+
+      worker.postMessage({
+        type: 'renderRow',
+        jobId,
+        prepared,
+        entries,
+        settings,
+        baked: rowBaked,
+        gain,
       } satisfies EasyWorkerRequest);
     });
   }

@@ -217,12 +217,38 @@ export const safeZipAudioPath = (id: string, index: number, usedPaths: Set<strin
 };
 
 /**
- * Encodes an AudioBuffer as 16-bit interleaved PCM WAV while preserving channel count and sampleRate.
- * Mono buffers stay mono; stereo buffers remain stereo without downmix loss.
+ * Checks whether all channels in a multi-channel AudioBuffer are identical within 16-bit PCM tolerance.
+ * Exits on the very first differing sample for genuine stereo audio (nanoseconds).
+ */
+const isDualMonoChannels = (channels: Float32Array[], frameCount: number): boolean => {
+  if (channels.length <= 1) return true;
+  const ch0 = channels[0];
+  const eps = 1 / 65536;
+  for (let c = 1; c < channels.length; c++) {
+    const ch = channels[c];
+    for (let i = 0; i < frameCount; i++) {
+      const a = ch0[i];
+      const b = ch[i];
+      if (Math.abs(a - b) > eps && !(Number.isNaN(a) && Number.isNaN(b))) {
+        return false;
+      }
+    }
+  }
+  return true;
+};
+
+/**
+ * Encodes an AudioBuffer as 16-bit interleaved PCM WAV while preserving sampleRate and true stereo.
+ * Automatically collapses identical dual-mono channels (L === R) to 1-channel mono for 50% size savings with zero quality loss.
  */
 export const encodeProjectWav = (buffer: AudioBuffer): ArrayBuffer => {
-  const numChannels = Math.max(1, buffer.numberOfChannels);
+  const rawChannels = Math.max(1, buffer.numberOfChannels);
   const frameCount = buffer.length;
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < rawChannels; c++) {
+    channels.push(buffer.getChannelData(c));
+  }
+  const numChannels = rawChannels > 1 && isDualMonoChannels(channels, frameCount) ? 1 : rawChannels;
   const bytesPerSample = 2;
   const dataSize = frameCount * numChannels * bytesPerSample;
   const totalSize = 44 + dataSize;
@@ -246,11 +272,6 @@ export const encodeProjectWav = (buffer: AudioBuffer): ArrayBuffer => {
   writeU16(16);
   writeU32(0x61746164); // 'data'
   writeU32(dataSize);
-
-  const channels: Float32Array[] = [];
-  for (let c = 0; c < numChannels; c++) {
-    channels.push(buffer.getChannelData(c));
-  }
 
   for (let i = 0; i < frameCount; i++) {
     for (let c = 0; c < numChannels; c++) {

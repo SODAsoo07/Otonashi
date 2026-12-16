@@ -1,3 +1,4 @@
+import { pitchShiftFormantPreservingPcm } from '../pitchShift.js';
 import { UTAU_SAMPLE_RATE, resamplePcm } from '../utauPcm.js';
 import { analyzeSource, type SourceAnalysis } from './analysis.js';
 import type { CheckIssue } from './check.js';
@@ -82,10 +83,11 @@ const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, 
 
 /**
  * Prepares a resampled consonant WAV for direct clip splicing ('clip' mode): trims leading/trailing
- * silence (5 ms margins), caps length at 240 ms, applies 3 ms edge fades, and normalizes audible RMS
- * to `targetDb` (-24 dBFS by default, matching consonant presets relative to -18 dBFS vowels).
+ * silence (5 ms margins), caps length at 240 ms, pitch-matches clearly pitched voiced sonorants
+ * (m/n/l/r/w/y) to `targetHz` with formant preservation, applies 3 ms edge fades, and normalizes
+ * audible RMS to `targetDb` (-24 dBFS by default, matching consonant presets relative to -18 dBFS vowels).
  */
-export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -24): Float32Array {
+export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -24, targetHz?: number): Float32Array {
   const sr = UTAU_SAMPLE_RATE;
   const a = analyzeSource(samples44, sr, { skipPitch: true });
   const margin = Math.round(0.005 * sr);
@@ -93,7 +95,27 @@ export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -
   const maxSamples = Math.round(0.24 * sr);
   const to = Math.min(samples44.length, Math.min(a.end + margin, from + maxSamples));
   const minSamples = Math.round(0.025 * sr);
-  const clip = to - from >= minSamples ? samples44.slice(from, to) : samples44.slice(0, Math.min(samples44.length, maxSamples));
+  let clip = to - from >= minSamples ? samples44.slice(from, to) : samples44.slice(0, Math.min(samples44.length, maxSamples));
+
+  // Pitch-match clearly pitched low-ZCR voiced sonorants (nasals, liquids, glides) to targetHz
+  // while leaving unvoiced bursts/fricatives untouched.
+  if (targetHz && targetHz > 50 && clip.length >= Math.round(0.045 * sr)) {
+    let crossings = 0;
+    for (let i = 1; i < clip.length; i++) {
+      if ((clip[i - 1] >= 0 && clip[i] < 0) || (clip[i - 1] < 0 && clip[i] >= 0)) crossings++;
+    }
+    const zcr = crossings / Math.max(1, clip.length - 1);
+    if (zcr < 0.11) {
+      const pitchAnalysis = analyzeSource(clip, sr);
+      if (pitchAnalysis.f0 && pitchAnalysis.f0 >= 65 && pitchAnalysis.f0 <= 900) {
+        const ratio = targetHz / pitchAnalysis.f0;
+        if (ratio >= 0.5 && ratio <= 2.0 && Math.abs(ratio - 1) > 0.02) {
+          clip = pitchShiftFormantPreservingPcm(clip, sr, ratio, pitchAnalysis.f0);
+        }
+      }
+    }
+  }
+
   // Measure audible frames (> -50 dB) so silent closures don't distort normalization.
   const hop = Math.max(1, Math.round(sr * 0.005));
   let sumSq = 0;
@@ -205,14 +227,14 @@ export function prepareVoicebankSources(
   if (extraConsonantSources) {
     const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
     if (consonant && consonantNoise) {
-      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise) });
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz) });
     }
     for (const [cKey, src] of Object.entries(extraConsonantSources)) {
       if (!src || src.samples.length === 0) continue;
       let entry = cCache.get(src.samples);
       if (!entry) {
         const noise = toUtauRate(src);
-        entry = { noise, clip: prepareDirectConsonantClip(noise) };
+        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz) };
         cCache.set(src.samples, entry);
       }
       consonantNoises[cKey] = entry.noise;
@@ -323,7 +345,7 @@ export async function prepareVoicebankSourcesAsync(
   if (extraConsonantSources) {
     const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
     if (consonant && consonantNoise) {
-      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise) });
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz) });
     }
     let processedCons = 0;
     for (const [cKey, src] of Object.entries(extraConsonantSources)) {
@@ -332,7 +354,7 @@ export async function prepareVoicebankSourcesAsync(
       let entry = cCache.get(src.samples);
       if (!entry) {
         const noise = toUtauRate(src);
-        entry = { noise, clip: prepareDirectConsonantClip(noise) };
+        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz) };
         cCache.set(src.samples, entry);
         processedCons += 1;
         if (processedCons % 4 === 0) await yieldTask();
