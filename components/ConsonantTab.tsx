@@ -1,5 +1,5 @@
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Combine, MousePointer2, TrendingUp, Play, Save, Undo2, Redo2, AudioLines, Download, Plus, Copy, ClipboardPaste, Trash2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AudioFile, KeyframePoint, EQBand } from '../types';
@@ -10,6 +10,7 @@ import MultiSelectDropdown from './ui/MultiSelectDropdown';
 import { renderCvMix, type CvMixParams } from '../packages/engine-renderer/src/web/cvMix';
 import { toEqBandParams } from '../packages/engine-renderer/src/web/types';
 import EngineCvSynth from './consonant/EngineCvSynth';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
 
 const SYNTH_MODE_KEY = 'otonashi-cv-synth-mode';
 type SynthMode = 'engine' | 'manual';
@@ -28,6 +29,8 @@ interface ConsonantTabProps {
     onAddToRack: (buffer: AudioBuffer, name: string) => void;
     isActive: boolean;
     monitorGainValue?: number;
+    projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+    onProjectStateChange?: () => void;
 }
 
 interface ConsonantItem {
@@ -114,7 +117,27 @@ const yPxToVolume = (y: number, h: number) => {
     return clampVolume(raw);
 };
 
-const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0 }) => {
+const DEFAULT_CONSONANT_EQ_BANDS: EQBand[] = [
+    { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
+    { id: 2, type: 'peaking', freq: 1000, gain: 0, q: 1.0, on: true },
+    { id: 3, type: 'highshelf', freq: 8000, gain: 0, q: 0.7, on: true },
+];
+
+const DEFAULT_MANUAL_CONSONANT_SNAPSHOT = {
+    vowelId: '',
+    consonantItems: [] as ConsonantItem[],
+    activeConsonantIndex: 0,
+    vOffMs: 0,
+    cStretch: 100,
+    vStretch: 100,
+    vVolPts: [{ t: 0, v: 1 }, { t: 1, v: 1 }] as KeyframePoint[],
+    cVolPts: [{ t: 0, v: 1 }, { t: 1, v: 1 }] as KeyframePoint[],
+    vowelGain: 1.0,
+    consonantGain: 1.0,
+    eqBands: DEFAULT_CONSONANT_EQ_BANDS,
+};
+
+const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
     const text = CONSONANT_TEXT[language];
     // Engine: the consonant and vowel joined by the voicebank engine. Manual: clips placed by hand.
@@ -157,12 +180,13 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     const [consonantGain, setConsonantGain] = useState(1.0);
 
     // EQ Bands
-    const [eqBands, setEqBands] = useState<EQBand[]>([
-        { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
-        { id: 2, type: 'peaking', freq: 1000, gain: 0, q: 1.0, on: true },
-        { id: 3, type: 'highshelf', freq: 8000, gain: 0, q: 0.7, on: true }
-    ]);
+    const [eqBands, setEqBands] = useState<EQBand[]>(() => DEFAULT_CONSONANT_EQ_BANDS.map(b => ({ ...b })));
     const [showEQ, setShowEQ] = useState(false);
+    const engineHandleRef = useRef<AdvancedTabHandle | null>(null);
+    const [importSeq, setImportSeq] = useState(0);
+    const didMountRef = useRef(false);
+    const lastImportSeqRef = useRef(0);
+    const lastNotifiedSigRef = useRef('');
 
     const sourceRef = useRef<AudioBufferSourceNode | null>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -218,26 +242,99 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
 
     useEffect(() => { if (history.length === 0) saveHistory("초기 상태"); }, []);
 
-    const restoreState = (state: any) => {
-        setVowelId(state.vowelId);
-        const nextConsonants: string[] = Array.isArray(state.consonantIds)
-            ? state.consonantIds
-            : (state.consonantId ? [state.consonantId] : []);
-        const nextConsonantItems: ConsonantItem[] = Array.isArray(state.consonantItems)
-            ? state.consonantItems
-                .filter((item: any) => item && typeof item.id === 'string')
-                .map((item: any) => ({ id: item.id, offsetMs: Number(item.offsetMs ?? DEFAULT_CONSONANT_OFFSET_MS) }))
-            : nextConsonants.map(id => ({ id, offsetMs: Number(state.offsetMs ?? DEFAULT_CONSONANT_OFFSET_MS) }));
+    const restoreState = useCallback((state: any) => {
+        const s = isPlainObject(state) ? state : {};
+        const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+        setVowelId(typeof s.vowelId === 'string' ? s.vowelId : '');
+        const nextConsonants: string[] = Array.isArray(s.consonantIds)
+            ? s.consonantIds.filter((id): id is string => typeof id === 'string')
+            : (typeof s.consonantId === 'string' && s.consonantId ? [s.consonantId] : []);
+        const nextConsonantItems: ConsonantItem[] = Array.isArray(s.consonantItems)
+            ? s.consonantItems
+                .filter((item): item is Record<string, unknown> => isPlainObject(item) && typeof item.id === 'string')
+                .map(item => ({ id: item.id as string, offsetMs: num(item.offsetMs, DEFAULT_CONSONANT_OFFSET_MS) }))
+            : nextConsonants.map(id => ({ id, offsetMs: num(s.offsetMs, DEFAULT_CONSONANT_OFFSET_MS) }));
         setConsonantItems(nextConsonantItems);
-        const fallbackIdx = state.activeConsonantId ? nextConsonants.indexOf(state.activeConsonantId) : 0;
-        const restoredIdx = typeof state.activeConsonantIndex === 'number' ? state.activeConsonantIndex : fallbackIdx;
+        const fallbackIdx = typeof s.activeConsonantId === 'string' ? nextConsonants.indexOf(s.activeConsonantId) : 0;
+        const restoredIdx = typeof s.activeConsonantIndex === 'number' && Number.isFinite(s.activeConsonantIndex) ? s.activeConsonantIndex : fallbackIdx;
         setActiveConsonantIndex(Math.max(0, Math.min(restoredIdx, Math.max(0, nextConsonantItems.length - 1))));
-        setVOffMs(state.vOffMs);
-        setCStretch(state.cStretch); setVStretch(state.vStretch || 100);
-        setVVolPts(state.vVolPts); setCVolPts(state.cVolPts);
-        setVowelGain(state.vowelGain || 1.0); setConsonantGain(state.consonantGain || 1.0);
-        if (state.eqBands) setEqBands(state.eqBands);
-    };
+        setVOffMs(num(s.vOffMs, 0));
+        setCStretch(num(s.cStretch, 100));
+        setVStretch(num(s.vStretch, 100));
+        const parsePts = (rawPts: unknown): KeyframePoint[] => {
+            if (!Array.isArray(rawPts)) return [{ t: 0, v: 1 }, { t: 1, v: 1 }];
+            const pts = rawPts
+                .filter((p): p is KeyframePoint => isPlainObject(p) && typeof p.t === 'number' && Number.isFinite(p.t) && typeof p.v === 'number' && Number.isFinite(p.v))
+                .map(p => ({ t: p.t, v: p.v }));
+            return pts.length >= 2 ? pts : [{ t: 0, v: 1 }, { t: 1, v: 1 }];
+        };
+        setVVolPts(parsePts(s.vVolPts));
+        setCVolPts(parsePts(s.cVolPts));
+        setVowelGain(num(s.vowelGain, 1.0));
+        setConsonantGain(num(s.consonantGain, 1.0));
+        const validEq = Array.isArray(s.eqBands)
+            ? s.eqBands.filter((b): b is EQBand => isPlainObject(b) && typeof b.id === 'number' && typeof b.type === 'string' && typeof b.freq === 'number' && typeof b.gain === 'number' && typeof b.q === 'number' && typeof b.on === 'boolean').map(b => ({ ...b }))
+            : [];
+        setEqBands(validEq.length > 0 ? validEq : DEFAULT_CONSONANT_EQ_BANDS.map(b => ({ ...b })));
+    }, []);
+
+    const manualSnapshot = useMemo(() => ({
+        vowelId,
+        consonantItems,
+        activeConsonantIndex,
+        vOffMs,
+        cStretch,
+        vStretch,
+        vVolPts,
+        cVolPts,
+        vowelGain,
+        consonantGain,
+        eqBands,
+    }), [vowelId, consonantItems, activeConsonantIndex, vOffMs, cStretch, vStretch, vVolPts, cVolPts, vowelGain, consonantGain, eqBands]);
+
+    useEffect(() => {
+        const sig = JSON.stringify({ synthMode, manual: manualSnapshot });
+        if (!didMountRef.current) {
+            didMountRef.current = true;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (importSeq !== lastImportSeqRef.current) {
+            lastImportSeqRef.current = importSeq;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            onProjectStateChange?.();
+        }
+    }, [synthMode, manualSnapshot, importSeq, onProjectStateChange]);
+
+    useEffect(() => {
+        if (!projectHandleRef) return;
+        projectHandleRef.current = {
+            exportState: () => {
+                const manualDirty = !jsonEqual(manualSnapshot, DEFAULT_MANUAL_CONSONANT_SNAPSHOT);
+                const engine = engineHandleRef.current?.exportState() ?? null;
+                if (synthMode === 'engine' && !manualDirty && !engine) return null;
+                const out: Record<string, unknown> = {};
+                if (synthMode !== 'engine') out.synthMode = synthMode;
+                if (manualDirty) out.manual = manualSnapshot;
+                if (engine) out.engine = engine;
+                return Object.keys(out).length > 0 ? out : null;
+            },
+            importState: raw => {
+                const s = isPlainObject(raw) ? raw : {};
+                setSynthMode(s.synthMode === 'manual' ? 'manual' : 'engine');
+                restoreState(isPlainObject(s.manual) ? s.manual : null);
+                engineHandleRef.current?.importState(isPlainObject(s.engine) ? s.engine : null);
+                setImportSeq(seq => seq + 1);
+            },
+        };
+        return () => {
+            if (projectHandleRef) projectHandleRef.current = null;
+        };
+    }, [projectHandleRef, synthMode, manualSnapshot, restoreState]);
 
     const handleUndo = () => { if (historyIndex > 0) { const prev = historyIndex - 1; restoreState(history[prev].state); setHistoryIndex(prev); } };
     const handleRedo = () => { if (historyIndex < history.length - 1) { const next = historyIndex + 1; restoreState(history[next].state); setHistoryIndex(next); } };
@@ -645,7 +742,7 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     return (
         <>
         <div className="flex-1 flex-col min-h-0" style={{ display: synthMode === 'engine' ? 'flex' : 'none' }}>
-            <EngineCvSynth audioContext={audioContext} files={files} onAddToRack={onAddToRack} isActive={isActive && synthMode === 'engine'} monitorGainValue={monitorGainValue} modeSwitch={modeSwitch} />
+            <EngineCvSynth audioContext={audioContext} files={files} onAddToRack={onAddToRack} isActive={isActive && synthMode === 'engine'} monitorGainValue={monitorGainValue} modeSwitch={modeSwitch} projectHandleRef={engineHandleRef} onProjectStateChange={onProjectStateChange} />
         </div>
         <div className="flex-1 p-3 md:p-6 flex-col gap-3 md:gap-6 animate-in fade-in overflow-hidden font-sans font-bold" style={{ display: synthMode === 'manual' ? 'flex' : 'none' }} onPointerUp={handleMouseUp}>
             <EditorModeBar
@@ -750,4 +847,4 @@ const ConsonantTab: React.FC<ConsonantTabProps> = ({ audioContext, files, onAddT
     );
 };
 
-export default ConsonantTab;
+export default React.memo(ConsonantTab);

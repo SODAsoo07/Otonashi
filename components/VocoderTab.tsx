@@ -1,11 +1,12 @@
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Mic2, Activity, Play, Save, Settings2, AudioLines, Music2, Cpu, Zap, Snowflake, Pencil, RotateCcw, Camera, MoveVertical, Lightbulb } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { AudioFile, EQBand } from '../types';
 import { AudioUtils } from '../utils/audioUtils';
 import ParametricEQ from './ParametricEQ';
 import RangeControl from './ui/RangeControl';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
 
 interface VocoderTabProps {
     audioContext: AudioContext;
@@ -13,6 +14,8 @@ interface VocoderTabProps {
     onAddToRack: (buffer: AudioBuffer, name: string) => void;
     isActive: boolean;
     monitorGainValue?: number;  // 0~1.0 (재생 시만 적용)
+    projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+    onProjectStateChange?: () => void;
 }
 
 type VocoderCarrierWave = 'sawtooth' | 'square' | 'pulse';
@@ -205,7 +208,34 @@ const createPulseBufferSource = (context: OfflineAudioContext, frequency: number
     return source;
 };
 
-const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0 }) => {
+const DEFAULT_VOCODER_EQ_BANDS: EQBand[] = [
+    { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
+    { id: 2, type: 'peaking', freq: 2000, gain: 0, q: 1.0, on: true },
+    { id: 3, type: 'highshelf', freq: 8000, gain: 0, q: 0.7, on: true },
+];
+
+const DEFAULT_VOCODER_SNAPSHOT = {
+    modulatorId: '',
+    carrierMode: 'synth' as 'synth' | 'file',
+    carrierId: '',
+    synthWave: 'sawtooth' as VocoderCarrierWave,
+    synthPitch: 110,
+    synthDetune: 0,
+    noiseMix: 0.1,
+    bands: 16,
+    qFactor: 5.0,
+    makeUpGain: 4.0,
+    reactionTime: 40,
+    sibilanceAmount: 0.0,
+    sibilanceFreq: 5000,
+    freeze: false,
+    enableFormantShift: false,
+    formantShift: 1.0,
+    bandGains: new Array(16).fill(1.0) as number[],
+    eqBands: DEFAULT_VOCODER_EQ_BANDS,
+};
+
+const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
     const text = VOCODER_TEXT[language];
     // Sources
@@ -243,12 +273,103 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
     const [playheadTime, setPlayheadTime] = useState(0);
 
     // EQ
-    const [eqBands, setEqBands] = useState<EQBand[]>([
-        { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
-        { id: 2, type: 'peaking', freq: 2000, gain: 0, q: 1.0, on: true },
-        { id: 3, type: 'highshelf', freq: 8000, gain: 0, q: 0.7, on: true }
-    ]);
+    const [eqBands, setEqBands] = useState<EQBand[]>(() => DEFAULT_VOCODER_EQ_BANDS.map(b => ({ ...b })));
     const [showEQ, setShowEQ] = useState(false);
+
+    const [importSeq, setImportSeq] = useState(0);
+    const didMountRef = useRef(false);
+    const lastImportSeqRef = useRef(0);
+    const lastNotifiedSigRef = useRef('');
+
+    const projectSnapshot = useMemo(() => ({
+        modulatorId,
+        carrierMode,
+        carrierId,
+        synthWave,
+        synthPitch,
+        synthDetune,
+        noiseMix,
+        bands,
+        qFactor,
+        makeUpGain,
+        reactionTime,
+        sibilanceAmount,
+        sibilanceFreq,
+        freeze,
+        enableFormantShift,
+        formantShift,
+        bandGains,
+        eqBands,
+    }), [
+        modulatorId, carrierMode, carrierId, synthWave, synthPitch, synthDetune, noiseMix,
+        bands, qFactor, makeUpGain, reactionTime, sibilanceAmount, sibilanceFreq, freeze,
+        enableFormantShift, formantShift, bandGains, eqBands,
+    ]);
+
+    useEffect(() => {
+        const sig = JSON.stringify(projectSnapshot);
+        if (!didMountRef.current) {
+            didMountRef.current = true;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (importSeq !== lastImportSeqRef.current) {
+            lastImportSeqRef.current = importSeq;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            onProjectStateChange?.();
+        }
+    }, [projectSnapshot, importSeq, onProjectStateChange]);
+
+    const applySnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
+        const s = isPlainObject(raw) ? raw : {};
+        const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+        const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+        setModulatorId(typeof s.modulatorId === 'string' ? s.modulatorId : '');
+        setCarrierMode(s.carrierMode === 'file' ? 'file' : 'synth');
+        setCarrierId(typeof s.carrierId === 'string' ? s.carrierId : '');
+        const waves: VocoderCarrierWave[] = ['sawtooth', 'square', 'pulse'];
+        setSynthWave(waves.includes(s.synthWave as VocoderCarrierWave) ? (s.synthWave as VocoderCarrierWave) : 'sawtooth');
+        const nextPitch = Math.min(MAX_SYNTH_PITCH, Math.max(MIN_SYNTH_PITCH, num(s.synthPitch, 110)));
+        setSynthPitch(nextPitch);
+        setSynthPitchInput(String(nextPitch));
+        setSynthDetune(num(s.synthDetune, 0));
+        setNoiseMix(num(s.noiseMix, 0.1));
+        const nextBands = Math.max(4, Math.min(64, Math.round(num(s.bands, 16))));
+        setBands(nextBands);
+        setQFactor(num(s.qFactor, 5.0));
+        setMakeUpGain(num(s.makeUpGain, 4.0));
+        setReactionTime(num(s.reactionTime, 40));
+        setSibilanceAmount(num(s.sibilanceAmount, 0.0));
+        setSibilanceFreq(num(s.sibilanceFreq, 5000));
+        setFreeze(bool(s.freeze, false));
+        setEnableFormantShift(bool(s.enableFormantShift, false));
+        setFormantShift(num(s.formantShift, 1.0));
+        const nextGains = Array.isArray(s.bandGains) && s.bandGains.length === nextBands
+            ? s.bandGains.map(g => (typeof g === 'number' && Number.isFinite(g) ? Math.max(0, Math.min(2, g)) : 1.0))
+            : new Array(nextBands).fill(1.0);
+        setBandGains(nextGains);
+        const validEq = Array.isArray(s.eqBands)
+            ? s.eqBands.filter((b): b is EQBand => isPlainObject(b) && typeof b.id === 'number' && typeof b.type === 'string' && typeof b.freq === 'number' && typeof b.gain === 'number' && typeof b.q === 'number' && typeof b.on === 'boolean').map(b => ({ ...b }))
+            : [];
+        setEqBands(validEq.length > 0 ? validEq : DEFAULT_VOCODER_EQ_BANDS.map(b => ({ ...b })));
+        setGeneratedBuffer(null);
+        setImportSeq(seq => seq + 1);
+    }, []);
+
+    useEffect(() => {
+        if (!projectHandleRef) return;
+        projectHandleRef.current = {
+            exportState: () => (jsonEqual(projectSnapshot, DEFAULT_VOCODER_SNAPSHOT) ? null : projectSnapshot),
+            importState: applySnapshot,
+        };
+        return () => {
+            if (projectHandleRef) projectHandleRef.current = null;
+        };
+    }, [projectHandleRef, projectSnapshot, applySnapshot]);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const sourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -897,4 +1018,4 @@ const VocoderTab: React.FC<VocoderTabProps> = ({ audioContext, files, onAddToRac
     );
 };
 
-export default VocoderTab;
+export default React.memo(VocoderTab);

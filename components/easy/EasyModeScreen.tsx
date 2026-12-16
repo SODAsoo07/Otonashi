@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
-import JSZip from 'jszip';
+import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, XCircle } from 'lucide-react';
+import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
+import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
 import {
@@ -8,7 +9,6 @@ import {
   consonantLevelDb,
   consonantLoudnessMatchDb,
   withBankConsonant,
-  prepareTandoku,
   renderTandokuEntry,
   type EntryOverride,
   type PreparedTandoku,
@@ -18,18 +18,22 @@ import type { VowelMode } from '../../packages/engine-renderer/src/voicebank/vow
 import { JAPANESE_TANDOKU, type TandokuEntry } from '../../packages/engine-renderer/src/voicebank/japanese';
 import { KOREAN_TANDOKU } from '../../packages/engine-renderer/src/voicebank/korean';
 import { ENGLISH_CC_CLUSTERS, ENGLISH_PREVIEW_ENTRIES, type EnglishVowel } from '../../packages/engine-renderer/src/voicebank/english';
-import { buildVoicebankUnifiedAsync, FORMAT_ADAPTERS, type BuiltBankLine } from '../../packages/engine-renderer/src/voicebank/formatAdapter';
+import { FORMAT_ADAPTERS, type BuiltBankLine } from '../../packages/engine-renderer/src/voicebank/formatAdapter';
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import { resolveConsonantSourceId, resolvePreparedVowelSource, resolveVowelSourceId, type ExtraConsonantSources, type ExtraVowelSources } from '../../packages/engine-renderer/src/voicebank/sourceManager';
-import { renderTestPhrase, twinkleTestPhrase } from '../../packages/engine-renderer/src/voicebank/testPhrase';
+import { twinkleTestPhrase } from '../../packages/engine-renderer/src/voicebank/testPhrase';
+import { EasySynthClient } from '../../utils/easySynthAsync';
 import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
 import VoicebankImportModal, { type RegisteredAudioInput } from './VoicebankImportModal';
+import EasyQualityHelpModal from './EasyQualityHelpModal';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
+
+const bakedResampleCache = new WeakMap<AudioBuffer, Float32Array>();
 
 const LINE_COUNT: Record<EasyBankFormat, number> = {
   tandoku: FORMAT_ADAPTERS.tandoku.lineCount,
@@ -89,6 +93,7 @@ const TEXT = {
     consonantModeLabel: '자음 적용 방식',
     consonantModeTexture: '질감 재사용',
     consonantModeClip: '원본 클립 접합',
+    consonantModeHint: '개별 자음 WAV(또는 불러온 음원 자음)가 있을 때, 질감만 재사용해 새로 합성할지 원본 자음 클립을 그대로 접합할지 언제든 바꿀 수 있습니다.',
     testPhraseButton: '테스트 노래 미리부르기',
     testPhraseStop: '테스트 노래 정지',
     testPhraseRendering: '노래 합성 중...',
@@ -96,6 +101,7 @@ const TEXT = {
     clarityBalanceHint: '모음 강도·소재 강도·자음 길이·자음 세기를 한 번에 조절합니다. 1은 무타우 원본 개성 최우선, 5는 발음 명료도 최우선입니다.',
     clarityLevels: ['개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
     clarityCustom: '사용자 지정',
+    qualityGuideButton: '품질 확인 가이드',
     none: '없음 (자음 프리셋 사용)',
     pick: '보관함에서 선택',
     drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
@@ -217,6 +223,7 @@ const TEXT = {
     consonantModeLabel: 'Consonant mode',
     consonantModeTexture: 'Texture (Klatt)',
     consonantModeClip: 'Direct clip',
+    consonantModeHint: 'When per-consonant WAVs (or imported bank consonants) are set, switch anytime between reshaping their texture or splicing the original consonant clips directly.',
     testPhraseButton: 'Sing test phrase',
     testPhraseStop: 'Stop test phrase',
     testPhraseRendering: 'Rendering song...',
@@ -224,6 +231,7 @@ const TEXT = {
     clarityBalanceHint: 'Adjusts vowel strength, material strength, consonant length, and consonant gain together. 1 preserves raw inanimate character; 5 maximizes pronunciation clarity.',
     clarityLevels: ['Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
     clarityCustom: 'Custom',
+    qualityGuideButton: 'Quality guide',
     none: 'None (use consonant presets)',
     pick: 'Pick from the rack',
     drop: 'Drop a sound file here or click to add',
@@ -345,6 +353,7 @@ const TEXT = {
     consonantModeLabel: '子音の適用方式',
     consonantModeTexture: '質感再利用',
     consonantModeClip: '元クリップ接合',
+    consonantModeHint: '子音別 WAV (または読み込んだ音源の子音) がある場合、質感を再利用して合成するか元クリップをそのまま接合するかをいつでも切り替えられます。',
     testPhraseButton: 'テスト歌唱を試聴',
     testPhraseStop: 'テスト歌唱を停止',
     testPhraseRendering: '歌唱を合成中...',
@@ -352,6 +361,7 @@ const TEXT = {
     clarityBalanceHint: '母音の強さ・素材の強さ・子音の長さ・子音の強さをまとめて調整します。1 は元の素材の個性優先、5 は発音の明瞭さ優先です。',
     clarityLevels: ['個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
     clarityCustom: 'カスタム',
+    qualityGuideButton: '品質ガイド',
     none: 'なし (子音プリセットを使用)',
     pick: 'ラックから選択',
     drop: '音声ファイルをドロップ、またはクリックして追加',
@@ -571,10 +581,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const { language } = useLanguage();
   const text = TEXT[language];
   const { settings } = recipe;
+  const synthClientRef = useRef<EasySynthClient | null>(null);
+  if (!synthClientRef.current) synthClientRef.current = new EasySynthClient();
+  useEffect(() => () => { synthClientRef.current?.dispose(); }, []);
+
   const [prepared, setPrepared] = useState<PreparedTandoku | null>(null);
+  const preparedIdRef = useRef(0);
   const [analyzing, setAnalyzing] = useState(false);
-  /** The last full build: its 음원 점검 and bank gain (standalone or CVVC, per the recipe's format). */
-  const [bank, setBank] = useState<{ check: VoicebankCheck; gain: number; lines: BankLine[] } | null>(null);
+  const [analyzeProgress, setAnalyzeProgress] = useState<[number, number] | null>(null);
+  /** The last full build: its 음원 점검, bank gain, and worker buildId (reused directly on Export). */
+  const [bank, setBank] = useState<{ buildId: number; token: object; check: VoicebankCheck; gain: number; lines: BankLine[] } | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [problemOnly, setProblemOnly] = useState(false);
   const bankLanguage: EasyBankLanguage = recipe.language ?? 'ja';
@@ -587,6 +603,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
   const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [qualityHelpOpen, setQualityHelpOpen] = useState(false);
   const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const vowelBulkRef = useRef<HTMLInputElement>(null);
   const consonantBulkRef = useRef<HTMLInputElement>(null);
@@ -822,97 +839,166 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
 
-  // Step 1: analyse and pitch the default + per-vowel + per-consonant sources (once per source / target change).
+  // Step 1: analyse and pitch the default + per-vowel + per-consonant sources in the background worker.
   useEffect(() => {
-    if (!vowelFile) { setPrepared(null); setBank(null); return; }
+    if (!vowelFile) {
+      preparedIdRef.current = 0;
+      setPrepared(null);
+      setBank(null);
+      setAnalyzeProgress(null);
+      return;
+    }
     setAnalyzing(true);
+    setAnalyzeProgress(null);
+    const signal = { cancelled: false };
+    let activeJobId: number | null = null;
     const t = window.setTimeout(() => {
-      try {
-        const extraSources: ExtraVowelSources = {};
-        let hasExtra = false;
-        for (const [vowelKey, fileId] of Object.entries(activeVowelSourceIds)) {
-          const f = files.find(x => x.id === fileId);
-          if (!f) continue;
-          extraSources[vowelKey] = monoOf(f.buffer);
-          hasExtra = true;
+      // Deduplicate mono PCM by fileId so shared sources (e.g. 5 Japanese vowels mapped to 16 English vowels)
+      // transfer once and hit sourceManager's Float32Array reference cache instead of re-analyzing redundantly.
+      const monoById = new Map<string, { samples: Float32Array; sampleRate: number }>();
+      const getMono = (f: AudioFile) => {
+        let hit = monoById.get(f.id);
+        if (!hit) {
+          hit = monoOf(f.buffer);
+          monoById.set(f.id, hit);
         }
-        const extraConsonants: ExtraConsonantSources = {};
-        let hasExtraCons = false;
-        for (const [cKey, fileId] of Object.entries(activeConsonantSourceIds)) {
-          const f = files.find(x => x.id === fileId);
-          if (!f) continue;
-          extraConsonants[cKey] = monoOf(f.buffer);
-          hasExtraCons = true;
-        }
-        setPrepared(prepareTandoku(
-          monoOf(vowelFile.buffer),
-          consonantFile ? monoOf(consonantFile.buffer) : undefined,
-          settings,
-          hasExtra ? extraSources : undefined,
-          hasExtraCons ? extraConsonants : undefined,
-        ));
-      } finally {
-        setAnalyzing(false);
+        return hit;
+      };
+      const extraSources: ExtraVowelSources = {};
+      let hasExtra = false;
+      for (const [vowelKey, fileId] of Object.entries(activeVowelSourceIds)) {
+        const f = files.find(x => x.id === fileId);
+        if (!f) continue;
+        extraSources[vowelKey] = getMono(f);
+        hasExtra = true;
       }
+      const extraConsonants: ExtraConsonantSources = {};
+      let hasExtraCons = false;
+      for (const [cKey, fileId] of Object.entries(activeConsonantSourceIds)) {
+        const f = files.find(x => x.id === fileId);
+        if (!f) continue;
+        extraConsonants[cKey] = getMono(f);
+        hasExtraCons = true;
+      }
+      void synthClientRef.current!.prepare(
+        {
+          vowel: getMono(vowelFile),
+          consonant: consonantFile ? getMono(consonantFile) : undefined,
+          settings,
+          extraVowelSources: hasExtra ? extraSources : undefined,
+          extraConsonantSources: hasExtraCons ? extraConsonants : undefined,
+        },
+        {
+          signal,
+          onJobStart: id => { activeJobId = id; },
+          onProgress: (done, total) => {
+            if (!signal.cancelled && total > 1) setAnalyzeProgress([done, total]);
+          },
+        },
+      ).then(res => {
+        if (signal.cancelled) return;
+        if (res) {
+          preparedIdRef.current = res.preparedId;
+          setPrepared(res.prepared);
+        }
+        setAnalyzing(false);
+        setAnalyzeProgress(null);
+      }).catch(() => {
+        if (!signal.cancelled) {
+          setAnalyzing(false);
+          setAnalyzeProgress(null);
+        }
+      });
     }, 30);
-    return () => window.clearTimeout(t);
+    return () => {
+      signal.cancelled = true;
+      if (activeJobId !== null) synthClientRef.current?.cancelJob(activeJobId);
+      window.clearTimeout(t);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vowelFile, consonantFile, extraVowelSourcesKey, extraConsonantSourcesKey, vowelSourceHzKey, settings.targetHz, settings.sourceHz, settings.flattenPitch]);
 
   /** Baked cells' audio, read from their rack files (mono, 44.1 kHz, bank gain divided out). */
   const bakedAudio = useMemo(() => {
     const map: Record<string, BakedEntry> = {};
+    const fileMap = new Map<string, AudioFile>(files.map(f => [f.id, f]));
     for (const [alias, o] of Object.entries(settings.overrides) as Array<[string, EntryOverride]>) {
       if (!o.baked) continue;
-      const file = files.find(f => f.id === o.baked!.fileId);
+      const file = fileMap.get(o.baked.fileId);
       if (!file) continue;
-      const mono = monoOf(file.buffer);
-      const at44 = resamplePcm(mono.samples, mono.sampleRate, UTAU_SAMPLE_RATE);
+      let base44 = bakedResampleCache.get(file.buffer);
+      if (!base44) {
+        const mono = monoOf(file.buffer);
+        base44 = mono.sampleRate === UTAU_SAMPLE_RATE
+          ? mono.samples
+          : resamplePcm(mono.samples, mono.sampleRate, UTAU_SAMPLE_RATE);
+        bakedResampleCache.set(file.buffer, base44);
+      }
       const g = o.baked.gain > 0 ? 1 / o.baked.gain : 1;
-      for (let i = 0; i < at44.length; i++) at44[i] *= g;
-      map[alias] = { samples: at44, phonemes: o.baked.phonemes };
+      const scaled = g === 1 ? base44 : new Float32Array(base44.length);
+      if (g !== 1) {
+        for (let i = 0; i < base44.length; i++) scaled[i] = base44[i] * g;
+      }
+      map[alias] = { samples: scaled, phonemes: o.baked.phonemes };
     }
     return map;
   }, [files, settings.overrides]);
 
+  /** Identity token representing the exact current inputs to a whole-bank build (used to avoid rebuilding on Export). */
+  const buildInputToken = useMemo(() => ({}), [prepared, settings, bakedAudio, format, bankLanguage, includeCc]);
+
   /**
-   * The whole bank for the current language and format via the unified format adapter.
-   * Renders in slices and yields so the page stays responsive and changes cancel cleanly.
+   * Builds and checks the whole bank for the current language and format in the background Web Worker.
    */
-  const buildBank = async (p: PreparedTandoku, signal?: { cancelled: boolean }) => {
-    const showProgress = format === 'vcv' || format === 'ko-cvvc' || format === 'arpasing';
-    const r = await buildVoicebankUnifiedAsync({
-      prepared: p,
-      settings,
-      language: bankLanguage,
-      format,
-      includeCc,
-      baked: bakedAudio,
-      options: {
+  const buildBank = async (
+    p: PreparedTandoku,
+    token: object,
+    signal?: { cancelled: boolean },
+    onJobStart?: (jobId: number) => void,
+  ) => {
+    const showProgress = format !== 'tandoku' || bankLanguage === 'ko';
+    const r = await synthClientRef.current!.buildBank(
+      {
+        preparedId: preparedIdRef.current,
+        prepared: p,
+        settings,
+        language: bankLanguage,
+        format,
+        includeCc,
+        baked: bakedAudio,
+        reportProgress: showProgress,
+      },
+      {
         signal,
+        onJobStart,
         onProgress: showProgress ? (done, total) => setProgress([done, total]) : undefined,
       },
-    });
+    );
     if (showProgress) setProgress(null);
-    return r;
+    return r ? { ...r, token } : null;
   };
 
-  // Whole bank + 음원 점검, debounced while the user is moving sliders.
-  // CVVC builds render transition lines in slices so the page remains responsive.
+  // Whole bank + 음원 점검, debounced while the user is moving sliders, off the main thread.
   useEffect(() => {
     if (!prepared) return;
     setChecking(true);
     const signal = { cancelled: false };
+    let activeJobId: number | null = null;
     const t = window.setTimeout(() => {
-      void buildBank(prepared, signal).then(result => {
+      void buildBank(prepared, buildInputToken, signal, id => { activeJobId = id; }).then(result => {
         if (signal.cancelled) return;
         if (result) setBank(result);
         setChecking(false);
       }).catch(() => { if (!signal.cancelled) setChecking(false); });
     }, 600);
-    return () => { signal.cancelled = true; window.clearTimeout(t); setProgress(null); };
+    return () => {
+      signal.cancelled = true;
+      if (activeJobId !== null) synthClientRef.current?.cancelJob(activeJobId);
+      window.clearTimeout(t);
+      setProgress(null);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prepared, settings, bakedAudio, format, bankLanguage, includeCc]);
+  }, [buildInputToken]);
 
   const issuesByAlias = useMemo(() => {
     const map = new Map<string, CheckIssue[]>();
@@ -931,7 +1017,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setPlaying(null);
   }, []);
 
-  useEffect(() => { if (!isActive) stop(); }, [isActive, stop]);
+  useEffect(() => {
+    if (!isActive) {
+      stop();
+      synthClientRef.current?.cancelTestPhrase();
+      setRenderingPhrase(false);
+    }
+  }, [isActive, stop]);
 
   const playSamples = useCallback(async (samples: Float32Array, key: string) => {
     stop();
@@ -1008,19 +1100,22 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     });
   };
 
-  const playTestPhrase = () => {
+  const playTestPhrase = async () => {
     if (playing === 'test-phrase') { stop(); return; }
-    if (!prepared || renderingPhrase) return;
+    if (renderingPhrase) {
+      synthClientRef.current?.cancelTestPhrase();
+      setRenderingPhrase(false);
+      return;
+    }
+    if (!prepared) return;
     stop();
     setRenderingPhrase(true);
-    window.setTimeout(() => {
-      try {
-        const r = renderTestPhrase(prepared, settings, bankLanguage);
-        void playSamples(r.samples, 'test-phrase');
-      } finally {
-        setRenderingPhrase(false);
-      }
-    }, 15);
+    try {
+      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage);
+      if (r) void playSamples(r.samples, 'test-phrase');
+    } finally {
+      setRenderingPhrase(false);
+    }
   };
 
   const playRow = (row: string) => {
@@ -1043,24 +1138,40 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     if (!prepared || exporting) return;
     setExporting(true);
     try {
-      await new Promise(r => setTimeout(r, 30));
-      const result = await buildBank(prepared);
-      if (!result) return;
-      setBank(result);
+      // Reuse the already-completed worker build when inputs haven't changed (avoids rebuilding from scratch).
+      let result = bank && bank.token === buildInputToken ? bank : null;
+      if (!result) {
+        result = await buildBank(prepared, buildInputToken);
+        if (!result) return;
+        setBank(result);
+      }
       if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
-      const zip = new JSZip();
-      const folder = zip.folder(settings.name || `otonashi-${format}`)!;
-      const files = await result.files({ onProgress: (done, total) => setExportProgress([done, total]) });
+      const folderName = settings.name || `otonashi-${format}`;
+      let files = null;
+      try {
+        files = await synthClientRef.current!.exportFiles(result.buildId, {
+          onProgress: (done, total) => setExportProgress([done, total]),
+        });
+      } catch {
+        // Worker was reset or cache expired: rebuild once and encode files.
+        const rebuilt = await buildBank(prepared, buildInputToken);
+        if (!rebuilt) return;
+        setBank(rebuilt);
+        files = await synthClientRef.current!.exportFiles(rebuilt.buildId, {
+          onProgress: (done, total) => setExportProgress([done, total]),
+        });
+      }
       if (!files) return;
-      for (const f of files) folder.file(f.path, f.bytes);
-      folder.file('otonashi-easy-recipe.json', JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2));
-      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${settings.name || `otonashi-${format}`}.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const zipEntries: ZipFileInput[] = files.map(f => ({
+        path: `${folderName}/${f.path}`,
+        data: f.bytes,
+      }));
+      zipEntries.push({
+        path: `${folderName}/otonashi-easy-recipe.json`,
+        data: JSON.stringify({ ...recipe, rendererVersion: EASY_RENDERER_VERSION }, null, 2),
+      });
+      const blob = await buildZipBlobAsync(zipEntries);
+      triggerBlobDownload(blob, `${folderName}.zip`);
     } finally {
       setExporting(false);
       setExportProgress(null);
@@ -1086,7 +1197,20 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     <div data-testid="easy-mode-screen" className="flex-1 p-6 flex flex-col gap-5 overflow-y-auto custom-scrollbar font-sans">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-xl font-black text-slate-800"><Wand2 size={22} className="text-indigo-500" /> {text.title}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="flex items-center gap-2 text-xl font-black text-slate-800"><Wand2 size={22} className="text-indigo-500" /> {text.title}</h2>
+            <button
+              type="button"
+              data-testid="easy-quality-help-button"
+              onClick={() => setQualityHelpOpen(true)}
+              title={text.qualityGuideButton}
+              aria-label={text.qualityGuideButton}
+              className="flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-black text-indigo-700 transition-colors hover:bg-indigo-100"
+            >
+              <HelpCircle size={14} />
+              <span>{text.qualityGuideButton}</span>
+            </button>
+          </div>
           <p className="mt-1 text-xs font-bold text-slate-500">{text.subtitle}</p>
         </div>
         <button
@@ -1550,9 +1674,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 <button
                   type="button"
                   data-testid="easy-test-phrase-play"
-                  disabled={!prepared || renderingPhrase}
-                  onClick={playTestPhrase}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+                  disabled={!prepared}
+                  onClick={() => void playTestPhrase()}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' || renderingPhrase ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
                 >
                   {renderingPhrase ? <Loader2 size={14} className="animate-spin" /> : playing === 'test-phrase' ? <Square size={12} /> : <Play size={13} />}
                   {renderingPhrase ? text.testPhraseRendering : playing === 'test-phrase' ? text.testPhraseStop : text.testPhraseButton}
@@ -1662,7 +1786,14 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 <ChevronDown size={14} className={`transition-transform ${checkOpen ? '' : '-rotate-90'}`} /> {text.check}
               </button>
               {checking || analyzing ? (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400"><Loader2 size={12} className="animate-spin" /> {analyzing ? text.analyzing : progress ? text.building(progress[0], progress[1]) : text.checking}</span>
+                <span className="flex items-center gap-1 text-[11px] font-bold text-slate-400">
+                  <Loader2 size={12} className="animate-spin" />
+                  {analyzing
+                    ? (analyzeProgress ? `${text.analyzing} ${analyzeProgress[0]}/${analyzeProgress[1]}` : text.analyzing)
+                    : progress
+                      ? text.building(progress[0], progress[1])
+                      : text.checking}
+                </span>
               ) : bank ? (
                 bank.check.errors === 0 && bank.check.warnings === 0 ? (
                   <span data-testid="easy-check-summary" className="flex items-center gap-1 text-[11px] font-black text-emerald-600"><CheckCircle2 size={13} /> {text.checkOk}</span>
@@ -1890,10 +2021,40 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               })()}
             </div>
           )}
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
-            <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
-            <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
+          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-slate-500">{text.consonantModeLabel}</span>
+                {activeConsonantSourceCount > 0 && (
+                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-700">
+                    {activeConsonantSourceCount}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+                {(['texture', 'clip'] as const).map(m => {
+                  const active = (settings.consonantSourceMode ?? 'texture') === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      data-testid={`easy-main-consonant-mode-${m}`}
+                      aria-pressed={active}
+                      onClick={() => setSettings({ consonantSourceMode: m === 'texture' ? undefined : 'clip' })}
+                      className={`rounded-md py-1.5 text-[11px] font-black transition-colors ${active ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      {m === 'texture' ? text.consonantModeTexture : text.consonantModeClip}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantModeHint}</p>
+            </div>
+            <div className="border-t border-slate-100 pt-2 space-y-2">
+              <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
+              <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
+              <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
+            </div>
           </div>
         </div>
       </div>
@@ -1909,6 +2070,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           }}
           onClose={() => setImportModalOpen(false)}
         />
+      )}
+      {qualityHelpOpen && (
+        <EasyQualityHelpModal onClose={() => setQualityHelpOpen(false)} />
       )}
     </div>
   );

@@ -1,14 +1,15 @@
-﻿import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+﻿import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import { Activity, AudioLines, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Mic2, MoreVertical, Redo2, Undo2, Upload, User, Volume2, Wand2, X } from 'lucide-react';
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import FileRack from './components/FileRack';
 import HelpModal from './components/HelpModal';
-import StudioTab from './components/StudioTab';
-import ConsonantTab from './components/ConsonantTab';
-import AdvancedTractTab from './components/AdvancedTractTab';
-import ConsonantGeneratorTab from './components/ConsonantGeneratorTab';
-import VocoderTab from './components/VocoderTab';
 import EasyModeScreen from './components/easy/EasyModeScreen';
+
+const StudioTab = lazy(() => import('./components/StudioTab'));
+const ConsonantTab = lazy(() => import('./components/ConsonantTab'));
+const AdvancedTractTab = lazy(() => import('./components/AdvancedTractTab'));
+const ConsonantGeneratorTab = lazy(() => import('./components/ConsonantGeneratorTab'));
+const VocoderTab = lazy(() => import('./components/VocoderTab'));
 import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe, type TractCellEditRequest } from './components/easy/recipe';
 import { sameCellTract } from './packages/engine-renderer/src/voicebank/tractVowel';
 import { alignBakedPhonemes } from './packages/engine-renderer/src/voicebank/bake';
@@ -17,11 +18,50 @@ import type { ConsonantSpec } from './packages/engine-renderer/src/consonant/typ
 import { withoutBankConsonant } from './packages/engine-renderer/src/voicebank/build';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { AudioFile, UIConfig } from './types';
-import { AudioUtils } from './utils/audioUtils';
 import { LANGUAGE_LABELS } from './utils/translations';
 import { useIsMobile } from './utils/useIsMobile';
+import { buildZipBlobAsync, type ZipFileInput } from './utils/zipAsync';
+import {
+    AUTOSAVE_INTERVAL_MS,
+    AUTOSAVE_OTZ_PREFIX,
+    MAX_FILE_BYTES,
+    MAX_PROJECT_BYTES,
+    MAX_TOTAL_UPLOAD_BYTES,
+    MAX_UPLOAD_FILES,
+    MAX_ZIP_ENTRIES,
+    MAX_ZIP_ENTRY_BYTES,
+    MAX_ZIP_TOTAL_BYTES,
+    PROJECT_VERSION,
+    ProjectStorageError,
+    base64ToArrayBuffer,
+    clearAutosavePayload,
+    decodeAudioDataUrl,
+    encodeProjectWav,
+    extractPackedAudioEntries,
+    isIncrementalAutosave,
+    isZipBuffer,
+    readAutosavePayload,
+    readIncrementalAutosaveAudio,
+    readPackedManifestOnly,
+    safeZipAudioPath,
+    sanitizeAdvancedTabsState,
+    sanitizeUiConfig,
+    triggerBlobDownload,
+    validateLegacyProjectData,
+    writeAutosavePayload,
+    writeIncrementalAutosave,
+    type AdvancedTabHandle,
+    type AdvancedTabsProjectState,
+    type AutosavePayload,
+    type LegacySerializedProjectData,
+    type PackedProjectFileData,
+    type PackedSerializedProjectData,
+    type ProjectAppMode,
+    type ProjectTabId,
+} from './utils/projectStorage';
 
-type TabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder';
+type TabId = ProjectTabId;
+type AppMode = ProjectAppMode;
 type HistoryState = {
     files: AudioFile[];
     activeFileId: string | null;
@@ -30,63 +70,24 @@ type TabHistory = {
     undo: HistoryState[];
     redo: HistoryState[];
 };
-type LegacyProjectFileData = {
-    id: string;
-    name: string;
-    data: string;
-};
-type LegacySerializedProjectData = {
-    version: string;
-    timestamp?: number;
-    files: LegacyProjectFileData[];
-    ui: UIConfig;
-    activeFileId?: string | null;
-    activeTab?: TabId;
-    fileCounter?: number;
-    appMode?: AppMode;
-    easyRecipe?: EasyRecipe;
-};
-type PackedProjectFileData = {
-    id: string;
-    name: string;
-    path: string;
-};
-type PackedSerializedProjectData = {
-    version: string;
-    format: 'otz';
-    timestamp?: number;
-    files: PackedProjectFileData[];
-    ui: UIConfig;
-    activeFileId?: string | null;
-    activeTab?: TabId;
-    fileCounter?: number;
-    appMode?: AppMode;
-    easyRecipe?: EasyRecipe;
-};
 
 /** Easy mode (M2) is the first screen; the five tool tabs live under "advanced". */
-type AppMode = 'easy' | 'advanced';
 const APP_MODE_KEY = 'otonashi.appMode';
 const readAppMode = (): AppMode => {
     try { return localStorage.getItem(APP_MODE_KEY) === 'advanced' ? 'advanced' : 'easy'; } catch { return 'easy'; }
 };
 
-const AUTOSAVE_KEY = 'otonashi_autosave_v1';
-const AUTOSAVE_DB = 'otonashi_autosave_db';
-const AUTOSAVE_STORE = 'sessions';
-const AUTOSAVE_RECORD_ID = 'latest';
-const AUTOSAVE_INTERVAL_MS = 10000;
-/** WAV bytes per rack buffer: a buffer is never edited in place (an edit makes a new one), so autosaves reuse them. */
-const wavBytesCache = new WeakMap<AudioBuffer, ArrayBuffer>();
-const AUTOSAVE_OTZ_PREFIX = 'OTZB64:';
-const MAX_UPLOAD_FILES = 50;
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
-const MAX_TOTAL_UPLOAD_BYTES = 500 * 1024 * 1024;
-const MAX_PROJECT_BYTES = 500 * 1024 * 1024;
-const MAX_ZIP_ENTRIES = 200;
-const MAX_ZIP_ENTRY_BYTES = 150 * 1024 * 1024;
-const MAX_ZIP_TOTAL_BYTES = 700 * 1024 * 1024;
-type AutosavePayload = string | Blob | ArrayBuffer;
+/** Monotonic identity per AudioBuffer so length-preserving studio edits always update autosaveSignature and IDB audio keys. */
+const bufferVersionMap = new WeakMap<AudioBuffer, number>();
+let nextBufferVersion = 1;
+const getBufferVersion = (buffer: AudioBuffer): number => {
+    let ver = bufferVersionMap.get(buffer);
+    if (ver === undefined) {
+        ver = nextBufferVersion++;
+        bufferVersionMap.set(buffer, ver);
+    }
+    return ver;
+};
 
 const createEmptyTabHistories = (): Record<TabId, TabHistory> => ({
     editor: { undo: [], redo: [] },
@@ -104,109 +105,6 @@ const normalizeTabId = (value: unknown): TabId => {
     return tabIds.includes(value as TabId) ? value as TabId : 'editor';
 };
 
-const openAutosaveDb = (): Promise<IDBDatabase> => {
-    return new Promise((resolve, reject) => {
-        const req = indexedDB.open(AUTOSAVE_DB, 1);
-        req.onupgradeneeded = () => {
-            const db = req.result;
-            if (!db.objectStoreNames.contains(AUTOSAVE_STORE)) {
-                db.createObjectStore(AUTOSAVE_STORE);
-            }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-    });
-};
-
-const arrayBufferToBase64 = (buffer: ArrayBuffer): string => {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-        const chunk = bytes.subarray(i, i + chunkSize);
-        let piece = '';
-        for (let j = 0; j < chunk.length; j++) piece += String.fromCharCode(chunk[j]);
-        binary += piece;
-    }
-    return btoa(binary);
-};
-
-const base64ToArrayBuffer = (base64: string): ArrayBuffer => {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes.buffer;
-};
-
-const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
-const isHexColor = (value: string) => /^#(?:[0-9a-fA-F]{3}){1,2}$/.test(value);
-const isLengthUnit = (value: string, min: number, max: number) => {
-    const matched = value.match(/^(\d+(?:\.\d+)?)rem$/);
-    if (!matched) return false;
-    const parsed = Number(matched[1]);
-    return Number.isFinite(parsed) && parsed >= min && parsed <= max;
-};
-
-const sanitizeUiConfig = (ui?: UIConfig): UIConfig | undefined => {
-    if (!ui) return undefined;
-    return {
-        primaryColor: isHexColor(ui.primaryColor) ? ui.primaryColor : '#209ad6',
-        accentColor: isHexColor(ui.accentColor) ? ui.accentColor : '#ec4899',
-        bgColor: isHexColor(ui.bgColor) ? ui.bgColor : '#f8f8f6',
-        panelRadius: isLengthUnit(ui.panelRadius, 0.25, 4) ? ui.panelRadius : '1.5rem',
-        headerHeight: isLengthUnit(ui.headerHeight, 2.5, 6) ? ui.headerHeight : '3.5rem',
-        sidebarWidth: clamp(Math.round(ui.sidebarWidth), 200, 600),
-    };
-};
-
-const readAutosavePayload = async (): Promise<AutosavePayload | null> => {
-    try {
-        const db = await openAutosaveDb();
-        return await new Promise((resolve, reject) => {
-            const tx = db.transaction(AUTOSAVE_STORE, 'readonly');
-            const store = tx.objectStore(AUTOSAVE_STORE);
-            const req = store.get(AUTOSAVE_RECORD_ID);
-            req.onsuccess = () => resolve((req.result as AutosavePayload | undefined) ?? null);
-            req.onerror = () => reject(req.error);
-        });
-    } catch {
-        return localStorage.getItem(AUTOSAVE_KEY);
-    }
-};
-
-const writeAutosavePayload = async (payload: AutosavePayload): Promise<void> => {
-    try {
-        const db = await openAutosaveDb();
-        await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction(AUTOSAVE_STORE, 'readwrite');
-            tx.objectStore(AUTOSAVE_STORE).put(payload, AUTOSAVE_RECORD_ID);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-        });
-    } catch {
-        if (typeof payload === 'string') {
-            localStorage.setItem(AUTOSAVE_KEY, payload);
-            return;
-        }
-        const arr = payload instanceof Blob ? await payload.arrayBuffer() : payload;
-        localStorage.setItem(AUTOSAVE_KEY, `${AUTOSAVE_OTZ_PREFIX}${arrayBufferToBase64(arr)}`);
-    }
-};
-
-const clearAutosavePayload = async (): Promise<void> => {
-    try {
-        const db = await openAutosaveDb();
-        await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction(AUTOSAVE_STORE, 'readwrite');
-            tx.objectStore(AUTOSAVE_STORE).delete(AUTOSAVE_RECORD_ID);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-        });
-    } finally {
-        localStorage.removeItem(AUTOSAVE_KEY);
-    }
-};
-
 const APP_TEXT = {
     ko: {
         subtitle: 'Augmented Vocal-Tract & Nasal Simulator',
@@ -222,7 +120,11 @@ const APP_TEXT = {
         redo: '현재 탭 작업 다시 실행',
         exportProject: '프로젝트 저장',
         importProject: '프로젝트 열기',
+        projectSaveError: '프로젝트를 저장하는 중 오류가 발생했습니다.',
         projectLoadError: '프로젝트를 불러오는 중 오류가 발생했습니다.',
+        projectTooLarge: '프로젝트 크기가 안전 한도를 초과했습니다.',
+        projectInvalidFormat: '유효한 OTONASHI 프로젝트 파일(.otz / .json)이 아닙니다.',
+        projectMissingAudio: (count: number) => `프로젝트를 불러왔지만 오디오 파일 ${count}개를 찾을 수 없어 제외되었습니다.`,
     },
     en: {
         subtitle: 'Augmented Vocal-Tract & Nasal Simulator',
@@ -238,7 +140,11 @@ const APP_TEXT = {
         redo: 'Redo current tab',
         exportProject: 'Save project',
         importProject: 'Open project',
+        projectSaveError: 'An error occurred while saving the project.',
         projectLoadError: 'An error occurred while loading the project.',
+        projectTooLarge: 'The project exceeds the safe size limit.',
+        projectInvalidFormat: 'This file is not a valid OTONASHI project (.otz / .json).',
+        projectMissingAudio: (count: number) => `Project loaded, but ${count} audio file(s) were missing from the archive.`,
     },
     ja: {
         subtitle: 'Augmented Vocal-Tract & Nasal Simulator',
@@ -254,7 +160,11 @@ const APP_TEXT = {
         redo: '現在のタブをやり直す',
         exportProject: 'プロジェクトを保存',
         importProject: 'プロジェクトを開く',
+        projectSaveError: 'プロジェクトの保存中にエラーが発生しました。',
         projectLoadError: 'プロジェクトの読み込み中にエラーが発生しました。',
+        projectTooLarge: 'プロジェクトのサイズが安全上限を超えています。',
+        projectInvalidFormat: '有効な OTONASHI プロジェクトファイル (.otz / .json) ではありません。',
+        projectMissingAudio: (count: number) => `プロジェクトを読み込みましたが、${count} 件の音声ファイルが見つかりませんでした。`,
     },
 } as const;
 
@@ -340,7 +250,53 @@ const AppContent: React.FC = () => {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const autosaveTimerRef = useRef<number | null>(null);
     const autosaveInFlightRef = useRef(false);
+    const autosaveQueuedRef = useRef(false);
+    const autosaveEpochRef = useRef(0);
     const lastAutosaveSignatureRef = useRef('');
+    const autosaveSignatureRef = useRef('');
+    const [projectImportSeq, setProjectImportSeq] = useState(0);
+    const lastProjectImportSeqRef = useRef(0);
+    const [isProjectBusy, setIsProjectBusy] = useState(false);
+    const [advancedRevision, setAdvancedRevision] = useState(0);
+    const notifyAdvancedStateChange = useCallback(() => {
+        setAdvancedRevision(v => v + 1);
+    }, []);
+    // Lazy-mount advanced tabs only on first visit so mobile startup & Easy Mode avoid mounting 5 heavy editors.
+    const [mountedTabs, setMountedTabs] = useState<Partial<Record<TabId, true>>>(() =>
+        readAppMode() === 'advanced' ? { editor: true } : {}
+    );
+    useEffect(() => {
+        if (appMode !== 'advanced') return;
+        setMountedTabs(prev => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+    }, [appMode, activeTab]);
+
+    // Holds imported state for advanced tabs that haven't mounted yet; applied the instant they mount
+    // and preserved verbatim if the user re-saves before visiting them.
+    const pendingAdvancedTabsRef = useRef<AdvancedTabsProjectState>({});
+    const makeTabHandleRef = (tab: TabId): React.MutableRefObject<AdvancedTabHandle | null> => {
+        let current: AdvancedTabHandle | null = null;
+        return {
+            get current() { return current; },
+            set current(val: AdvancedTabHandle | null) {
+                current = val;
+                if (val && Object.prototype.hasOwnProperty.call(pendingAdvancedTabsRef.current, tab)) {
+                    const pending = pendingAdvancedTabsRef.current[tab];
+                    delete pendingAdvancedTabsRef.current[tab];
+                    val.importState(pending ?? null);
+                }
+            },
+        };
+    };
+    const studioHandleRef = useRef<React.MutableRefObject<AdvancedTabHandle | null>>(null as any);
+    const generatorHandleRef = useRef<React.MutableRefObject<AdvancedTabHandle | null>>(null as any);
+    const consonantHandleRef = useRef<React.MutableRefObject<AdvancedTabHandle | null>>(null as any);
+    const simHandleRef = useRef<React.MutableRefObject<AdvancedTabHandle | null>>(null as any);
+    const vocoderHandleRef = useRef<React.MutableRefObject<AdvancedTabHandle | null>>(null as any);
+    if (!studioHandleRef.current) studioHandleRef.current = makeTabHandleRef('editor');
+    if (!generatorHandleRef.current) generatorHandleRef.current = makeTabHandleRef('generator');
+    if (!consonantHandleRef.current) consonantHandleRef.current = makeTabHandleRef('consonant');
+    if (!simHandleRef.current) simHandleRef.current = makeTabHandleRef('sim');
+    if (!vocoderHandleRef.current) vocoderHandleRef.current = makeTabHandleRef('vocoder');
 
     const monitorGainValue = monitorVolume / 100;
     const activeFile = useMemo(() => files.find(f => f.id === activeFileId), [files, activeFileId]);
@@ -353,10 +309,11 @@ const AppContent: React.FC = () => {
     ];
     const activeTabHistory = tabHistories[activeTab];
 
+    const maxHistorySteps = isMobile ? 10 : 30;
     const commitHistory = useCallback((currentFiles: AudioFile[], currentActiveFileId: string | null, targetTab: TabId = activeTab) => {
         setTabHistories(prev => {
             const tabHistory = prev[targetTab];
-            const nextUndo = [...tabHistory.undo.slice(-29), { files: [...currentFiles], activeFileId: currentActiveFileId }];
+            const nextUndo = [...tabHistory.undo.slice(-(maxHistorySteps - 1)), { files: [...currentFiles], activeFileId: currentActiveFileId }];
             return {
                 ...prev,
                 [targetTab]: {
@@ -365,7 +322,7 @@ const AppContent: React.FC = () => {
                 },
             };
         });
-    }, [activeTab]);
+    }, [activeTab, maxHistorySteps]);
 
     const handleGlobalUndo = useCallback(() => {
         // In easy mode, undo is easy mode's own (not the rack's: that removed the source file).
@@ -456,6 +413,26 @@ const AppContent: React.FC = () => {
         });
     }, [audioContext]);
 
+    const collectAdvancedTabsState = useCallback((): AdvancedTabsProjectState | undefined => {
+        const collected: AdvancedTabsProjectState = {};
+        const entries: Array<[TabId, React.MutableRefObject<AdvancedTabHandle | null>]> = [
+            ['editor', studioHandleRef.current],
+            ['generator', generatorHandleRef.current],
+            ['consonant', consonantHandleRef.current],
+            ['sim', simHandleRef.current],
+            ['vocoder', vocoderHandleRef.current],
+        ];
+        for (const [tab, handleRef] of entries) {
+            if (handleRef.current) {
+                const state = handleRef.current.exportState();
+                if (state) collected[tab] = state;
+            } else if (pendingAdvancedTabsRef.current[tab]) {
+                collected[tab] = pendingAdvancedTabsRef.current[tab];
+            }
+        }
+        return Object.keys(collected).length > 0 ? collected : undefined;
+    }, []);
+
     const applyImportedProject = useCallback((importedFiles: AudioFile[], data: {
         ui?: UIConfig;
         activeFileId?: string | null;
@@ -463,59 +440,88 @@ const AppContent: React.FC = () => {
         fileCounter?: number;
         appMode?: AppMode;
         easyRecipe?: unknown;
+        advancedTabs?: unknown;
     }) => {
+        // Cancel any in-flight autosave from the previous project and avoid immediate redundant re-save.
+        autosaveEpochRef.current += 1;
+        setProjectImportSeq(seq => seq + 1);
+        // Clear any open easy-mode -> advanced-tab hand-off edits from the previous project.
+        setBakeRequest(null);
+        setConsonantEditRequest(null);
+        setTractCellRequest(null);
+
         const safeUi = sanitizeUiConfig(data.ui);
         if (safeUi) setUiConfig(safeUi);
         setFiles(importedFiles);
-        setActiveFileId(data.activeFileId ?? importedFiles[0]?.id ?? null);
+        const validActiveId =
+            typeof data.activeFileId === 'string' && importedFiles.some(f => f.id === data.activeFileId)
+                ? data.activeFileId
+                : (importedFiles[0]?.id ?? null);
+        setActiveFileId(validActiveId);
         setActiveTab(normalizeTabId(data.activeTab));
-        setFileCounter(typeof data.fileCounter === 'number' ? data.fileCounter : Math.max(1, importedFiles.length + 1));
+        const validCounter =
+            typeof data.fileCounter === 'number' && Number.isFinite(data.fileCounter) && data.fileCounter >= 1
+                ? Math.floor(data.fileCounter)
+                : Math.max(1, importedFiles.length + 1);
+        setFileCounter(validCounter);
         setTabHistories(createEmptyTabHistories());
         resetEasyRecipe(sanitizeEasyRecipe(data.easyRecipe) ?? createDefaultEasyRecipe());
         if (data.appMode === 'easy' || data.appMode === 'advanced') setAppMode(data.appMode);
-    }, [setAppMode]);
 
-    const buildSerializableProject = useCallback(async (): Promise<LegacySerializedProjectData> => {
-        const fileData: LegacyProjectFileData[] = [];
-        for (const file of files) {
-            const blob = AudioUtils.bufferToWavBlob(file.buffer);
-            const base64 = await AudioUtils.blobToBase64(blob);
-            fileData.push({ id: file.id, name: file.name, data: base64 });
-        }
-        return {
-            version: '1.6',
-            timestamp: Date.now(),
-            files: fileData,
-            ui: uiConfig,
-            activeFileId,
-            activeTab,
-            fileCounter,
-            appMode,
-            easyRecipe,
-        };
-    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe]);
-
-    const applyLegacyProjectData = useCallback(async (data: LegacySerializedProjectData) => {
-        const importedFiles: AudioFile[] = [];
-        for (const item of data.files || []) {
-            if (!item?.data || !item.data.startsWith('data:audio/')) {
-                throw new Error('invalid legacy audio payload');
+        const safeAdvanced = sanitizeAdvancedTabsState(data.advancedTabs);
+        const tabHandles: Array<[TabId, React.MutableRefObject<AdvancedTabHandle | null>]> = [
+            ['editor', studioHandleRef.current],
+            ['generator', generatorHandleRef.current],
+            ['consonant', consonantHandleRef.current],
+            ['sim', simHandleRef.current],
+            ['vocoder', vocoderHandleRef.current],
+        ];
+        pendingAdvancedTabsRef.current = {};
+        for (const [tab, handleRef] of tabHandles) {
+            const incoming = safeAdvanced?.[tab] ?? null;
+            if (handleRef.current) {
+                handleRef.current.importState(incoming);
+            } else if (incoming) {
+                pendingAdvancedTabsRef.current[tab] = incoming;
             }
-            const response = await fetch(item.data);
-            const buffer = await decodeAudioBuffer(await response.arrayBuffer());
-            importedFiles.push({ id: item.id, name: item.name, buffer });
+        }
+    }, [setAppMode, resetEasyRecipe]);
+
+    const applyLegacyProjectData = useCallback(async (raw: unknown) => {
+        const data = validateLegacyProjectData(raw);
+        const importedFiles: AudioFile[] = [];
+        const seenIds = new Set<string>();
+        let totalDecodedBytes = 0;
+        for (let i = 0; i < data.files.length; i++) {
+            const item = data.files[i];
+            const audioBytes = decodeAudioDataUrl(item.data);
+            if (audioBytes.byteLength > MAX_ZIP_ENTRY_BYTES) {
+                throw new ProjectStorageError('ENTRY_TOO_LARGE', 'Legacy audio entry exceeds size limit');
+            }
+            totalDecodedBytes += audioBytes.byteLength;
+            if (totalDecodedBytes > MAX_ZIP_TOTAL_BYTES) {
+                throw new ProjectStorageError('TOTAL_UNCOMPRESSED_TOO_LARGE', 'Legacy project exceeds total size limit');
+            }
+            const buffer = await decodeAudioBuffer(audioBytes);
+            let id = item.id.trim() || `file_${i}`;
+            let dup = 1;
+            while (seenIds.has(id)) id = `${item.id}_${dup++}`;
+            seenIds.add(id);
+            importedFiles.push({ id, name: item.name.trim() || `${id}.wav`, buffer });
         }
         applyImportedProject(importedFiles, data);
     }, [applyImportedProject, decodeAudioBuffer]);
 
     const buildPackedProjectManifest = useCallback((): PackedSerializedProjectData => {
-        const packedFiles: PackedProjectFileData[] = files.map(file => ({
+        const usedPaths = new Set<string>();
+        const packedFiles: PackedProjectFileData[] = files.map((file, idx) => ({
             id: file.id,
             name: file.name,
-            path: `audio/${file.id}.wav`,
+            path: safeZipAudioPath(file.id, idx, usedPaths),
         }));
-        return {
-            version: '1.7',
+        const advancedTabs = collectAdvancedTabsState();
+        const manifest: PackedSerializedProjectData = {
+            version: PROJECT_VERSION,
             format: 'otz',
             timestamp: Date.now(),
             files: packedFiles,
@@ -526,89 +532,98 @@ const AppContent: React.FC = () => {
             appMode,
             easyRecipe,
         };
-    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe]);
+        if (advancedTabs) manifest.advancedTabs = advancedTabs;
+        return manifest;
+    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe, collectAdvancedTabsState]);
 
-    /** `store`: audio kept uncompressed (autosave: faster, size matters less than in a project file). */
+    /** `store`: audio kept uncompressed (fallback autosave: faster, size matters less than in a project file). */
     const buildPackedProjectBlob = useCallback(async (options: { store?: boolean } = {}): Promise<Blob> => {
-        const manifest = buildPackedProjectManifest();
-        const zip = new JSZip();
-        zip.file('project.json', JSON.stringify(manifest));
-        for (const item of manifest.files) {
-            const src = files.find(f => f.id === item.id);
-            if (!src) continue;
-            let bytes = wavBytesCache.get(src.buffer);
-            if (!bytes) {
-                bytes = await AudioUtils.bufferToWavBlob(src.buffer).arrayBuffer();
-                wavBytesCache.set(src.buffer, bytes);
-            }
-            zip.file(item.path, bytes, options.store ? { compression: 'STORE' } : undefined);
+        if (files.length + 1 > MAX_ZIP_ENTRIES) {
+            throw new ProjectStorageError('TOO_MANY_ENTRIES', `Too many files in project (${files.length})`);
         }
-        return await zip.generateAsync({
-            type: 'blob',
-            compression: 'DEFLATE',
-            compressionOptions: { level: 6 },
-        });
-    }, [buildPackedProjectManifest, files]);
+        const manifest = buildPackedProjectManifest();
+        const zipEntries: ZipFileInput[] = [
+            { path: 'project.json', data: JSON.stringify(manifest) },
+        ];
 
-    const applyPackedProjectData = useCallback(async (manifest: PackedSerializedProjectData, zip: JSZip) => {
+        const fileById = new Map<string, AudioFile>(files.map(f => [f.id, f]));
+        let totalUncompressed = 0;
+        for (const item of manifest.files) {
+            const src = fileById.get(item.id);
+            if (!src) continue;
+            const bytes = encodeProjectWav(src.buffer);
+            if (bytes.byteLength > MAX_ZIP_ENTRY_BYTES) {
+                throw new ProjectStorageError('ENTRY_TOO_LARGE', `Audio "${src.name}" exceeds entry size limit`);
+            }
+            totalUncompressed += bytes.byteLength;
+            if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+                throw new ProjectStorageError('TOTAL_UNCOMPRESSED_TOO_LARGE', 'Project exceeds uncompressed size limit');
+            }
+            zipEntries.push({ path: item.path, data: bytes, store: options.store });
+        }
+        const blob = await buildZipBlobAsync(zipEntries, {
+            level: options.store ? 0 : (isMobile ? 2 : 6),
+        });
+        if (!options.store && blob.size > MAX_PROJECT_BYTES) {
+            throw new ProjectStorageError('PROJECT_TOO_LARGE', 'Project archive exceeds maximum file size');
+        }
+        return blob;
+    }, [buildPackedProjectManifest, files, isMobile]);
+
+    const applyPackedProjectData = useCallback(async (manifest: PackedSerializedProjectData, zip: JSZip): Promise<string[]> => {
+        const { entries, missingNames } = await extractPackedAudioEntries(manifest, zip);
         const importedFiles: AudioFile[] = [];
-        for (const item of manifest.files || []) {
-            const entry = zip.file(item.path);
-            if (!entry) continue;
-            const arrayBuffer = await entry.async('arraybuffer');
-            const buffer = await decodeAudioBuffer(arrayBuffer);
+        for (const item of entries) {
+            const buffer = await decodeAudioBuffer(item.bytes);
             importedFiles.push({ id: item.id, name: item.name, buffer });
         }
         applyImportedProject(importedFiles, manifest);
+        return missingNames;
     }, [applyImportedProject, decodeAudioBuffer]);
 
-    const readPackedManifestFromBinary = useCallback(async (binary: Blob | ArrayBuffer) => {
-        const zip = await JSZip.loadAsync(binary);
-        const entries = Object.values(zip.files).filter(entry => !entry.dir);
-        if (entries.length > MAX_ZIP_ENTRIES) throw new Error('too many zip entries');
-        let totalUncompressed = 0;
-        for (const entry of entries) {
-            const bytes = await entry.async('uint8array');
-            if (bytes.byteLength > MAX_ZIP_ENTRY_BYTES) throw new Error('zip entry too large');
-            totalUncompressed += bytes.byteLength;
-            if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) throw new Error('zip exceeds total limit');
+    const getAutosaveTimestamp = useCallback(async (raw: AutosavePayload): Promise<number> => {
+        if (isIncrementalAutosave(raw)) {
+            return typeof raw.manifest.timestamp === 'number' && Number.isFinite(raw.manifest.timestamp)
+                ? raw.manifest.timestamp
+                : Date.now();
         }
-        const manifestEntry = zip.file('project.json');
-        if (!manifestEntry) throw new Error('missing manifest');
-        const manifest = JSON.parse(await manifestEntry.async('text')) as PackedSerializedProjectData;
-        if (manifest?.format !== 'otz') throw new Error('invalid otz manifest');
-        return { manifest, zip };
+        if (typeof raw === 'string') {
+            if (raw.startsWith(AUTOSAVE_OTZ_PREFIX)) {
+                const packed = raw.slice(AUTOSAVE_OTZ_PREFIX.length);
+                const { manifest } = await readPackedManifestOnly(base64ToArrayBuffer(packed));
+                return typeof manifest.timestamp === 'number' && Number.isFinite(manifest.timestamp) ? manifest.timestamp : Date.now();
+            }
+            const parsed = validateLegacyProjectData(JSON.parse(raw));
+            return typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp) ? parsed.timestamp : Date.now();
+        }
+        const { manifest } = await readPackedManifestOnly(raw);
+        return typeof manifest.timestamp === 'number' && Number.isFinite(manifest.timestamp) ? manifest.timestamp : Date.now();
     }, []);
 
-    const getAutosaveTimestamp = useCallback(async (raw: AutosavePayload): Promise<number> => {
-        if (typeof raw === 'string') {
-            if (raw.startsWith(AUTOSAVE_OTZ_PREFIX)) {
-                const packed = raw.slice(AUTOSAVE_OTZ_PREFIX.length);
-                const { manifest } = await readPackedManifestFromBinary(base64ToArrayBuffer(packed));
-                return typeof manifest.timestamp === 'number' ? manifest.timestamp : Date.now();
+    const applyAutosavePayload = useCallback(async (raw: AutosavePayload): Promise<string[]> => {
+        if (isIncrementalAutosave(raw)) {
+            const { entries, missingNames } = await readIncrementalAutosaveAudio(raw);
+            const importedFiles: AudioFile[] = [];
+            for (const item of entries) {
+                const buffer = await decodeAudioBuffer(item.bytes);
+                importedFiles.push({ id: item.id, name: item.name, buffer });
             }
-            const parsed = JSON.parse(raw) as LegacySerializedProjectData;
-            return typeof parsed.timestamp === 'number' ? parsed.timestamp : Date.now();
+            applyImportedProject(importedFiles, raw.manifest);
+            return missingNames;
         }
-        const { manifest } = await readPackedManifestFromBinary(raw);
-        return typeof manifest.timestamp === 'number' ? manifest.timestamp : Date.now();
-    }, [readPackedManifestFromBinary]);
-
-    const applyAutosavePayload = useCallback(async (raw: AutosavePayload) => {
         if (typeof raw === 'string') {
             if (raw.startsWith(AUTOSAVE_OTZ_PREFIX)) {
                 const packed = raw.slice(AUTOSAVE_OTZ_PREFIX.length);
-                const { manifest, zip } = await readPackedManifestFromBinary(base64ToArrayBuffer(packed));
-                await applyPackedProjectData(manifest, zip);
-                return;
+                const { manifest, zip } = await readPackedManifestOnly(base64ToArrayBuffer(packed));
+                return await applyPackedProjectData(manifest, zip);
             }
             const parsed = JSON.parse(raw) as LegacySerializedProjectData;
             await applyLegacyProjectData(parsed);
-            return;
+            return [];
         }
-        const { manifest, zip } = await readPackedManifestFromBinary(raw);
-        await applyPackedProjectData(manifest, zip);
-    }, [applyLegacyProjectData, applyPackedProjectData, readPackedManifestFromBinary]);
+        const { manifest, zip } = await readPackedManifestOnly(raw);
+        return await applyPackedProjectData(manifest, zip);
+    }, [applyImportedProject, applyLegacyProjectData, applyPackedProjectData, decodeAudioBuffer]);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -627,46 +642,86 @@ const AppContent: React.FC = () => {
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [handleGlobalUndo, handleGlobalRedo]);
 
+    // Easy-mode recipe, buffer identity, and advanced tab revisions all count toward autosave.
+    const autosaveSignature = useMemo(() => {
+        const fileSig = files.map(f => `${f.id}:${f.name}:${getBufferVersion(f.buffer)}:${f.buffer.length}:${f.buffer.sampleRate}`).join('|');
+        return `${activeTab}::${activeFileId ?? ''}::${fileCounter}::${JSON.stringify(uiConfig)}::${fileSig}::${appMode}::${JSON.stringify(easyRecipe)}::${advancedRevision}`;
+    }, [files, activeTab, activeFileId, fileCounter, uiConfig, appMode, easyRecipe, advancedRevision]);
+    autosaveSignatureRef.current = autosaveSignature;
+
     useEffect(() => {
         let mounted = true;
         const loadRecovery = async () => {
+            let foundPending = false;
             try {
                 const raw = await readAutosavePayload();
                 if (!raw || !mounted) return;
                 const ts = await getAutosaveTimestamp(raw);
-                if (mounted) setPendingRecoveryTs(ts);
+                if (mounted) {
+                    foundPending = true;
+                    setPendingRecoveryTs(ts);
+                }
             } catch (err) {
                 console.warn('Failed to read autosave', err);
             } finally {
-                if (mounted) setRecoveryChecked(true);
+                if (mounted) {
+                    // Fresh untouched session should not autosave an empty project 10s after boot.
+                    if (!foundPending) {
+                        lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
+                    }
+                    setRecoveryChecked(true);
+                }
             }
         };
         void loadRecovery();
         return () => { mounted = false; };
     }, [getAutosaveTimestamp]);
 
-    // Easy-mode recipe and mode count too: changing only easy-mode settings must still be saved.
-    const autosaveSignature = useMemo(() => {
-        const fileSig = files.map(f => `${f.id}:${f.name}:${f.buffer.length}:${f.buffer.sampleRate}`).join('|');
-        return `${activeTab}::${activeFileId ?? ''}::${fileCounter}::${JSON.stringify(uiConfig)}::${fileSig}::${appMode}::${JSON.stringify(easyRecipe)}`;
-    }, [files, activeTab, activeFileId, fileCounter, uiConfig, appMode, easyRecipe]);
-
     const saveAutosaveNow = useCallback(async () => {
-        if (autosaveInFlightRef.current) return;
+        if (autosaveInFlightRef.current) {
+            autosaveQueuedRef.current = true;
+            return;
+        }
+        const epochAtStart = autosaveEpochRef.current;
+        const sigAtStart = autosaveSignatureRef.current;
         autosaveInFlightRef.current = true;
+        autosaveQueuedRef.current = false;
         try {
-            const packed = await buildPackedProjectBlob({ store: true });
-            await writeAutosavePayload(packed);
-            lastAutosaveSignatureRef.current = autosaveSignature;
+            const manifest = buildPackedProjectManifest();
+            const audioInputs = files.map(f => ({
+                id: f.id,
+                key: `${f.id}::v${getBufferVersion(f.buffer)}`,
+                getBytes: () => encodeProjectWav(f.buffer),
+            }));
+            // Fast path: incremental IndexedDB write (zero re-encoding of unchanged audio files).
+            const wroteIncremental = await writeIncrementalAutosave(manifest, audioInputs);
+            if (!wroteIncremental) {
+                if (autosaveEpochRef.current !== epochAtStart) return;
+                const packed = await buildPackedProjectBlob({ store: true });
+                if (autosaveEpochRef.current !== epochAtStart) return;
+                await writeAutosavePayload(packed);
+            }
+            if (autosaveEpochRef.current === epochAtStart) {
+                lastAutosaveSignatureRef.current = sigAtStart;
+            }
         } catch (err) {
             console.warn('Autosave failed', err);
         } finally {
             autosaveInFlightRef.current = false;
+            if (autosaveQueuedRef.current && autosaveEpochRef.current === epochAtStart && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
+                autosaveQueuedRef.current = false;
+                void saveAutosaveNow();
+            }
         }
-    }, [buildPackedProjectBlob, autosaveSignature]);
+    }, [buildPackedProjectManifest, buildPackedProjectBlob, files]);
 
     const autosaveBlocked = !recoveryChecked || pendingRecoveryTs !== null;
     useEffect(() => {
+        if (projectImportSeq !== lastProjectImportSeqRef.current) {
+            lastProjectImportSeqRef.current = projectImportSeq;
+            lastAutosaveSignatureRef.current = autosaveSignature;
+            return;
+        }
         if (autosaveBlocked) return;
         if (lastAutosaveSignatureRef.current === autosaveSignature) return;
         if (autosaveTimerRef.current) {
@@ -681,34 +736,54 @@ const AppContent: React.FC = () => {
                 autosaveTimerRef.current = null;
             }
         };
-    }, [autosaveSignature, saveAutosaveNow, autosaveBlocked]);
+    }, [autosaveSignature, projectImportSeq, saveAutosaveNow, autosaveBlocked]);
 
     useEffect(() => {
-        const onBeforeUnload = () => {
-            if (!autosaveBlocked && lastAutosaveSignatureRef.current !== autosaveSignature) {
+        const flushAutosave = () => {
+            if (!autosaveBlocked && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
                 void saveAutosaveNow();
             }
         };
-        window.addEventListener('beforeunload', onBeforeUnload);
-        return () => window.removeEventListener('beforeunload', onBeforeUnload);
-    }, [autosaveSignature, saveAutosaveNow, autosaveBlocked]);
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') flushAutosave();
+        };
+        window.addEventListener('beforeunload', flushAutosave);
+        window.addEventListener('pagehide', flushAutosave);
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => {
+            window.removeEventListener('beforeunload', flushAutosave);
+            window.removeEventListener('pagehide', flushAutosave);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+        };
+    }, [saveAutosaveNow, autosaveBlocked]);
 
     const handleRecoverAutosave = useCallback(async () => {
         try {
             setIsRecovering(true);
             const raw = await readAutosavePayload();
-            if (!raw) return;
-            await applyAutosavePayload(raw);
-            await clearAutosavePayload();
+            if (!raw) {
+                lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
+                setPendingRecoveryTs(null);
+                return;
+            }
+            const missingNames = await applyAutosavePayload(raw);
+            // Keep the autosave intact until overwritten by the next edit or discarded/saved,
+            // so closing within 10s of recovery never loses the recovered session.
             setPendingRecoveryTs(null);
+            if (missingNames.length > 0) {
+                alert(text.projectMissingAudio(missingNames.length));
+            }
         } catch (err) {
+            console.warn('Failed to recover autosave', err);
             alert(text.projectLoadError);
         } finally {
             setIsRecovering(false);
         }
-    }, [applyAutosavePayload, text.projectLoadError]);
+    }, [applyAutosavePayload, text]);
 
     const handleDiscardAutosave = useCallback(() => {
+        autosaveEpochRef.current += 1;
+        lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
         void clearAutosavePayload();
         setPendingRecoveryTs(null);
     }, []);
@@ -755,35 +830,72 @@ const AppContent: React.FC = () => {
     };
 
     const handleProjectExport = async () => {
-        const blob = await buildPackedProjectBlob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `otonashi_project_${Date.now()}.otz`;
-        link.click();
-        URL.revokeObjectURL(url);
+        if (isProjectBusy) return;
+        setIsProjectBusy(true);
+        try {
+            const blob = await buildPackedProjectBlob();
+            triggerBlobDownload(blob, `otonashi_project_${Date.now()}.otz`);
+        } catch (err) {
+            console.error('Project export failed', err);
+            if (err instanceof ProjectStorageError && (err.code === 'PROJECT_TOO_LARGE' || err.code === 'TOO_MANY_ENTRIES' || err.code === 'ENTRY_TOO_LARGE' || err.code === 'TOTAL_UNCOMPRESSED_TOO_LARGE')) {
+                alert(text.projectTooLarge);
+            } else {
+                alert(text.projectSaveError);
+            }
+        } finally {
+            setIsProjectBusy(false);
+        }
     };
 
     const handleProjectImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (isProjectBusy) {
+            e.target.value = '';
+            return;
+        }
+        if (file.size === 0) {
+            alert(text.projectInvalidFormat);
+            e.target.value = '';
+            return;
+        }
         if (file.size > MAX_PROJECT_BYTES) {
-            alert('Project file is too large to import safely.');
+            alert(text.projectTooLarge);
             e.target.value = '';
             return;
         }
 
+        setIsProjectBusy(true);
         try {
-            if (file.name.toLowerCase().endsWith('.otz')) {
-                const { manifest, zip } = await readPackedManifestFromBinary(await file.arrayBuffer());
-                await applyPackedProjectData(manifest, zip);
+            const arrayBuffer = await file.arrayBuffer();
+            if (isZipBuffer(arrayBuffer) || file.name.toLowerCase().endsWith('.otz')) {
+                const { manifest, zip } = await readPackedManifestOnly(arrayBuffer);
+                const missingNames = await applyPackedProjectData(manifest, zip);
+                if (missingNames.length > 0) {
+                    alert(text.projectMissingAudio(missingNames.length));
+                }
             } else {
-                const data = JSON.parse(await file.text()) as LegacySerializedProjectData;
+                const decodedText = new TextDecoder('utf-8').decode(arrayBuffer);
+                const data = JSON.parse(decodedText) as unknown;
                 await applyLegacyProjectData(data);
             }
         } catch (err) {
-            alert(text.projectLoadError);
+            console.error('Project import failed', err);
+            if (err instanceof ProjectStorageError) {
+                if (err.code === 'PROJECT_TOO_LARGE' || err.code === 'TOO_MANY_ENTRIES' || err.code === 'ENTRY_TOO_LARGE' || err.code === 'TOTAL_UNCOMPRESSED_TOO_LARGE') {
+                    alert(text.projectTooLarge);
+                } else if (err.code === 'INVALID_MANIFEST' || err.code === 'INVALID_LEGACY_PROJECT' || err.code === 'INVALID_AUDIO_PAYLOAD') {
+                    alert(text.projectInvalidFormat);
+                } else {
+                    alert(text.projectLoadError);
+                }
+            } else if (err instanceof SyntaxError) {
+                alert(text.projectInvalidFormat);
+            } else {
+                alert(text.projectLoadError);
+            }
         } finally {
+            setIsProjectBusy(false);
             e.target.value = '';
         }
     };
@@ -945,10 +1057,10 @@ const AppContent: React.FC = () => {
                                 <span className="w-10 shrink-0 text-right text-xs font-black text-slate-500">{monitorVolume}%</span>
                             </div>
                             <div className="grid grid-cols-2 gap-2">
-                                <button onClick={() => { setIsMobileMenuOpen(false); void handleProjectExport(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                <button disabled={isProjectBusy} onClick={() => { setIsMobileMenuOpen(false); void handleProjectExport(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100 disabled:opacity-40">
                                     <Download size={16} /> {text.exportProject}
                                 </button>
-                                <button onClick={() => { setIsMobileMenuOpen(false); fileInputRef.current?.click(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
+                                <button disabled={isProjectBusy} onClick={() => { setIsMobileMenuOpen(false); fileInputRef.current?.click(); }} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100 disabled:opacity-40">
                                     <Upload size={16} /> {text.importProject}
                                 </button>
                                 <button onClick={cycleLanguage} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs font-black text-slate-600 active:bg-slate-100">
@@ -961,7 +1073,7 @@ const AppContent: React.FC = () => {
                         </div>
                     </>
                 )}
-                <input ref={fileInputRef} type="file" accept=".json,.otz" className="hidden" onChange={handleProjectImport} />
+                <input ref={fileInputRef} type="file" accept=".otz,.json,application/zip,application/octet-stream,application/json" className="hidden" onChange={handleProjectImport} />
             </header>
             ) : (
             <header style={{ height: 'var(--header-h)' }} className="border-b border-slate-300 bg-white flex items-center justify-between gap-3 px-3 sm:px-6 shrink-0 z-20 shadow-sm overflow-x-auto">
@@ -1039,13 +1151,13 @@ const AppContent: React.FC = () => {
                         </button>
                     </div>
                     <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-0.5 border border-slate-200">
-                        <button onClick={handleProjectExport} title={text.exportProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all">
+                        <button disabled={isProjectBusy} onClick={handleProjectExport} title={text.exportProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all disabled:opacity-40">
                             <Download size={16} />
                         </button>
-                        <button onClick={() => fileInputRef.current?.click()} title={text.importProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all">
+                        <button disabled={isProjectBusy} onClick={() => fileInputRef.current?.click()} title={text.importProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all disabled:opacity-40">
                             <Upload size={16} />
                         </button>
-                        <input ref={fileInputRef} type="file" accept=".json,.otz" className="hidden" onChange={handleProjectImport} />
+                        <input ref={fileInputRef} type="file" accept=".otz,.json,application/zip,application/octet-stream,application/json" className="hidden" onChange={handleProjectImport} />
                     </div>
                     <button onClick={() => setShowHelp(true)} className="text-slate-400 hover:text-slate-600 transition-colors">
                         <HelpCircle size={20} />
@@ -1139,6 +1251,16 @@ const AppContent: React.FC = () => {
                             recipe={easyRecipe}
                             onRecipeChange={setEasyRecipe}
                             onUploadFiles={uploaded => handleFileUpload(uploaded)}
+                            onRegisterAudioBuffers={items => {
+                                const created: AudioFile[] = items.map(item => {
+                                    const buffer = audioContext.createBuffer(1, Math.max(1, item.samples.length), item.sampleRate);
+                                    buffer.copyToChannel(item.samples, 0);
+                                    return { id: Math.random().toString(36).substr(2, 9), name: item.name, buffer };
+                                });
+                                setFiles(prev => [...prev, ...created]);
+                                setFileCounter(prev => prev + created.length);
+                                return created.map(f => f.id);
+                            }}
                             onOpenInStudio={cell => {
                                 const buffer = audioContext.createBuffer(1, cell.samples.length, UTAU_SAMPLE_RATE);
                                 buffer.copyToChannel(cell.samples, 0);
@@ -1182,9 +1304,17 @@ const AppContent: React.FC = () => {
                         </div>
                     )}
                     <div className="relative min-h-0 flex-1">
+                    <Suspense fallback={
+                        <div className="absolute inset-0 flex items-center justify-center text-xs font-black text-slate-400">
+                            {language === 'ko' ? '탭 불러오는 중...' : language === 'ja' ? 'タブを読み込み中...' : 'Loading tab...'}
+                        </div>
+                    }>
+                    {mountedTabs.editor && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}>
-                        <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={appMode === 'advanced' && activeTab === 'editor'} monitorGainValue={monitorGainValue} />
+                        <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={appMode === 'advanced' && activeTab === 'editor'} monitorGainValue={monitorGainValue} projectHandleRef={studioHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
                     </div>
+                    )}
+                    {mountedTabs.generator && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'generator' ? 'flex' : 'none' }}>
                         <ConsonantGeneratorTab
                             audioContext={audioContext}
@@ -1192,6 +1322,8 @@ const AppContent: React.FC = () => {
                             onAddToRack={addToRack}
                             isActive={appMode === 'advanced' && activeTab === 'generator'}
                             monitorGainValue={monitorGainValue}
+                            projectHandleRef={generatorHandleRef.current}
+                            onProjectStateChange={notifyAdvancedStateChange}
                             editRequest={consonantEditRequest}
                             onEditReturn={(spec: ConsonantSpec) => {
                                 const request = consonantEditRequest;
@@ -1210,9 +1342,13 @@ const AppContent: React.FC = () => {
                             onEditCancel={() => { setConsonantEditRequest(null); setAppMode('easy'); }}
                         />
                     </div>
+                    )}
+                    {mountedTabs.consonant && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'consonant' ? 'flex' : 'none' }}>
-                        <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'consonant'} monitorGainValue={monitorGainValue} />
+                        <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'consonant'} monitorGainValue={monitorGainValue} projectHandleRef={consonantHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
                     </div>
+                    )}
+                    {mountedTabs.sim && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'sim' ? 'flex' : 'none' }}>
                         <AdvancedTractTab
                             audioContext={audioContext}
@@ -1220,6 +1356,8 @@ const AppContent: React.FC = () => {
                             onAddToRack={addToRack}
                             isActive={appMode === 'advanced' && activeTab === 'sim'}
                             monitorGainValue={monitorGainValue}
+                            projectHandleRef={simHandleRef.current}
+                            onProjectStateChange={notifyAdvancedStateChange}
                             onSendToStudio={sendSimToStudio}
                             onSendToVocoder={sendSimToVocoder}
                             cellEdit={tractCellRequest}
@@ -1231,7 +1369,7 @@ const AppContent: React.FC = () => {
                                     const unchanged = sameCellTract(tract, request.base);
                                     setEasyRecipe(prev => {
                                         if (request.target === 'vowel') {
-                                            const key = request.vowelSet === 'ko' ? 'koreanVowelTracts' : 'vowelTracts';
+                                            const key = request.vowelSet === 'ko' ? 'koreanVowelTracts' : request.vowelSet === 'en' ? 'englishVowelTracts' : 'vowelTracts';
                                             const shapes: Record<string, typeof tract> = { ...prev.settings[key] };
                                             if (unchanged) delete shapes[request.vowel]; else shapes[request.vowel] = tract;
                                             return { ...prev, settings: { ...prev.settings, [key]: Object.keys(shapes).length ? shapes : undefined } };
@@ -1249,9 +1387,13 @@ const AppContent: React.FC = () => {
                             onCellEditCancel={() => { setTractCellRequest(null); setAppMode('easy'); }}
                         />
                     </div>
+                    )}
+                    {mountedTabs.vocoder && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
-                        <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} />
+                        <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} projectHandleRef={vocoderHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
                     </div>
+                    )}
+                    </Suspense>
                     </div>
                     </div>
                 </div>

@@ -1,5 +1,5 @@
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
-import { voicebankFiles, type PreparedTandoku, type TandokuSettings, type VoicebankFile } from './build.js';
+import { voicebankFiles, voicebankFilesAsync, type BuildOptions, type PreparedTandoku, type TandokuSettings, type VoicebankFile } from './build.js';
 import { checkSeams, checkVoicebank, type CheckIssue, type SeamSample, type VoicebankCheck } from './check.js';
 import {
   CVVC_VOWELS,
@@ -163,6 +163,7 @@ export function vcvLineOto(filename: string, line: CvvcLine, phonemes: PhonemeBo
 
 export interface VcvBuildResult {
   files: VoicebankFile[];
+  filesAsync: (options?: BuildOptions) => Promise<VoicebankFile[] | null>;
   lines: Array<RenderedLine & { otos: VcvOto[] }>;
   oto: OtoEntry[];
   gain: number;
@@ -250,7 +251,27 @@ export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: Tan
     warnings: issues.filter(i => i.severity === 'warning').length,
     issues,
   };
-  const files = voicebankFiles(settings, lines.map(l => ({ stem: l.line.name, samples: l.samples })), oto, 'vcv');
-  files.push({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t_${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
-  return { files, lines, oto, gain, check, lineIssues };
+  let cachedFiles: VoicebankFile[] | null = null;
+  const wavs = () => lines.map(l => ({ stem: l.line.name, samples: l.samples }));
+  const reclistFile = (): VoicebankFile => ({
+    path: 'reclist.txt',
+    bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t_${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`),
+  });
+  return {
+    get files() {
+      return (cachedFiles ??= [...voicebankFiles(settings, wavs(), oto, 'vcv'), reclistFile()]);
+    },
+    filesAsync: async (fileOptions?: BuildOptions) => {
+      if (cachedFiles) return cachedFiles;
+      const encoded = await voicebankFilesAsync(settings, wavs(), oto, 'vcv', fileOptions);
+      if (!encoded) return null;
+      cachedFiles = [...encoded, reclistFile()];
+      return cachedFiles;
+    },
+    lines,
+    oto,
+    gain,
+    check,
+    lineIssues,
+  };
 }

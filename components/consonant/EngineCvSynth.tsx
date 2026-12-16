@@ -29,6 +29,7 @@ import {
 } from '../../packages/engine-renderer/src/voicebank';
 import { randomSeed } from '../../packages/engine-renderer/src/random';
 import { useConsonantWorkbench } from './workbench';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../../utils/projectStorage';
 
 interface EngineCvSynthProps {
   audioContext: AudioContext;
@@ -38,6 +39,8 @@ interface EngineCvSynthProps {
   monitorGainValue?: number;
   /** The mode switch (engine / manual mix), drawn in this screen's header. */
   modeSwitch: React.ReactNode;
+  projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+  onProjectStateChange?: () => void;
 }
 
 const VOWELS: JapaneseVowel[] = ['a', 'i', 'u', 'e', 'o'];
@@ -373,7 +376,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
 
 const PHONEME_COLORS: Record<string, string> = { consonant: '#fb923c', vowel: '#38bdf8', 'moraic-nasal': '#a78bfa', rest: '#334155' };
 
-const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, modeSwitch }) => {
+const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, modeSwitch, projectHandleRef, onProjectStateChange }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const workbench = useConsonantWorkbench();
@@ -387,6 +390,94 @@ const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAd
   useEffect(() => {
     try { window.localStorage.setItem(VOWEL_STORE_KEY, JSON.stringify(customVowels)); } catch { /* storage unavailable */ }
   }, [customVowels]);
+
+  const [importSeq, setImportSeq] = useState(0);
+  const didMountRef = useRef(false);
+  const lastImportSeqRef = useRef(0);
+  const lastNotifiedSigRef = useRef('');
+
+  const projectSnapshot = useMemo(() => {
+    const { seed: _seed, ...withoutSeed } = state;
+    return {
+      state: withoutSeed,
+      customVowels,
+    };
+  }, [state, customVowels]);
+
+  const defaultSnapshot = useMemo(() => {
+    const { seed: _seed, ...withoutSeed } = DEFAULTS;
+    return {
+      state: withoutSeed,
+      customVowels: [] as CustomVowel[],
+    };
+  }, []);
+
+  useEffect(() => {
+    const sig = JSON.stringify(projectSnapshot);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      lastNotifiedSigRef.current = sig;
+      return;
+    }
+    if (importSeq !== lastImportSeqRef.current) {
+      lastImportSeqRef.current = importSeq;
+      lastNotifiedSigRef.current = sig;
+      return;
+    }
+    if (sig !== lastNotifiedSigRef.current) {
+      lastNotifiedSigRef.current = sig;
+      onProjectStateChange?.();
+    }
+  }, [projectSnapshot, importSeq, onProjectStateChange]);
+
+  const applySnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
+    const s = isPlainObject(raw) ? raw : {};
+    const st = isPlainObject(s.state) ? (s.state as Partial<EngineState>) : {};
+    const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+    setState({
+      ...DEFAULTS,
+      vowelFileId: typeof st.vowelFileId === 'string' ? st.vowelFileId : DEFAULTS.vowelFileId,
+      noiseFileId: typeof st.noiseFileId === 'string' ? st.noiseFileId : DEFAULTS.noiseFileId,
+      consonant: typeof st.consonant === 'string' && st.consonant.length > 0 ? st.consonant : DEFAULTS.consonant,
+      place: CONSONANT_PLACES.includes(st.place as ConsonantPlace) ? (st.place as ConsonantPlace) : DEFAULTS.place,
+      vowelChoice: typeof st.vowelChoice === 'string' && st.vowelChoice.length > 0 ? st.vowelChoice : DEFAULTS.vowelChoice,
+      vowelAsIs: st.vowelAsIs === true,
+      targetHz: num(st.targetHz, DEFAULTS.targetHz),
+      level: num(st.level, DEFAULTS.level),
+      material: st.material === null ? null : typeof st.material === 'number' && Number.isFinite(st.material) ? st.material : null,
+      formantScale: num(st.formantScale, DEFAULTS.formantScale),
+      consonantLength: num(st.consonantLength, DEFAULTS.consonantLength),
+      consonantGainDb: num(st.consonantGainDb, DEFAULTS.consonantGainDb),
+      transitionScale: num(st.transitionScale, DEFAULTS.transitionScale),
+      joinMs: num(st.joinMs, DEFAULTS.joinMs),
+      vowelMs: num(st.vowelMs, DEFAULTS.vowelMs),
+      vowelMode: st.vowelMode === 'stretch' ? 'stretch' : 'loop',
+      seed: num(st.seed, randomSeed()),
+    });
+    if (Array.isArray(s.customVowels)) {
+      const nextVowels: CustomVowel[] = [];
+      for (const item of s.customVowels) {
+        const sanitized = sanitizeCustomVowel(item);
+        if (sanitized && !nextVowels.some(x => x.id === sanitized.id)) nextVowels.push(sanitized);
+      }
+      setCustomVowels(nextVowels);
+    }
+    setImportSeq(seq => seq + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!projectHandleRef) return;
+    projectHandleRef.current = {
+      exportState: () => {
+        if (jsonEqual(projectSnapshot, defaultSnapshot)) return null;
+        return { state, customVowels };
+      },
+      importState: applySnapshot,
+    };
+    return () => {
+      if (projectHandleRef) projectHandleRef.current = null;
+    };
+  }, [projectHandleRef, projectSnapshot, defaultSnapshot, state, customVowels, applySnapshot]);
   const rv = resolveVowel(state.vowelChoice, customVowels);
   const selectedCustom = rv.choice.startsWith('custom:') ? customVowels.find(c => `custom:${c.id}` === rv.choice) : undefined;
   const [nameDraft, setNameDraft] = useState<string | null>(null);

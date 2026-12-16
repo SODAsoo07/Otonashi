@@ -9,6 +9,51 @@ import { DEFAULT_LIMITER_CEILING, applyGain, applyPeakLimit, matchLevel, measure
 
 export const RULER_HEIGHT = 24;
 
+// Precomputed tables for 256-point Radix-2 Cooley-Tukey FFT (used by computeSpectrogram).
+const SPEC_FFT_SIZE = 256;
+const SPEC_HANN = new Float32Array(SPEC_FFT_SIZE);
+const SPEC_BIT_REV = new Uint8Array(SPEC_FFT_SIZE);
+const SPEC_COS = new Float32Array(SPEC_FFT_SIZE / 2);
+const SPEC_SIN = new Float32Array(SPEC_FFT_SIZE / 2);
+for (let i = 0; i < SPEC_FFT_SIZE; i++) {
+  SPEC_HANN[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (SPEC_FFT_SIZE - 1)));
+  let x = i;
+  let rev = 0;
+  for (let b = 0; b < 8; b++) {
+    rev = (rev << 1) | (x & 1);
+    x >>= 1;
+  }
+  SPEC_BIT_REV[i] = rev;
+}
+for (let k = 0; k < SPEC_FFT_SIZE / 2; k++) {
+  const angle = (-2 * Math.PI * k) / SPEC_FFT_SIZE;
+  SPEC_COS[k] = Math.cos(angle);
+  SPEC_SIN[k] = Math.sin(angle);
+}
+
+function fft256InPlace(real: Float32Array, imag: Float32Array): void {
+  for (let size = 2; size <= SPEC_FFT_SIZE; size <<= 1) {
+    const half = size >> 1;
+    const step = SPEC_FFT_SIZE / size;
+    for (let i = 0; i < SPEC_FFT_SIZE; i += size) {
+      let twiddleIdx = 0;
+      for (let j = 0; j < half; j++) {
+        const wr = SPEC_COS[twiddleIdx];
+        const wi = SPEC_SIN[twiddleIdx];
+        twiddleIdx += step;
+        const evenIdx = i + j;
+        const oddIdx = evenIdx + half;
+        const tr = wr * real[oddIdx] - wi * imag[oddIdx];
+        const ti = wr * imag[oddIdx] + wi * real[oddIdx];
+        real[oddIdx] = real[evenIdx] - tr;
+        imag[oddIdx] = imag[evenIdx] - ti;
+        real[evenIdx] += tr;
+        imag[evenIdx] += ti;
+      }
+    }
+  }
+}
+
 export const AudioUtils = {
   createBufferFromSlice: (ctx: AudioContext, buf: AudioBuffer, startPct: number, endPct: number): AudioBuffer | null => {
     if(!buf || !ctx) return null;
@@ -320,28 +365,42 @@ export const AudioUtils = {
   },
 
   computeSpectrogram: (buffer: AudioBuffer, width: number, height: number): Uint8ClampedArray | null => {
-    const data = buffer.getChannelData(0); const fftSize = 256; const binCount = fftSize / 2;
-    const step = Math.floor(data.length / width); const result = new Uint8ClampedArray(width * height * 4);
-    const window = new Float32Array(fftSize);
-    for(let i=0; i<fftSize; i++) window[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (fftSize - 1)));
+    if (width <= 0 || height <= 0) return null;
+    const data = buffer.getChannelData(0);
+    const fftSize = SPEC_FFT_SIZE;
+    const binCount = fftSize / 2;
+    const step = Math.max(1, Math.floor(data.length / width));
+    const result = new Uint8ClampedArray(width * height * 4);
+    const real = new Float32Array(fftSize);
+    const imag = new Float32Array(fftSize);
+    const binIntensity = new Float32Array(binCount);
+    const rowBin = new Uint8Array(height);
+    for (let y = 0; y < height; y++) {
+      rowBin[y] = Math.min(binCount - 1, Math.floor(((height - 1 - y) / height) * binCount * 0.8));
+    }
+
     for (let x = 0; x < width; x++) {
-        const startIdx = x * step; if (startIdx + fftSize >= data.length) break;
-        const real = new Float32Array(binCount); const imag = new Float32Array(binCount);
-        for (let k = 0; k < binCount; k++) {
-            for (let n = 0; n < fftSize; n++) {
-                const val = data[startIdx + n] * window[n]; const angle = (2 * Math.PI * k * n) / fftSize;
-                real[k] += val * Math.cos(angle); imag[k] -= val * Math.sin(angle);
-            }
-        }
-        for (let y = 0; y < height; y++) {
-            const binIdx = Math.floor(((height - 1 - y) / height) * binCount * 0.8);
-            if (binIdx >= binCount) continue;
-            const mag = Math.sqrt(real[binIdx]**2 + imag[binIdx]**2);
-            const intensity = Math.min(255, Math.log10(mag + 1) * 60); 
-            const pxIdx = (y * width + x) * 4;
-            result[pxIdx] = 30 + intensity * 0.5; result[pxIdx + 1] = 40 + intensity * 0.8; result[pxIdx + 2] = 50 + intensity;
-            result[pxIdx + 3] = intensity > 10 ? Math.min(255, intensity * 2) : 0;
-        }
+      const startIdx = x * step;
+      if (startIdx + fftSize > data.length) break;
+      imag.fill(0);
+      for (let n = 0; n < fftSize; n++) {
+        real[SPEC_BIT_REV[n]] = data[startIdx + n] * SPEC_HANN[n];
+      }
+      fft256InPlace(real, imag);
+
+      for (let k = 0; k < binCount; k++) {
+        const mag = Math.sqrt(real[k] * real[k] + imag[k] * imag[k]);
+        binIntensity[k] = Math.min(255, Math.log10(mag + 1) * 60);
+      }
+
+      for (let y = 0; y < height; y++) {
+        const intensity = binIntensity[rowBin[y]];
+        const pxIdx = (y * width + x) * 4;
+        result[pxIdx] = 30 + intensity * 0.5;
+        result[pxIdx + 1] = 40 + intensity * 0.8;
+        result[pxIdx + 2] = 50 + intensity;
+        result[pxIdx + 3] = intensity > 10 ? Math.min(255, intensity * 2) : 0;
+      }
     }
     return result;
   },

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, Loader2, Upload, X } from 'lucide-react';
 import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -6,8 +6,9 @@ import { planVoicebankExpansion } from '../../packages/engine-renderer/src/voice
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS, type EasyFormatId, type VoicebankLanguageId } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import { decodeOtoText, parseCharacterYamlEncoding, parseOtoIni, parsePrefixMap, type ParsedOtoEntry } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { MonoAudioSource } from '../../packages/engine-renderer/src/voicebank/sourceManager';
-import { extractVoicebankSources, type ExtractedVoicebank } from '../../packages/engine-renderer/src/voicebank/voicebankExtractor';
+import { selectNeededWavPaths, type ExtractedVoicebank } from '../../packages/engine-renderer/src/voicebank/voicebankExtractor';
 import { UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
+import { extractVoicebankAsync } from '../../utils/easySynthAsync';
 import type { EasyRecipe } from './recipe';
 
 export interface RegisteredAudioInput {
@@ -117,7 +118,8 @@ const MODAL_TEXT = {
 interface RawArchive {
   name: string;
   otoEntries: ParsedOtoEntry[];
-  wavs: Record<string, MonoAudioSource>;
+  /** Lazy byte readers for every WAV in the archive, keyed by lowercase relative path. */
+  wavReaders: Map<string, () => Promise<Uint8Array>>;
   prefixes: string[];
   suffixes: string[];
 }
@@ -130,6 +132,112 @@ const monoOfBuffer = (buffer: AudioBuffer): MonoAudioSource => {
   }
   return { samples: out, sampleRate: buffer.sampleRate };
 };
+
+/**
+ * Fast direct RIFF/WAVE PCM parser (8/16/24/32-bit int & 32-bit float).
+ * Keeps native sampleRate (typically 44.1 kHz for UTAU) without WebAudio IPC or 48k->44.1k round-trip.
+ * Returns null for non-PCM / compressed formats so the caller can fall back to `decodeAudioData`.
+ */
+function decodeWavPcmFast(bytes: Uint8Array): MonoAudioSource | null {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // 'RIFF' and 'WAVE'
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null;
+
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  let pos = 12;
+  while (pos + 8 <= bytes.byteLength) {
+    const chunkId = view.getUint32(pos, false);
+    const chunkSize = view.getUint32(pos + 4, true);
+    const chunkStart = pos + 8;
+    if (chunkStart > bytes.byteLength) break;
+
+    if (chunkId === 0x666d7420 && chunkSize >= 16 && chunkStart + 16 <= bytes.byteLength) {
+      // 'fmt '
+      audioFormat = view.getUint16(chunkStart, true);
+      numChannels = view.getUint16(chunkStart + 2, true);
+      sampleRate = view.getUint32(chunkStart + 4, true);
+      bitsPerSample = view.getUint16(chunkStart + 14, true);
+    } else if (chunkId === 0x64617461) {
+      // 'data'
+      dataOffset = chunkStart;
+      dataSize = Math.min(chunkSize, bytes.byteLength - chunkStart);
+      if (sampleRate > 0) break;
+    }
+    pos = chunkStart + chunkSize + (chunkSize & 1);
+  }
+
+  if (dataOffset < 0 || dataSize <= 0 || numChannels < 1 || numChannels > 8 || sampleRate < 8000 || sampleRate > 192000) {
+    return null;
+  }
+  const bytesPerSample = bitsPerSample >> 3;
+  const isIntPcm = audioFormat === 1 && (bitsPerSample === 8 || bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
+  const isFloat32 = audioFormat === 3 && bitsPerSample === 32;
+  if (!isIntPcm && !isFloat32) return null;
+
+  const frameBytes = bytesPerSample * numChannels;
+  const frameCount = Math.floor(dataSize / frameBytes);
+  if (frameCount <= 0) return null;
+
+  const out = new Float32Array(frameCount);
+  const invCh = 1 / numChannels;
+  let offset = dataOffset;
+
+  if (audioFormat === 1 && bitsPerSample === 16) {
+    if (numChannels === 1) {
+      for (let i = 0; i < frameCount; i++, offset += 2) {
+        out[i] = view.getInt16(offset, true) / 32768;
+      }
+    } else {
+      const scale = invCh / 32768;
+      for (let i = 0; i < frameCount; i++) {
+        let sum = 0;
+        for (let c = 0; c < numChannels; c++, offset += 2) sum += view.getInt16(offset, true);
+        out[i] = sum * scale;
+      }
+    }
+  } else if (audioFormat === 1 && bitsPerSample === 24) {
+    const scale = invCh / 8388608;
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++, offset += 3) {
+        let v = bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+        if (v & 0x800000) v |= ~0xffffff;
+        sum += v;
+      }
+      out[i] = sum * scale;
+    }
+  } else if (audioFormat === 1 && bitsPerSample === 8) {
+    const scale = invCh / 128;
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++, offset += 1) sum += bytes[offset] - 128;
+      out[i] = sum * scale;
+    }
+  } else if (audioFormat === 1 && bitsPerSample === 32) {
+    const scale = invCh / 2147483648;
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++, offset += 4) sum += view.getInt32(offset, true);
+      out[i] = sum * scale;
+    }
+  } else {
+    // IEEE Float32
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++, offset += 4) sum += view.getFloat32(offset, true);
+      out[i] = sum * invCh;
+    }
+  }
+
+  return { samples: out, sampleRate };
+}
 
 const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
   audioContext,
@@ -144,8 +252,12 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
   const folderInputRef = useRef<HTMLInputElement>(null);
 
   const [loading, setLoading] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [decodeProgress, setDecodeProgress] = useState<[number, number] | null>(null);
+  const [extracted, setExtracted] = useState<ExtractedVoicebank | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [archive, setArchive] = useState<RawArchive | null>(null);
+  const decodedCacheRef = useRef<Map<string, MonoAudioSource>>(new Map());
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [importVowels, setImportVowels] = useState(true);
   const [importConsonants, setImportConsonants] = useState(true);
@@ -155,17 +267,102 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
   const [preserveOriginalCv, setPreserveOriginalCv] = useState(false);
   const [matchPitch, setMatchPitch] = useState(true);
 
-  const extracted: ExtractedVoicebank | null = useMemo(() => {
-    if (!archive) return null;
-    return extractVoicebankSources({
-      otoEntries: archive.otoEntries,
-      wavs: archive.wavs,
-      folder: selectedFolder || undefined,
-      stripPrefixes: archive.prefixes,
-      stripSuffixes: archive.suffixes,
-      vowelRmsDb: recipe.settings.vowelRmsDb,
+  useEffect(() => {
+    if (!archive) {
+      setExtracted(null);
+      setExtracting(false);
+      setDecodeProgress(null);
+      return;
+    }
+    const signal = { cancelled: false };
+    setExtracting(true);
+    setError(null);
+
+    const run = async () => {
+      // 1. Metadata-only pre-filter: decode ONLY the WAVs needed for this folder & bake mode (~15-35 files instead of 500-1500!).
+      const neededPaths = selectNeededWavPaths({
+        otoEntries: archive.otoEntries,
+        availablePaths: archive.wavReaders.keys(),
+        folder: selectedFolder || undefined,
+        stripPrefixes: archive.prefixes,
+        stripSuffixes: archive.suffixes,
+        includeBakedCv: preserveOriginalCv,
+      });
+
+      const toDecode: string[] = [];
+      for (const path of neededPaths) {
+        if (!decodedCacheRef.current.has(path) && archive.wavReaders.has(path)) {
+          toDecode.push(path);
+        }
+      }
+
+      if (toDecode.length > 0) {
+        setDecodeProgress([0, toDecode.length]);
+        let lastYield = performance.now();
+        for (let i = 0; i < toDecode.length; i++) {
+          if (signal.cancelled) return;
+          const path = toDecode[i];
+          const reader = archive.wavReaders.get(path);
+          if (reader) {
+            try {
+              const bytes = await reader();
+              if (signal.cancelled) return;
+              let mono = decodeWavPcmFast(bytes);
+              if (!mono) {
+                const bufCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                const audioBuf = await audioContext.decodeAudioData(bufCopy);
+                mono = monoOfBuffer(audioBuf);
+              }
+              decodedCacheRef.current.set(path, mono);
+            } catch {
+              // Skip unreadable WAVs gracefully
+            }
+          }
+          const now = performance.now();
+          if (now - lastYield >= 16 || i === toDecode.length - 1) {
+            setDecodeProgress([i + 1, toDecode.length]);
+            lastYield = now;
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+      }
+      if (signal.cancelled) return;
+      setDecodeProgress(null);
+
+      // 2. Pass ONLY the needed decoded WAVs to the background extraction worker.
+      const wavs: Record<string, MonoAudioSource> = {};
+      for (const path of neededPaths) {
+        const mono = decodedCacheRef.current.get(path);
+        if (mono) wavs[path] = mono;
+      }
+
+      const result = await extractVoicebankAsync(
+        {
+          otoEntries: archive.otoEntries,
+          wavs,
+          folder: selectedFolder || undefined,
+          stripPrefixes: archive.prefixes,
+          stripSuffixes: archive.suffixes,
+          vowelRmsDb: recipe.settings.vowelRmsDb,
+          includeBakedCv: preserveOriginalCv,
+          totalArchiveWavCount: archive.wavReaders.size,
+        },
+        signal,
+      );
+      if (signal.cancelled) return;
+      setExtracted(result);
+      setExtracting(false);
+    };
+
+    void run().catch(err => {
+      if (signal.cancelled) return;
+      setError(err instanceof Error ? err.message : t.noOto);
+      setExtracting(false);
+      setDecodeProgress(null);
     });
-  }, [archive, selectedFolder, recipe.settings.vowelRmsDb]);
+    return () => { signal.cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archive, selectedFolder, preserveOriginalCv, recipe.settings.vowelRmsDb]);
 
   const plan = useMemo(() => {
     if (!extracted) return null;
@@ -221,30 +418,22 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
         return;
       }
 
-      // Decode WAV files referenced by oto.ini
+      // Index WAV readers lazily without decoding upfront (decoded on-demand per selected folder & bake option).
       const referencedNames = new Set(otoEntries.map(e => e.filename.toLowerCase()));
-      const wavItems = cleanItems.filter(it => {
+      const wavReaders = new Map<string, () => Promise<Uint8Array>>();
+      for (const it of cleanItems) {
         const low = it.relPath.toLowerCase();
-        if (!low.endsWith('.wav')) return false;
+        if (!low.endsWith('.wav')) continue;
         const base = low.slice(low.lastIndexOf('/') + 1);
-        return referencedNames.has(base);
-      });
-
-      const wavs: Record<string, MonoAudioSource> = {};
-      for (const wavItem of wavItems) {
-        try {
-          const bytes = await wavItem.readBytes();
-          const bufCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-          const audioBuf = await audioContext.decodeAudioData(bufCopy);
-          wavs[wavItem.relPath.toLowerCase()] = monoOfBuffer(audioBuf);
-        } catch {
-          // Skip unreadable WAVs gracefully
+        if (referencedNames.has(base)) {
+          wavReaders.set(low, it.readBytes);
         }
       }
 
+      decodedCacheRef.current = new Map();
       const firstFolders = [...new Set(otoEntries.map(e => e.folder))].sort();
       setSelectedFolder(firstFolders[0] ?? '');
-      setArchive({ name: archiveName, otoEntries, wavs, prefixes, suffixes });
+      setArchive({ name: archiveName, otoEntries, wavReaders, prefixes, suffixes });
     } catch (err) {
       setError(err instanceof Error ? err.message : t.noOto);
     } finally {
@@ -424,9 +613,10 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
             />
           </div>
 
-          {loading && (
+          {(loading || extracting) && (
             <div className="flex items-center justify-center gap-2 rounded-xl bg-slate-50 py-6 text-xs font-bold text-slate-500">
               <Loader2 size={16} className="animate-spin" /> {t.loading}
+              {decodeProgress && <span className="font-mono text-[11px] text-indigo-600">({decodeProgress[0]}/{decodeProgress[1]})</span>}
             </div>
           )}
 
@@ -542,7 +732,7 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
                         checked={preserveOriginalCv}
                         onChange={e => setPreserveOriginalCv(e.target.checked)}
                       />
-                      {t.preserveCv} ({Object.keys(plan.bakedCv).length})
+                      {t.preserveCv}{Object.keys(plan.bakedCv).length > 0 ? ` (${Object.keys(plan.bakedCv).length})` : ''}
                     </span>
                     <span className="block pl-5 text-[10px] font-bold leading-snug text-orange-700">{t.preserveCvHint}</span>
                   </label>
@@ -566,7 +756,7 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
           <button
             type="button"
             data-testid="easy-import-apply"
-            disabled={!plan || (!importVowels && !importConsonants)}
+            disabled={loading || extracting || !plan || (!importVowels && !importConsonants)}
             onClick={handleApply}
             className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-black text-white shadow-sm hover:bg-indigo-700 disabled:bg-slate-300"
           >

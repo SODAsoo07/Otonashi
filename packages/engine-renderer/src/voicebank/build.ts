@@ -15,10 +15,12 @@ import { encodeShiftJis, isShiftJisSafe } from './sjis.js';
 import { aWeightedOffsetDb, speechVowelOffsetDb } from './loudness.js';
 import {
   prepareVoicebankSources,
+  prepareVoicebankSourcesAsync,
   resolvePreparedVowelSource,
   toMaterialNoiseMap,
   toPreparedVowelSourceMap,
   validateExtraVowelSources,
+  type AsyncPrepareOptions,
   type ExtraConsonantSources,
   type ExtraVowelSources,
   type PreparedVowelSourceEntry,
@@ -265,6 +267,43 @@ export function prepareTandoku(
     extraVowelSources,
     extraConsonantSources,
   );
+  const hasExtras = Object.keys(prepared.vowelSources).length > 0;
+  const hasExtraConsonants = Object.keys(prepared.consonantNoises).length > 0;
+  return {
+    analysis: prepared.defaultEntry.analysis,
+    detectedF0: prepared.defaultEntry.detectedF0,
+    vowelSource: prepared.defaultEntry.vowelSource,
+    materialNoise: prepared.defaultEntry.materialNoise,
+    vowelSources: hasExtras ? prepared.vowelSources : undefined,
+    consonantNoise: prepared.consonantNoise,
+    consonantNoises: hasExtraConsonants ? prepared.consonantNoises : undefined,
+    consonantClips: hasExtraConsonants ? prepared.consonantClips : undefined,
+  };
+}
+
+/** Async, cancellable, progress-reporting version of `prepareTandoku`. */
+export async function prepareTandokuAsync(
+  vowel: MonoSource,
+  consonant: MonoSource | undefined,
+  settings: TandokuSettings,
+  extraVowelSources?: ExtraVowelSources,
+  extraConsonantSources?: ExtraConsonantSources,
+  asyncOptions?: AsyncPrepareOptions,
+): Promise<PreparedTandoku | null> {
+  const prepared = await prepareVoicebankSourcesAsync(
+    vowel,
+    consonant,
+    {
+      targetHz: settings.targetHz,
+      sourceHz: settings.sourceHz,
+      vowelSourceHz: settings.vowelSourceHz,
+      flattenPitch: settings.flattenPitch,
+    },
+    extraVowelSources,
+    extraConsonantSources,
+    asyncOptions,
+  );
+  if (!prepared) return null;
   const hasExtras = Object.keys(prepared.vowelSources).length > 0;
   const hasExtraConsonants = Object.keys(prepared.consonantNoises).length > 0;
   return {

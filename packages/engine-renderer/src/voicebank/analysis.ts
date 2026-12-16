@@ -1,3 +1,4 @@
+import { fft } from '../fft.js';
 import { detectFundamentalPitch } from '../pitch.js';
 
 /**
@@ -23,7 +24,11 @@ export interface SourceAnalysis {
 
 const FRAME_MS = 10;
 
-export function analyzeSource(samples: Float32Array, sampleRate: number): SourceAnalysis {
+export function analyzeSource(
+  samples: Float32Array,
+  sampleRate: number,
+  options: { skipPitch?: boolean } = {},
+): SourceAnalysis {
   const hop = Math.max(1, Math.round((FRAME_MS / 1000) * sampleRate));
   const rms: number[] = [];
   let peak = 0;
@@ -81,7 +86,7 @@ export function analyzeSource(samples: Float32Array, sampleRate: number): Source
   const stableEnd = Math.min(samples.length, (bestStart + bestLen) * hop);
   const steady = samples.subarray(stableStart, stableEnd);
   let f0: number | null = null;
-  if (steady.length > sampleRate * 0.04) {
+  if (!options.skipPitch && steady.length > sampleRate * 0.04) {
     const raw = detectFundamentalPitch(steady, sampleRate);
     f0 = raw !== null && raw >= 50 && raw <= 1200 ? raw : detectNormalizedAutocorrPitch(steady, sampleRate);
   }
@@ -111,20 +116,50 @@ function detectNormalizedAutocorrPitch(steady: Float32Array, sampleRate: number)
   const win = Math.min(steady.length - maxLag, Math.round(sampleRate * 0.12));
   if (win < maxLag) return null;
   const start = Math.max(0, Math.floor((steady.length - win - maxLag) / 2));
+
+  // Cross-correlation of a = steady[start .. start+win) against b = steady[start .. start+win+maxLag)
+  // via FFT (O(N log N)) + O(1) prefix-sum energy normalization — mathematically identical to the O(win * maxLag) loop.
+  const bLen = win + maxLag;
+  let fftLen = 1;
+  while (fftLen < bLen + win) fftLen <<= 1;
+
+  const reA = new Float64Array(fftLen);
+  const imA = new Float64Array(fftLen);
+  const reB = new Float64Array(fftLen);
+  const imB = new Float64Array(fftLen);
+  for (let i = 0; i < win; i++) reA[i] = steady[start + i];
+  for (let i = 0; i < bLen; i++) reB[i] = steady[start + i];
+
+  fft(reA, imA);
+  fft(reB, imB);
+
+  // corr[lag] = sum_i a[i] * b[i + lag] = IFFT(conj(FFT(a)) * FFT(b))[lag]
+  const reC = new Float64Array(fftLen);
+  const imC = new Float64Array(fftLen);
+  for (let k = 0; k < fftLen; k++) {
+    // conj(A) * B = (reA - i*imA)(reB + i*imB)
+    // For IFFT via forward FFT: conjugate before forward FFT -> (reA*reB + imA*imB) - i*(reA*imB - imA*reB)
+    reC[k] = reA[k] * reB[k] + imA[k] * imB[k];
+    imC[k] = -(reA[k] * imB[k] - imA[k] * reB[k]);
+  }
+  fft(reC, imC);
+  const invN = 1 / fftLen;
+
+  // Prefix sum of squares over steady[start .. start + bLen] for O(1) window energy.
+  const prefixSq = new Float64Array(bLen + 1);
+  for (let i = 0; i < bLen; i++) {
+    const s = steady[start + i];
+    prefixSq[i + 1] = prefixSq[i] + s * s;
+  }
+  const e1 = prefixSq[win];
+  if (e1 <= 1e-12) return null;
+
   const corr = new Float32Array(maxLag + 1);
   let globalMax = 0;
   for (let lag = minLag; lag <= maxLag; lag++) {
-    let dot = 0;
-    let e1 = 0;
-    let e2 = 0;
-    for (let i = 0; i < win; i++) {
-      const a = steady[start + i];
-      const b = steady[start + i + lag];
-      dot += a * b;
-      e1 += a * a;
-      e2 += b * b;
-    }
-    const c = e1 > 1e-12 && e2 > 1e-12 ? dot / Math.sqrt(e1 * e2) : 0;
+    const e2 = prefixSq[lag + win] - prefixSq[lag];
+    const dot = reC[lag] * invN;
+    const c = e2 > 1e-12 ? dot / Math.sqrt(e1 * e2) : 0;
     corr[lag] = c;
     if (c > globalMax) globalMax = c;
   }

@@ -187,7 +187,7 @@ export function planVoicebankExpansion(
   const canPreserveOriginalCv =
     srcLang === targetLanguage
     && (resolvedFormat === 'cvvc' || resolvedFormat === 'ko-cvvc')
-    && Object.keys(extracted.bakedCv).length > 0;
+    && (Object.keys(extracted.bakedCv).length > 0 || (extracted.availableBakedCvCount ?? 0) > 0);
 
   return {
     sourceLanguage: srcLang,

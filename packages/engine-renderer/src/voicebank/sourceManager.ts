@@ -87,7 +87,7 @@ const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, 
  */
 export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -24): Float32Array {
   const sr = UTAU_SAMPLE_RATE;
-  const a = analyzeSource(samples44, sr);
+  const a = analyzeSource(samples44, sr, { skipPitch: true });
   const margin = Math.round(0.005 * sr);
   const from = Math.max(0, a.start - margin);
   const maxSamples = Math.round(0.24 * sr);
@@ -219,6 +219,132 @@ export function prepareVoicebankSources(
       consonantClips[cKey] = entry.clip;
     }
   }
+
+  return {
+    defaultEntry,
+    vowelSources,
+    consonantNoise,
+    consonantNoises,
+    consonantClips,
+  };
+}
+
+export interface AsyncPrepareOptions {
+  signal?: { cancelled: boolean };
+  onProgress?: (done: number, total: number) => void;
+}
+
+const yieldTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+/**
+ * Async version of `prepareVoicebankSources`: yields between unique sources so cancellation
+ * and progress updates happen smoothly both in a Web Worker and on a main-thread fallback.
+ */
+export async function prepareVoicebankSourcesAsync(
+  defaultVowel: MonoAudioSource,
+  consonant: MonoAudioSource | undefined,
+  options: SourcePrepareOptions,
+  extraVowelSources?: ExtraVowelSources,
+  extraConsonantSources?: ExtraConsonantSources,
+  asyncOptions: AsyncPrepareOptions = {},
+): Promise<PreparedSourceSet | null> {
+  const hasConsonant = Boolean(consonant);
+  const flatten = options.flattenPitch !== false;
+  const uniqueVowelBufs = new Set<Float32Array>([defaultVowel.samples]);
+  if (extraVowelSources) {
+    for (const src of Object.values(extraVowelSources)) {
+      if (src && src.samples.length > 0) uniqueVowelBufs.add(src.samples);
+    }
+  }
+  const uniqueConsBufs = new Set<Float32Array>();
+  if (consonant && consonant.samples.length > 0) uniqueConsBufs.add(consonant.samples);
+  if (extraConsonantSources) {
+    for (const src of Object.values(extraConsonantSources)) {
+      if (src && src.samples.length > 0) uniqueConsBufs.add(src.samples);
+    }
+  }
+  const totalSteps = uniqueVowelBufs.size + (uniqueConsBufs.size > 0 ? 1 : 0);
+  let doneSteps = 0;
+
+  if (asyncOptions.signal?.cancelled) return null;
+  const defaultEntry = prepareSingleVowelSource(
+    'default',
+    defaultVowel,
+    hasConsonant,
+    options.targetHz,
+    options.sourceHz,
+    flatten,
+  );
+  doneSteps += 1;
+  asyncOptions.onProgress?.(doneSteps, totalSteps);
+  await yieldTask();
+  if (asyncOptions.signal?.cancelled) return null;
+
+  const vowelSources: Record<string, PreparedVowelSourceEntry> = {};
+  if (extraVowelSources) {
+    const cache = new Map<Float32Array, Map<string, PreparedVowelSourceEntry>>();
+    const cacheKey = (hz: number | null | undefined) => (hz ? hz.toFixed(3) : 'auto');
+    const putCache = (buf: Float32Array, hz: number | null | undefined, entry: PreparedVowelSourceEntry) => {
+      let inner = cache.get(buf);
+      if (!inner) cache.set(buf, (inner = new Map()));
+      inner.set(cacheKey(hz), entry);
+    };
+    putCache(defaultVowel.samples, options.sourceHz, defaultEntry);
+
+    for (const [vowelKey, src] of Object.entries(extraVowelSources)) {
+      if (asyncOptions.signal?.cancelled) return null;
+      if (!src || src.samples.length === 0) continue;
+      const manualHz = options.vowelSourceHz?.[vowelKey] ?? null;
+      const cached = cache.get(src.samples)?.get(cacheKey(manualHz));
+      if (cached) {
+        vowelSources[vowelKey] = { ...cached, key: vowelKey };
+        continue;
+      }
+      const entry = prepareSingleVowelSource(
+        vowelKey,
+        src,
+        hasConsonant,
+        options.targetHz,
+        manualHz,
+        flatten,
+      );
+      putCache(src.samples, manualHz, entry);
+      vowelSources[vowelKey] = entry;
+      doneSteps = Math.min(totalSteps, doneSteps + 1);
+      asyncOptions.onProgress?.(doneSteps, totalSteps);
+      await yieldTask();
+    }
+  }
+  if (asyncOptions.signal?.cancelled) return null;
+
+  const consonantNoise = consonant ? toUtauRate(consonant) : undefined;
+  const consonantNoises: Record<string, Float32Array> = {};
+  const consonantClips: Record<string, Float32Array> = {};
+  if (extraConsonantSources) {
+    const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
+    if (consonant && consonantNoise) {
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise) });
+    }
+    let processedCons = 0;
+    for (const [cKey, src] of Object.entries(extraConsonantSources)) {
+      if (asyncOptions.signal?.cancelled) return null;
+      if (!src || src.samples.length === 0) continue;
+      let entry = cCache.get(src.samples);
+      if (!entry) {
+        const noise = toUtauRate(src);
+        entry = { noise, clip: prepareDirectConsonantClip(noise) };
+        cCache.set(src.samples, entry);
+        processedCons += 1;
+        if (processedCons % 4 === 0) await yieldTask();
+      }
+      consonantNoises[cKey] = entry.noise;
+      consonantClips[cKey] = entry.clip;
+    }
+  }
+  if (uniqueConsBufs.size > 0) {
+    asyncOptions.onProgress?.(totalSteps, totalSteps);
+  }
+  if (asyncOptions.signal?.cancelled) return null;
 
   return {
     defaultEntry,

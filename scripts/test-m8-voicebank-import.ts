@@ -26,7 +26,11 @@ import {
   parseOtoIni,
   parsePrefixMap,
   planVoicebankExpansion,
+  pitchShiftFormantPreservingPcm,
+  pitchShiftLengthPreservingPcm,
+  powerSpectrum,
   prepareTandoku,
+  prepareTandokuAsync,
   renderTandokuEntry,
   renderTestPhrase,
   twinkleTestPhrase,
@@ -259,6 +263,46 @@ async function main(): Promise<void> {
       songClarity.samples.length > 0 && songChar.samples.length > 0
       && songClarity.samples.some((v, i) => Math.abs(v - (songChar.samples[i] ?? 0)) > 0.05),
       'English test phrase works with imported multi-vowel/clip sources and differs clearly between character (step 1) and clarity (step 5)',
+    );
+
+    // Verify formant-preserving pitch shift keeps spectral timbre stable across +7 semitones (ratio 1.498)
+    const spectralCentroid = (x: Float32Array, sampleRate: number) => {
+      const p = powerSpectrum(x, 2048);
+      let num = 0;
+      let den = 0;
+      const binHz = sampleRate / 2048;
+      for (let k = 1; k < p.length; k++) {
+        num += k * binHz * p[k];
+        den += p[k];
+      }
+      return den > 0 ? num / den : 0;
+    };
+    const origLoop = pSingle.vowelSource.loop;
+    const ratio5th = Math.pow(2, 7 / 12);
+    const naiveShifted = pitchShiftLengthPreservingPcm(origLoop, 44100, ratio5th);
+    const formantShifted = pitchShiftFormantPreservingPcm(origLoop, 44100, ratio5th, pSingle.vowelSource.f0);
+    const origCentroid = spectralCentroid(origLoop, 44100);
+    const naiveErr = Math.abs(spectralCentroid(naiveShifted, 44100) - origCentroid);
+    const formantErr = Math.abs(spectralCentroid(formantShifted, 44100) - origCentroid);
+    const shiftedF0 = analyzeSource(formantShifted, 44100).f0 ?? 0;
+    check(
+      Math.abs(shiftedF0 / pSingle.vowelSource.f0 - ratio5th) < 0.06 && formantErr < naiveErr * 0.6,
+      `formant-preserving +7st shift keeps pitch (${shiftedF0.toFixed(1)} Hz) while cutting timbre drift from ${naiveErr.toFixed(0)} Hz to ${formantErr.toFixed(0)} Hz`,
+    );
+
+    // Verify prepareTandokuAsync reports progress and deduplicates shared source references
+    const progressCalls: Array<[number, number]> = [];
+    const dedupAsync = await prepareTandokuAsync(
+      cup,
+      undefined,
+      baseSettings,
+      { a: cup, i: cup, u: cup },
+      undefined,
+      { onProgress: (done, total) => progressCalls.push([done, total]) },
+    );
+    check(
+      dedupAsync !== null && progressCalls.length === 1 && progressCalls[0][0] === 1 && progressCalls[0][1] === 1,
+      'prepareTandokuAsync deduplicates shared source buffers (1 unique analysis step instead of 4)',
     );
   }
 

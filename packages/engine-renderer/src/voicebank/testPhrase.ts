@@ -1,6 +1,6 @@
 import { findConsonantPreset } from '../consonant/presets.js';
 import { KOREAN_CODAS } from '../consonant/presets-ko.js';
-import { pitchShiftLengthPreservingPcm } from '../pitchShift.js';
+import { pitchShiftFormantPreservingPcm } from '../pitchShift.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import {
   consonantLengthFactor,
@@ -220,12 +220,15 @@ export function twinkleTestPhrase(language: VoicebankLanguageId, settings: Tando
   };
 }
 
-/** Shifts a PreparedVowelSource by `semitones` while preserving its length and formants (applied at render). */
+/**
+ * Shifts a PreparedVowelSource by `semitones` while preserving its length AND spectral envelope
+ * (formants / inanimate object timbre) so higher/lower melody notes keep a consistent voice color.
+ */
 function shiftVowelSource(src: PreparedVowelSource, semitones: number): PreparedVowelSource {
   if (semitones === 0) return src;
   const ratio = Math.pow(2, semitones / 12);
   const sr = src.sampleRate;
-  const shift = (x: Float32Array) => (x.length >= 64 ? pitchShiftLengthPreservingPcm(x, sr, ratio) : x.slice());
+  const shift = (x: Float32Array) => (x.length >= 64 ? pitchShiftFormantPreservingPcm(x, sr, ratio, src.f0) : x.slice());
   return {
     sampleRate: sr,
     loop: shift(src.loop),
@@ -268,15 +271,52 @@ export function renderTestPhrase(
   const placed: Array<{ startSample: number; samples: Float32Array }> = [];
   let beatCursorMs = 220; // Room for initial pre-utterance consonant
 
+  // Center the 9-semitone melody span (-4..+5 st) around the bank's base pitch (targetHz) so pitch
+  // excursion stays within a natural musical +-5 semitones instead of stretching +9 st upward.
+  const MELODY_CENTER_OFFSET = -4;
+
   spec.notes.forEach((note, idx) => {
-    const baseSrc = getShifted(prepared.vowelSource, note.semitones);
-    let vowelSources: Record<string, PreparedVowelSource> | undefined;
-    if (prepared.vowelSources) {
-      vowelSources = {};
-      for (const [k, entry] of Object.entries(prepared.vowelSources)) {
-        vowelSources[k] = getShifted(entry.vowelSource, note.semitones);
+    const noteSemitones = note.semitones + MELODY_CENTER_OFFSET;
+    // Only pitch-shift the specific vowel source(s) actually sung by this note (avoids shifting unused vowels).
+    const usedVowelKeys = new Set<string>();
+    for (const ph of note.phonemes) {
+      if (ph.kind === 'vowel') {
+        if (ph.vowelKey) usedVowelKeys.add(ph.vowelKey);
+        if (ph.korean) usedVowelKeys.add(ph.korean);
+        if (ph.vowel) usedVowelKeys.add(ph.vowel);
       }
     }
+
+    let vowelSources: Record<string, PreparedVowelSource> | undefined;
+    let needsDefault = usedVowelKeys.size === 0;
+    let firstDedicated: PreparedVowelSource | null = null;
+    if (prepared.vowelSources) {
+      for (const k of usedVowelKeys) {
+        const entry = prepared.vowelSources[k];
+        if (entry) {
+          const shifted = getShifted(entry.vowelSource, noteSemitones);
+          (vowelSources ??= {})[k] = shifted;
+          if (!firstDedicated) firstDedicated = shifted;
+        }
+      }
+      // Check if every vowel phoneme matched a dedicated source; if not, shift default source too.
+      for (const ph of note.phonemes) {
+        if (ph.kind === 'vowel') {
+          const hasMatch = Boolean(
+            (ph.vowelKey && vowelSources?.[ph.vowelKey])
+            || (ph.korean && vowelSources?.[ph.korean])
+            || (ph.vowel && vowelSources?.[ph.vowel]),
+          );
+          if (!hasMatch) { needsDefault = true; break; }
+        }
+      }
+    } else {
+      needsDefault = true;
+    }
+
+    const baseSrc = needsDefault || !firstDedicated
+      ? getShifted(prepared.vowelSource, noteSemitones)
+      : firstDedicated;
 
     const r = renderPhonemeSequence(note.phonemes, {
       vowelSource: baseSrc,

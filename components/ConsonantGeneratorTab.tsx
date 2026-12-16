@@ -9,6 +9,7 @@ import { randomSeed } from '../packages/engine-renderer/src/random';
 import StructuredConsonantEditor from './consonant/StructuredConsonantEditor';
 import type { ConsonantEditRequest } from './easy/recipe';
 import type { ConsonantSpec } from '../packages/engine-renderer/src/consonant/types';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
 
 interface ConsonantGeneratorTabProps {
     audioContext: AudioContext;
@@ -19,6 +20,8 @@ interface ConsonantGeneratorTabProps {
     editRequest?: ConsonantEditRequest | null;
     onEditReturn?: (spec: ConsonantSpec) => void;
     onEditCancel?: () => void;
+    projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+    onProjectStateChange?: () => void;
 }
 
 interface FilterState {
@@ -123,7 +126,36 @@ const GENERATOR_TEXT = {
     },
 } as const;
 
-const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, editRequest, onEditReturn, onEditCancel }) => {
+const DEFAULT_GENERATOR_EQ_BANDS: EQBand[] = [
+    { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
+    { id: 2, type: 'peaking', freq: 2000, gain: 0, q: 1.0, on: true },
+    { id: 3, type: 'highshelf', freq: 10000, gain: 0, q: 0.7, on: true },
+];
+
+const DEFAULT_CLASSIC_GENERATOR_SNAPSHOT = {
+    duration: 200,
+    attack: 10,
+    decay: 50,
+    sustain: 0.2,
+    release: 100,
+    transientOn: false,
+    transientGain: 0.8,
+    transientFreq: 1000,
+    transientDecay: 15,
+    hpFilter: { on: false, freq: 2000, q: 1.0 } as FilterState,
+    lpFilter: { on: false, freq: 8000, q: 1.0 } as FilterState,
+    bpFilter: { on: false, freq: 4000, q: 1.0 } as FilterState,
+    gain: 1.0,
+    noiseType: 'white' as 'white' | 'pink',
+    baseSource: 'synth' as 'synth' | 'file',
+    sourceMix: 0,
+    voiceFreq: 120,
+    voiceWave: 'sawtooth' as OscillatorType,
+    eqBands: DEFAULT_GENERATOR_EQ_BANDS,
+    selectedFileId: '',
+};
+
+const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, editRequest, onEditReturn, onEditCancel, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
     const text = GENERATOR_TEXT[language];
     // Envelope Params
@@ -154,13 +186,14 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     const [voiceWave, setVoiceWave] = useState<OscillatorType>('sawtooth');
 
     // EQ Bands
-    const [eqBands, setEqBands] = useState<EQBand[]>([
-        { id: 1, type: 'highpass', freq: 100, gain: 0, q: 0.7, on: true },
-        { id: 2, type: 'peaking', freq: 2000, gain: 0, q: 1.0, on: true },
-        { id: 3, type: 'highshelf', freq: 10000, gain: 0, q: 0.7, on: true }
-    ]);
+    const [eqBands, setEqBands] = useState<EQBand[]>(() => DEFAULT_GENERATOR_EQ_BANDS.map(b => ({ ...b })));
     const [showEQ, setShowEQ] = useState(false);
     const [selectedFileId, setSelectedFileId] = useState("");
+    const structuredHandleRef = useRef<AdvancedTabHandle | null>(null);
+    const [importSeq, setImportSeq] = useState(0);
+    const didMountRef = useRef(false);
+    const lastImportSeqRef = useRef(0);
+    const lastNotifiedSigRef = useRef('');
 
     const [isPlaying, setIsPlaying] = useState(false);
     const [generatedBuffer, setGeneratedBuffer] = useState<AudioBuffer | null>(null);
@@ -248,16 +281,85 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
 
     useEffect(() => { if (history.length === 0) saveHistory("초기 상태"); }, []);
 
-    const restoreState = (state: any) => {
-        setDuration(state.duration); setAttack(state.attack); setDecay(state.decay); setSustain(state.sustain); setRelease(state.release);
-        setHpFilter(state.hpFilter); setLpFilter(state.lpFilter); setBpFilter(state.bpFilter);
-        setGain(state.gain); setNoiseType(state.noiseType);
-        setBaseSource(state.baseSource); setSourceMix(state.sourceMix); setVoiceFreq(state.voiceFreq); setVoiceWave(state.voiceWave); setSelectedFileId(state.selectedFileId);
-        if (state.eqBands) setEqBands(state.eqBands);
-        if (state.transientOn !== undefined) {
-            setTransientOn(state.transientOn); setTransientGain(state.transientGain); setTransientFreq(state.transientFreq); setTransientDecay(state.transientDecay);
+    const restoreState = useCallback((state: any) => {
+        const s = isPlainObject(state) ? state : {};
+        const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+        const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+        const filter = (v: unknown, fb: FilterState): FilterState =>
+            isPlainObject(v)
+                ? { on: bool(v.on, fb.on), freq: num(v.freq, fb.freq), q: num(v.q, fb.q) }
+                : { ...fb };
+        setDuration(num(s.duration, 200));
+        setAttack(num(s.attack, 10));
+        setDecay(num(s.decay, 50));
+        setSustain(num(s.sustain, 0.2));
+        setRelease(num(s.release, 100));
+        setHpFilter(filter(s.hpFilter, { on: false, freq: 2000, q: 1.0 }));
+        setLpFilter(filter(s.lpFilter, { on: false, freq: 8000, q: 1.0 }));
+        setBpFilter(filter(s.bpFilter, { on: false, freq: 4000, q: 1.0 }));
+        setGain(num(s.gain, 1.0));
+        setNoiseType(s.noiseType === 'pink' ? 'pink' : 'white');
+        setBaseSource(s.baseSource === 'file' ? 'file' : 'synth');
+        setSourceMix(num(s.sourceMix, 0));
+        setVoiceFreq(num(s.voiceFreq, 120));
+        const waves: OscillatorType[] = ['sine', 'square', 'sawtooth', 'triangle'];
+        setVoiceWave(waves.includes(s.voiceWave as OscillatorType) ? (s.voiceWave as OscillatorType) : 'sawtooth');
+        setSelectedFileId(typeof s.selectedFileId === 'string' ? s.selectedFileId : '');
+        const validEq = Array.isArray(s.eqBands)
+            ? s.eqBands.filter((b): b is EQBand => isPlainObject(b) && typeof b.id === 'number' && typeof b.type === 'string' && typeof b.freq === 'number' && typeof b.gain === 'number' && typeof b.q === 'number' && typeof b.on === 'boolean').map(b => ({ ...b }))
+            : [];
+        setEqBands(validEq.length > 0 ? validEq : DEFAULT_GENERATOR_EQ_BANDS.map(b => ({ ...b })));
+        setTransientOn(bool(s.transientOn, false));
+        setTransientGain(num(s.transientGain, 0.8));
+        setTransientFreq(num(s.transientFreq, 1000));
+        setTransientDecay(num(s.transientDecay, 15));
+    }, []);
+
+    useEffect(() => {
+        const classicSnap = getCurrentState();
+        const sig = JSON.stringify({ mode, classic: classicSnap });
+        if (!didMountRef.current) {
+            didMountRef.current = true;
+            lastNotifiedSigRef.current = sig;
+            return;
         }
-    };
+        if (importSeq !== lastImportSeqRef.current) {
+            lastImportSeqRef.current = importSeq;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            onProjectStateChange?.();
+        }
+    }, [mode, getCurrentState, importSeq, onProjectStateChange]);
+
+    useEffect(() => {
+        if (!projectHandleRef) return;
+        projectHandleRef.current = {
+            exportState: () => {
+                const classic = getCurrentState();
+                const classicDirty = !jsonEqual(classic, DEFAULT_CLASSIC_GENERATOR_SNAPSHOT);
+                const structured = structuredHandleRef.current?.exportState() ?? null;
+                if (mode === 'structured' && !classicDirty && !structured) return null;
+                const out: Record<string, unknown> = {};
+                if (mode !== 'structured') out.mode = mode;
+                if (classicDirty) out.classic = classic;
+                if (structured) out.structured = structured;
+                return Object.keys(out).length > 0 ? out : null;
+            },
+            importState: raw => {
+                const s = isPlainObject(raw) ? raw : {};
+                setMode(s.mode === 'classic' ? 'classic' : 'structured');
+                restoreState(isPlainObject(s.classic) ? s.classic : null);
+                structuredHandleRef.current?.importState(isPlainObject(s.structured) ? s.structured : null);
+                setImportSeq(seq => seq + 1);
+            },
+        };
+        return () => {
+            if (projectHandleRef) projectHandleRef.current = null;
+        };
+    }, [projectHandleRef, mode, getCurrentState, restoreState]);
 
     const handleUndo = () => { if (historyIndex > 0) { const p = historyIndex - 1; restoreState(history[p].state); setHistoryIndex(p); } };
     const handleRedo = () => { if (historyIndex < history.length - 1) { const n = historyIndex + 1; restoreState(history[n].state); setHistoryIndex(n); } };
@@ -386,6 +488,8 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
                 editRequest={editRequest}
                 onEditReturn={onEditReturn}
                 onEditCancel={onEditCancel}
+                projectHandleRef={structuredHandleRef}
+                onProjectStateChange={onProjectStateChange}
             />
         </div>
     );
@@ -531,4 +635,4 @@ const ConsonantGeneratorTab: React.FC<ConsonantGeneratorTabProps> = ({ audioCont
     );
 };
 
-export default ConsonantGeneratorTab;
+export default React.memo(ConsonantGeneratorTab);

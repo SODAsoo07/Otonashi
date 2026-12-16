@@ -101,7 +101,7 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
     buildAsync: async ({ prepared, settings, options }) => {
       const r = await buildVcvVoicebank(prepared, settings, options);
       if (!r) return null;
-      return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: async () => r.files };
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: r.filesAsync };
     },
   },
   'ko-cvvc': {

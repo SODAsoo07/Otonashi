@@ -42,6 +42,8 @@ export interface ExtractedVoicebank {
   vowels: Record<string, ExtractedAudioSegment>;
   consonants: Record<string, ExtractedAudioSegment>;
   bakedCv: Record<string, ExtractedBakedCv>;
+  /** Number of bare CV entries eligible for baking even when `includeBakedCv` was false. */
+  availableBakedCvCount?: number;
   medianF0: number | null;
   totalWavCount: number;
   totalOtoCount: number;
@@ -57,6 +59,10 @@ export interface ExtractVoicebankOptions {
   stripPrefixes?: string[];
   stripSuffixes?: string[];
   vowelRmsDb?: number;
+  /** Whether to build baked original CV entries (default true; pass false when Bake mode is off to skip heavy work). */
+  includeBakedCv?: boolean;
+  /** Optional total WAV count in the archive when lazy-decoding only needed WAVs. */
+  totalArchiveWavCount?: number;
 }
 
 const normPath = (p: string) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
@@ -92,9 +98,8 @@ const rmsOf = (x: Float32Array): number => {
   return Math.sqrt(s / Math.max(1, x.length));
 };
 
-function sliceVowelFromOto(wav: MonoAudioSource, entry: ParsedOtoEntry, isBareVowel: boolean): ExtractedAudioSegment | null {
+function sliceVowelFromOto(pcm: Float32Array, entry: ParsedOtoEntry, isBareVowel: boolean): ExtractedAudioSegment | null {
   const sr = UTAU_SAMPLE_RATE;
-  const pcm = resamplePcm(wav.samples, wav.sampleRate, sr);
   const fileMs = (pcm.length / sr) * 1000;
   const cutEndMs = otoCutoffEndMs(entry, fileMs);
   const startMs = isBareVowel
@@ -107,7 +112,7 @@ function sliceVowelFromOto(wav: MonoAudioSource, entry: ParsedOtoEntry, isBareVo
   if (s1 - s0 >= Math.round(0.08 * sr)) {
     slice = pcm.slice(s0, s1);
   } else {
-    const a = analyzeSource(pcm, sr);
+    const a = analyzeSource(pcm, sr, { skipPitch: true });
     slice = a.stableEnd - a.stableStart >= Math.round(0.05 * sr)
       ? pcm.slice(a.stableStart, a.stableEnd)
       : pcm.slice(a.start, a.end);
@@ -126,9 +131,8 @@ function sliceVowelFromOto(wav: MonoAudioSource, entry: ParsedOtoEntry, isBareVo
   };
 }
 
-function sliceConsonantFromOto(wav: MonoAudioSource, entry: ParsedOtoEntry): ExtractedAudioSegment | null {
+function sliceConsonantFromOto(pcm: Float32Array, entry: ParsedOtoEntry): ExtractedAudioSegment | null {
   const sr = UTAU_SAMPLE_RATE;
-  const pcm = resamplePcm(wav.samples, wav.sampleRate, sr);
   const startMs = Math.max(0, entry.offsetMs);
   const preMs = Math.max(entry.preutterMs, 0);
   const endMs = preMs >= 15
@@ -152,13 +156,12 @@ function sliceConsonantFromOto(wav: MonoAudioSource, entry: ParsedOtoEntry): Ext
 
 /** Builds a BakedEntry from an existing CV WAV + oto.ini entry, normalized to `vowelRmsDb`. */
 function buildBakedCvEntry(
-  wav: MonoAudioSource,
+  raw: Float32Array,
   oto: ParsedOtoEntry,
   targetEntry: TandokuEntry,
   vowelRmsDb: number,
 ): ExtractedBakedCv | null {
   const sr = UTAU_SAMPLE_RATE;
-  const raw = resamplePcm(wav.samples, wav.sampleRate, sr);
   if (raw.length < Math.round(0.06 * sr)) return null;
 
   // Ensure enough leading silence so standaloneCvOto offset stays >= 0.
@@ -225,10 +228,189 @@ function bareCvAlias(cleanAlias: string): { alias: string; isStartOrBare: boolea
 }
 
 /**
+ * Metadata-only pre-filter: given `otoEntries` and the active folder, returns the minimal set of
+ * lowercase WAV paths (both `folder/filename` and `filename`) actually needed to extract vowels,
+ * consonants, and (optionally) baked CV entries. Avoids decoding hundreds of unused WAVs upfront.
+ */
+export function selectNeededWavPaths(options: {
+  otoEntries: ParsedOtoEntry[];
+  availablePaths: Iterable<string>;
+  folder?: string;
+  stripPrefixes?: string[];
+  stripSuffixes?: string[];
+  includeBakedCv?: boolean;
+}): Set<string> {
+  const availExact = new Set<string>();
+  const availByBase = new Map<string, string>();
+  for (const p of options.availablePaths) {
+    const n = normPath(p);
+    availExact.add(n);
+    const base = n.slice(n.lastIndexOf('/') + 1);
+    if (!availByBase.has(base)) availByBase.set(base, n);
+  }
+  const resolveAvail = (oto: ParsedOtoEntry): string | null => {
+    const joined = oto.folder ? normPath(`${oto.folder}/${oto.filename}`) : normPath(oto.filename);
+    if (availExact.has(joined)) return joined;
+    const base = normPath(oto.filename);
+    return availByBase.get(base) ?? null;
+  };
+
+  const folderSet = new Set(options.otoEntries.map(e => e.folder));
+  const folders = [...folderSet].sort();
+  const activeFolder = options.folder !== undefined && folderSet.has(options.folder)
+    ? options.folder
+    : (folders[0] ?? '');
+  const entries = options.otoEntries.filter(e => e.folder === activeFolder);
+  const sourceLanguage = detectVoicebankLanguage(entries);
+  const clean = (a: string) => stripAliasAffixes(a, options.stripPrefixes, options.stripSuffixes);
+  const needed = new Set<string>();
+  const includeBaked = options.includeBakedCv === true;
+
+  if (sourceLanguage === 'ja') {
+    const jaByAlias = new Map<string, TandokuEntry>();
+    for (const e of JAPANESE_TANDOKU) {
+      jaByAlias.set(e.alias, e);
+      jaByAlias.set(e.roman, e);
+    }
+    const bareCandidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string; bare: boolean }> = [];
+    for (const oto of entries) {
+      const path = resolveAvail(oto);
+      if (!path) continue;
+      const { alias, isStartOrBare } = bareCvAlias(clean(oto.alias));
+      const tandoku = jaByAlias.get(alias) ?? jaByAlias.get(alias.toLowerCase());
+      if (!tandoku) continue;
+      bareCandidates.push({ oto, tandoku, path, bare: isStartOrBare });
+    }
+    bareCandidates.sort((a, b) => Number(b.bare) - Number(a.bare));
+
+    // Keep up to 2 backup candidates per vowel/consonant in case the first clip is too short or unreadable.
+    const vCount = new Map<string, number>();
+    for (const c of bareCandidates) {
+      if (!c.tandoku.consonant && c.tandoku.vowel) {
+        const cnt = vCount.get(c.tandoku.vowel) ?? 0;
+        if (cnt < 2) { needed.add(c.path); vCount.set(c.tandoku.vowel, cnt + 1); }
+      }
+    }
+    for (const c of bareCandidates) {
+      if (c.tandoku.vowel && (vCount.get(c.tandoku.vowel) ?? 0) < 2) {
+        needed.add(c.path);
+        vCount.set(c.tandoku.vowel, (vCount.get(c.tandoku.vowel) ?? 0) + 1);
+      }
+    }
+    const consSorted = [...bareCandidates].sort((a, b) => {
+      const score = (x: typeof a) => (x.bare ? 4 : 0) + (x.tandoku.vowel === 'a' ? 2 : 0) + (x.tandoku.glide ? -1 : 0);
+      return score(b) - score(a);
+    });
+    const cCount = new Map<string, number>();
+    for (const c of consSorted) {
+      const cKey = c.tandoku.consonant;
+      if (!cKey) continue;
+      const cnt = cCount.get(cKey) ?? 0;
+      if (cnt < 2) { needed.add(c.path); cCount.set(cKey, cnt + 1); }
+    }
+    if (includeBaked) {
+      const seenBaked = new Set<string>();
+      for (const c of bareCandidates) {
+        if (!c.bare || seenBaked.has(c.tandoku.alias)) continue;
+        seenBaked.add(c.tandoku.alias);
+        needed.add(c.path);
+      }
+    }
+  } else if (sourceLanguage === 'ko') {
+    const koByKey = new Map<string, TandokuEntry>();
+    for (const e of KOREAN_TANDOKU) {
+      koByKey.set(e.alias.toLowerCase(), e);
+      if (e.label) koByKey.set(e.label, e);
+    }
+    const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string }> = [];
+    for (const oto of entries) {
+      const path = resolveAvail(oto);
+      if (!path) continue;
+      const cAlias = clean(oto.alias);
+      const stripped = cAlias.startsWith('- ') ? cAlias.slice(2).trim() : cAlias;
+      const tandoku = koByKey.get(stripped) ?? koByKey.get(stripped.toLowerCase());
+      if (!tandoku) continue;
+      candidates.push({ oto, tandoku, path });
+    }
+    const vCount = new Map<string, number>();
+    for (const c of candidates) {
+      if (!c.tandoku.consonantSpec && !c.tandoku.coda && !c.tandoku.glide && c.tandoku.korean) {
+        const cnt = vCount.get(c.tandoku.korean) ?? 0;
+        if (cnt < 2) { needed.add(c.path); vCount.set(c.tandoku.korean, cnt + 1); }
+      }
+    }
+    for (const c of candidates) {
+      if (!c.tandoku.coda && c.tandoku.korean && (vCount.get(c.tandoku.korean) ?? 0) < 2) {
+        needed.add(c.path);
+        vCount.set(c.tandoku.korean, (vCount.get(c.tandoku.korean) ?? 0) + 1);
+      }
+    }
+    const koConsSorted = [...candidates].sort((a, b) => Number(b.tandoku.korean === 'a' && !b.tandoku.glide) - Number(a.tandoku.korean === 'a' && !a.tandoku.glide));
+    const cCount = new Map<string, number>();
+    for (const c of koConsSorted) {
+      const cKey = c.tandoku.consonantSpec?.id;
+      if (!cKey || c.tandoku.coda) continue;
+      const cnt = cCount.get(cKey) ?? 0;
+      if (cnt < 2) { needed.add(c.path); cCount.set(cKey, cnt + 1); }
+    }
+    if (includeBaked) {
+      const seenBaked = new Set<string>();
+      for (const c of candidates) {
+        if (c.tandoku.coda || seenBaked.has(c.tandoku.alias)) continue;
+        seenBaked.add(c.tandoku.alias);
+        needed.add(c.path);
+      }
+    }
+  } else {
+    const vSet = new Set<string>(ENGLISH_VOWEL_LIST.map(v => v.id));
+    const cSet = new Set<string>(ENGLISH_CONSONANT_LIST.map(c => c.id));
+    const vCount = new Map<string, number>();
+    const cCount = new Map<string, number>();
+    for (const oto of entries) {
+      const path = resolveAvail(oto);
+      if (!path) continue;
+      const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
+      const bareV = parts.length === 1 && vSet.has(parts[0]) ? parts[0] : (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]) ? parts[1] : null);
+      if (bareV && (vCount.get(bareV) ?? 0) < 2) {
+        needed.add(path);
+        vCount.set(bareV, (vCount.get(bareV) ?? 0) + 1);
+      }
+    }
+    for (const oto of entries) {
+      const path = resolveAvail(oto);
+      if (!path) continue;
+      const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
+      if (parts.length === 2 && cSet.has(parts[0]) && vSet.has(parts[1])) {
+        if ((vCount.get(parts[1]) ?? 0) < 2) {
+          needed.add(path);
+          vCount.set(parts[1], (vCount.get(parts[1]) ?? 0) + 1);
+        }
+        if ((cCount.get(parts[0]) ?? 0) < 2) {
+          needed.add(path);
+          cCount.set(parts[0], (cCount.get(parts[0]) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  return needed;
+}
+
+/**
  * Extracts vowels, consonants, and (for CV banks) baked CV entries from an existing UTAU voicebank.
  */
 export function extractVoicebankSources(options: ExtractVoicebankOptions): ExtractedVoicebank {
   const lookup = buildWavLookup(options.wavs);
+  const resampledCache = new Map<MonoAudioSource, Float32Array>();
+  const pcm44Of = (wav: MonoAudioSource): Float32Array => {
+    let pcm = resampledCache.get(wav);
+    if (!pcm) {
+      pcm = wav.sampleRate === UTAU_SAMPLE_RATE ? wav.samples : resamplePcm(wav.samples, wav.sampleRate, UTAU_SAMPLE_RATE);
+      resampledCache.set(wav, pcm);
+    }
+    return pcm;
+  };
+  const includeBakedCv = options.includeBakedCv !== false;
   const folderSet = new Set(options.otoEntries.map(e => e.folder));
   const folders = [...folderSet].sort();
   const activeFolder = options.folder !== undefined && folderSet.has(options.folder)
@@ -243,6 +425,7 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
   const vowels: Record<string, ExtractedAudioSegment> = {};
   const consonants: Record<string, ExtractedAudioSegment> = {};
   const bakedCv: Record<string, ExtractedBakedCv> = {};
+  let availableBakedCvCount = 0;
 
   if (sourceLanguage === 'ja') {
     const jaByAlias = new Map<string, TandokuEntry>();
@@ -267,13 +450,13 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     // Extract pure vowels first (あ い う え お), fallback to CV vowel bodies
     for (const c of bareCandidates) {
       if (!c.tandoku.consonant && c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(c.wav, c.oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true);
         if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
       }
     }
     for (const c of bareCandidates) {
       if (c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(c.wav, c.oto, false);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false);
         if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
       }
     }
@@ -286,15 +469,20 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     for (const c of consSorted) {
       const cKey = c.tandoku.consonant;
       if (!cKey || consonants[cKey]) continue;
-      const seg = sliceConsonantFromOto(c.wav, c.oto);
+      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto);
       if (seg) consonants[cKey] = { ...seg, key: cKey };
     }
 
-    // Extract baked original CV entries
+    // Count eligible bare CV entries (even before baking) and build baked entries only when requested
+    const seenBareJa = new Set<string>();
     for (const c of bareCandidates) {
-      if (!c.bare || bakedCv[c.tandoku.alias]) continue;
-      const baked = buildBakedCvEntry(c.wav, c.oto, c.tandoku, vowelRmsDb);
-      if (baked) bakedCv[c.tandoku.alias] = baked;
+      if (!c.bare || seenBareJa.has(c.tandoku.alias)) continue;
+      seenBareJa.add(c.tandoku.alias);
+      availableBakedCvCount++;
+      if (includeBakedCv) {
+        const baked = buildBakedCvEntry(pcm44Of(c.wav), c.oto, c.tandoku, vowelRmsDb);
+        if (baked) bakedCv[c.tandoku.alias] = baked;
+      }
     }
   } else if (sourceLanguage === 'ko') {
     const koByKey = new Map<string, TandokuEntry>();
@@ -317,13 +505,13 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     // Extract 7 Korean monophthongs
     for (const c of candidates) {
       if (!c.tandoku.consonantSpec && !c.tandoku.coda && !c.tandoku.glide && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(c.wav, c.oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true);
         if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
       }
     }
     for (const c of candidates) {
       if (!c.tandoku.coda && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(c.wav, c.oto, false);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false);
         if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
       }
     }
@@ -333,15 +521,20 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     for (const c of koConsSorted) {
       const cKey = c.tandoku.consonantSpec?.id;
       if (!cKey || c.tandoku.coda || consonants[cKey]) continue;
-      const seg = sliceConsonantFromOto(c.wav, c.oto);
+      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto);
       if (seg) consonants[cKey] = { ...seg, key: cKey };
     }
 
-    // Extract baked original Korean CV entries (excluding batchim codas for CV preservation)
+    // Count eligible Korean CV entries (excluding batchim codas) and build baked entries only when requested
+    const seenBareKo = new Set<string>();
     for (const c of candidates) {
-      if (c.tandoku.coda || bakedCv[c.tandoku.alias]) continue;
-      const baked = buildBakedCvEntry(c.wav, c.oto, c.tandoku, vowelRmsDb);
-      if (baked) bakedCv[c.tandoku.alias] = baked;
+      if (c.tandoku.coda || seenBareKo.has(c.tandoku.alias)) continue;
+      seenBareKo.add(c.tandoku.alias);
+      availableBakedCvCount++;
+      if (includeBakedCv) {
+        const baked = buildBakedCvEntry(pcm44Of(c.wav), c.oto, c.tandoku, vowelRmsDb);
+        if (baked) bakedCv[c.tandoku.alias] = baked;
+      }
     }
   } else {
     // English ARPAsing
@@ -354,10 +547,10 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       const a = clean(oto.alias).toLowerCase();
       const parts = a.split(/\s+/).filter(Boolean);
       if (parts.length === 1 && vSet.has(parts[0]) && !vowels[parts[0]]) {
-        const seg = sliceVowelFromOto(wav, oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true);
         if (seg) vowels[parts[0]] = { ...seg, key: parts[0] };
       } else if (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]) && !vowels[parts[1]]) {
-        const seg = sliceVowelFromOto(wav, oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true);
         if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
       }
     }
@@ -367,11 +560,11 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
       if (parts.length === 2 && cSet.has(parts[0]) && vSet.has(parts[1])) {
         if (!vowels[parts[1]]) {
-          const seg = sliceVowelFromOto(wav, oto, false);
+          const seg = sliceVowelFromOto(pcm44Of(wav), oto, false);
           if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
         }
         if (!consonants[parts[0]]) {
-          const seg = sliceConsonantFromOto(wav, oto);
+          const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
           if (seg) consonants[parts[0]] = { ...seg, key: parts[0] };
         }
       }
@@ -392,8 +585,9 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     vowels,
     consonants,
     bakedCv,
+    availableBakedCvCount,
     medianF0,
-    totalWavCount: Object.keys(options.wavs).length,
+    totalWavCount: options.totalArchiveWavCount ?? Object.keys(options.wavs).length,
     totalOtoCount: entries.length,
   };
 }

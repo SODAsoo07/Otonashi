@@ -30,6 +30,7 @@ import { voicedExcitation } from '../../packages/engine-renderer/src/voicebank/s
 import type { ConsonantEditRequest } from '../easy/recipe';
 import ConsonantFitPanel from './ConsonantFitPanel';
 import { isPresetConsonantId as isPresetId, loadWorkbench, saveWorkbench } from './workbench';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../../utils/projectStorage';
 
 interface StructuredConsonantEditorProps {
   audioContext: AudioContext;
@@ -42,6 +43,8 @@ interface StructuredConsonantEditorProps {
   editRequest?: ConsonantEditRequest | null;
   onEditReturn?: (spec: ConsonantSpec) => void;
   onEditCancel?: () => void;
+  projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+  onProjectStateChange?: () => void;
 }
 
 const VOWEL_RMS_DB = -14;
@@ -255,7 +258,7 @@ const Toggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean)
   </label>
 );
 
-const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, onSwitchToClassic, editRequest, onEditReturn, onEditCancel }) => {
+const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, onSwitchToClassic, editRequest, onEditReturn, onEditCancel, projectHandleRef, onProjectStateChange }) => {
   const { language } = useLanguage();
   const text = TEXT[language];
   const [consonantId, setConsonantId] = useState('k');
@@ -309,6 +312,95 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     if (stash) { if (stash.spec) own[stash.id] = stash.spec; else delete own[stash.id]; }
     saveWorkbench({ customs, edits: own });
   }, [customs, edits]);
+
+  const [importSeq, setImportSeq] = useState(0);
+  const didMountRef = useRef(false);
+  const lastImportSeqRef = useRef(0);
+  const lastNotifiedSigRef = useRef('');
+
+  const ownEdits = useMemo(() => {
+    const stash = stashedEditRef.current;
+    const own = { ...edits };
+    if (stash) { if (stash.spec) own[stash.id] = stash.spec; else delete own[stash.id]; }
+    return own;
+  }, [edits, editRequest?.token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const projectSnapshot = useMemo(() => ({
+    consonantId,
+    vowel,
+    f0,
+    noiseFileId,
+    voiceFileId,
+    workbench: { customs, edits: ownEdits },
+  }), [consonantId, vowel, f0, noiseFileId, voiceFileId, customs, ownEdits]);
+
+  const defaultSnapshot = useMemo(() => ({
+    consonantId: 'k',
+    vowel: 'a' as JapaneseVowel,
+    f0: 150,
+    noiseFileId: '',
+    voiceFileId: '',
+    workbench: { customs: [] as ConsonantSpec[], edits: {} as Record<string, ConsonantSpec> },
+  }), []);
+
+  useEffect(() => {
+    const sig = JSON.stringify(projectSnapshot);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      lastNotifiedSigRef.current = sig;
+      return;
+    }
+    if (importSeq !== lastImportSeqRef.current) {
+      lastImportSeqRef.current = importSeq;
+      lastNotifiedSigRef.current = sig;
+      return;
+    }
+    if (!editRequest && sig !== lastNotifiedSigRef.current) {
+      lastNotifiedSigRef.current = sig;
+      onProjectStateChange?.();
+    }
+  }, [projectSnapshot, importSeq, editRequest, onProjectStateChange]);
+
+  const applySnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
+    stashedEditRef.current = null;
+    const s = isPlainObject(raw) ? raw : {};
+    if (isPlainObject(s.workbench)) {
+      const nextCustoms: ConsonantSpec[] = [];
+      for (const c of Array.isArray(s.workbench.customs) ? s.workbench.customs : []) {
+        const sanitized = sanitizeConsonantSpec(c);
+        if (sanitized && !isPresetId(sanitized.id) && !nextCustoms.some(x => x.id === sanitized.id)) {
+          nextCustoms.push(sanitized);
+        }
+      }
+      const nextEdits: Record<string, ConsonantSpec> = {};
+      const rawEdits = isPlainObject(s.workbench.edits) ? s.workbench.edits : {};
+      for (const c of Object.values(rawEdits)) {
+        const sanitized = sanitizeConsonantSpec(c);
+        if (sanitized && findConsonantPreset(sanitized.id)) nextEdits[sanitized.id] = sanitized;
+      }
+      setCustoms(nextCustoms);
+      setEdits(nextEdits);
+    }
+    setConsonantId(typeof s.consonantId === 'string' && s.consonantId.length > 0 ? s.consonantId : 'k');
+    setVowel(VOWELS.includes(s.vowel as JapaneseVowel) ? (s.vowel as JapaneseVowel) : 'a');
+    setF0(typeof s.f0 === 'number' && Number.isFinite(s.f0) ? Math.max(50, Math.min(800, s.f0)) : 150);
+    setNoiseFileId(typeof s.noiseFileId === 'string' ? s.noiseFileId : '');
+    setVoiceFileId(typeof s.voiceFileId === 'string' ? s.voiceFileId : '');
+    setNameDraft(null);
+    setNameError(null);
+    setImportSeq(seq => seq + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!projectHandleRef) return;
+    projectHandleRef.current = {
+      exportState: () => (jsonEqual(projectSnapshot, defaultSnapshot) ? null : projectSnapshot),
+      importState: applySnapshot,
+    };
+    return () => {
+      if (projectHandleRef) projectHandleRef.current = null;
+    };
+  }, [projectHandleRef, projectSnapshot, defaultSnapshot, applySnapshot]);
 
   /** Changes the consonant on show: a custom one in place, a preset as an edit. */
   const mutateSpec = (fn: (s: ConsonantSpec) => void) => {
@@ -391,7 +483,7 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   // with pulses (voicedExcitation). Read from sample 0, a file with a silent lead made a short
   // voiced segment silent.
   const voiceExcitation = useMemo(() => {
-    if (!audioContext || !voiceFileId) return undefined;
+    if (!audioContext || !isActive || !voiceFileId) return undefined;
     const raw = channelOf(voiceFileId);
     if (!raw || raw.length === 0) return undefined;
     const sr = audioContext.sampleRate;
@@ -402,17 +494,17 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
       return raw;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioContext, voiceFileId, files, f0]);
+  }, [audioContext, isActive, voiceFileId, files, f0]);
 
   const result: ConsonantRenderResult | null = useMemo(() => {
-    if (!audioContext) return null;
+    if (!audioContext || !isActive) return null;
     return renderConsonant(
       spec,
       { sampleRate: audioContext.sampleRate, vowel: JAPANESE_VOWEL_FORMANTS[vowel], f0: Math.max(40, f0), vowelRmsDb: VOWEL_RMS_DB, seed },
       { noise: noiseFileId ? channelOf(noiseFileId) : undefined, voice: voiceExcitation },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioContext, spec, vowel, f0, seed, noiseFileId, voiceExcitation, files]);
+  }, [audioContext, isActive, spec, vowel, f0, seed, noiseFileId, voiceExcitation, files]);
 
   // Segment boundaries dragged on the waveform. While a drag is on, the time axis stays where it
   // was (the right edge gets room to grow), so the boundary follows the pointer.

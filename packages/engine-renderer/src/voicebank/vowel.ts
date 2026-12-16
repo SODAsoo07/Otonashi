@@ -245,71 +245,84 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     // strength drops. The loop never drops below MATERIAL_SHARE of it, so even at 0 the formants
     // shape the material itself (its partials, noise and grain), not a synthetic voice beside it.
     const pulses = glottalSource(length, source.f0, sr);
-    const env = new Float32Array(length);
     let e = 0;
     const k = Math.exp(-1 / (0.01 * sr));
-    for (let i = 0; i < length; i++) env[i] = e = k * e + (1 - k) * Math.abs(dry[i]);
-    const rmsOf = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
-    const shaped = pulses.map((v, i) => v * env[i]);
-    const pulseGain = rmsOf(dry) / rmsOf(shaped);
-    const excitation = dry.map((v, i) => {
-      const pulseShare = (1 - MATERIAL_SHARE) * voiceAt(i);
-      return v * (1 - pulseShare) + pulseGain * shaped[i] * pulseShare;
-    });
-    const wet = new Float32Array(length);
-    if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
-    else for (let i = 0; i < length; i++) {
-      if (i % 16 === 0 && (transition > 0 || offGlideLen > 0 || endTransition > 0)) {
-        let f1 = f.f1;
-        let f2 = f.f2;
-        let f3 = f.f3;
-        let changed = false;
-        if (offGlideLen > 0 && i >= offGlideFrom) {
-          const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
-          const ease = p * p * (3 - 2 * p);
-          const to = o.toFormants!;
-          f1 = f.f1 + (to.f1 - f.f1) * ease;
-          f2 = f.f2 + (to.f2 - f.f2) * ease;
-          f3 = f.f3 + (to.f3 - f.f3) * ease;
-          changed = true;
-        }
-        if (transition > 0 && i <= transition) {
-          const p = i / transition;
-          const ease = p * p * (3 - 2 * p);
-          if (o.fromFormants) {
-            const from = o.fromFormants;
-            f1 = from.f1 + (f1 - from.f1) * ease;
-            f2 = from.f2 + (f2 - from.f2) * ease;
-            f3 = from.f3 + (f3 - from.f3) * ease;
-          } else {
-            f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
-            f1 = f1 * (0.75 + 0.25 * ease);
-            if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
-          }
-          changed = true;
-        }
-        if (endTransition > 0 && i >= endFrom) {
-          const p = (i - endFrom) / endTransition;
-          const ease = p * p * (3 - 2 * p);
-          f2 = f2 + (o.endLocusF2! - f2) * ease;
-          f1 = f1 * (1 - 0.25 * ease);
-          if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
-          changed = true;
-        }
-        if (changed) {
-          rs[0].set(f1, bws[0]);
-          rs[1].set(f2, bws[1]);
-          if (o.fromFormants || o.toFormants || o.locusF3 !== undefined || o.endLocusF3 !== undefined) {
-            rs[2].set(f3, bws[2]);
-          }
-        }
-      }
-      let v = excitation[i];
-      for (let r = 0; r < 4; r++) v = rs[r].process(v);
-      wet[i] = v;
+    const oneMinusK = 1 - k;
+    let drySq = 0;
+    let shapedSq = 0;
+    for (let i = 0; i < length; i++) {
+      const d = dry[i];
+      drySq += d * d;
+      e = k * e + oneMinusK * (d < 0 ? -d : d);
+      const sh = pulses[i] * e;
+      pulses[i] = sh;
+      shapedSq += sh * sh;
     }
-    const level = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / x.length) || 1;
-    const match = level(dry) / level(wet);
+    const dryRms = Math.sqrt(drySq / length) || 1;
+    const shapedRms = Math.sqrt(shapedSq / length) || 1;
+    const pulseGain = dryRms / shapedRms;
+    const excitation = new Float32Array(length);
+    const pulseScale = 1 - MATERIAL_SHARE;
+    for (let i = 0; i < length; i++) {
+      const pulseShare = pulseScale * voiceAt(i);
+      excitation[i] = dry[i] * (1 - pulseShare) + pulseGain * pulses[i] * pulseShare;
+    }
+    const wet = new Float32Array(length);
+    const r0 = rs[0], r1 = rs[1], r2 = rs[2], r3 = rs[3];
+    if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
+    else {
+      const hasMoving = transition > 0 || offGlideLen > 0 || endTransition > 0;
+      const updateF3 = Boolean(o.fromFormants || o.toFormants || o.locusF3 !== undefined || o.endLocusF3 !== undefined);
+      for (let i = 0; i < length; i++) {
+        if ((i & 15) === 0 && hasMoving) {
+          let f1 = f.f1;
+          let f2 = f.f2;
+          let f3 = f.f3;
+          let changed = false;
+          if (offGlideLen > 0 && i >= offGlideFrom) {
+            const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
+            const ease = p * p * (3 - 2 * p);
+            const to = o.toFormants!;
+            f1 = f.f1 + (to.f1 - f.f1) * ease;
+            f2 = f.f2 + (to.f2 - f.f2) * ease;
+            f3 = f.f3 + (to.f3 - f.f3) * ease;
+            changed = true;
+          }
+          if (transition > 0 && i <= transition) {
+            const p = i / transition;
+            const ease = p * p * (3 - 2 * p);
+            if (o.fromFormants) {
+              const from = o.fromFormants;
+              f1 = from.f1 + (f1 - from.f1) * ease;
+              f2 = from.f2 + (f2 - from.f2) * ease;
+              f3 = from.f3 + (f3 - from.f3) * ease;
+            } else {
+              f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
+              f1 = f1 * (0.75 + 0.25 * ease);
+              if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
+            }
+            changed = true;
+          }
+          if (endTransition > 0 && i >= endFrom) {
+            const p = (i - endFrom) / endTransition;
+            const ease = p * p * (3 - 2 * p);
+            f2 = f2 + (o.endLocusF2! - f2) * ease;
+            f1 = f1 * (1 - 0.25 * ease);
+            if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+            changed = true;
+          }
+          if (changed) {
+            r0.set(f1, bws[0]);
+            r1.set(f2, bws[1]);
+            if (updateF3) r2.set(f3, bws[2]);
+          }
+        }
+        wet[i] = r3.process(r2.process(r1.process(r0.process(excitation[i]))));
+      }
+    }
+    let wetSq = 0;
+    for (let i = 0; i < length; i++) wetSq += wet[i] * wet[i];
+    const match = dryRms / (Math.sqrt(wetSq / length) || 1);
     out = new Float32Array(length);
     for (let i = 0; i < length; i++) {
       const w = wetAt(i);

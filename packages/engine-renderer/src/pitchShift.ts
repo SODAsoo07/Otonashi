@@ -1,3 +1,4 @@
+import { fft, powerSpectrum } from './fft.js';
 import { resamplePcm } from './utauPcm.js';
 
 /**
@@ -79,4 +80,155 @@ export function wsolaStretch(input: Float32Array, sampleRate: number, stretch: n
   const result = new Float32Array(outLength);
   for (let i = 0; i < outLength; i++) result[i] = weight[i] > 1e-3 ? out[i] / weight[i] : out[i];
   return result;
+}
+
+/**
+ * Computes a smooth log-magnitude spectral envelope (bins 0..fftSize/2) via raised-cosine
+ * cepstral liftering, capturing formants and object resonances without tracking pitch harmonics.
+ */
+function cepstralLogEnvelope(powerSpec: Float64Array, fftSize: number, lifteringOrder: number): Float64Array {
+  const half = fftSize / 2;
+  let maxP = 0;
+  for (let k = 0; k <= half; k++) if (powerSpec[k] > maxP) maxP = powerSpec[k];
+  const floor = maxP * 1e-8 + 1e-18;
+
+  const re = new Float64Array(fftSize);
+  const im = new Float64Array(fftSize);
+  for (let k = 0; k <= half; k++) {
+    const v = 0.5 * Math.log(Math.max(powerSpec[k], floor));
+    re[k] = v;
+    if (k > 0 && k < half) re[fftSize - k] = v;
+  }
+
+  // Real cepstrum (FFT of a real even sequence is real & symmetric; scale by 1/N).
+  fft(re, im);
+  const invN = 1 / fftSize;
+  re[0] *= invN;
+  im.fill(0);
+  const L = Math.max(8, Math.min(half - 1, Math.floor(lifteringOrder)));
+  for (let q = 1; q < half; q++) {
+    if (q < L) {
+      const w = 0.5 * (1 + Math.cos((Math.PI * q) / L)) * invN;
+      re[q] *= w;
+      re[fftSize - q] *= w;
+    } else {
+      re[q] = 0;
+      re[fftSize - q] = 0;
+    }
+  }
+  re[half] = 0;
+
+  fft(re, im);
+  const env = new Float64Array(half + 1);
+  for (let k = 0; k <= half; k++) env[k] = re[k];
+  return env;
+}
+
+/**
+ * Formant- and timbre-preserving pitch shift: moves pitch by `pitchRatio` while keeping the
+ * original smooth spectral envelope (formants / inanimate object resonances) anchored at their
+ * original frequencies, preventing "chipmunk" timbre jumps across melody notes.
+ */
+export function pitchShiftFormantPreservingPcm(
+  input: Float32Array,
+  sampleRate: number,
+  pitchRatio: number,
+  f0Hz?: number | null,
+): Float32Array {
+  if (Math.abs(pitchRatio - 1.0) < 0.01) return input.slice();
+  const shifted = pitchShiftLengthPreservingPcm(input, sampleRate, pitchRatio);
+  if (input.length < 256) return shifted;
+
+  const fftSize = 2048;
+  const half = fftSize / 2;
+  const hop = fftSize / 4; // 75% overlap for smooth Hann COLA
+
+  const baseF0 = f0Hz && f0Hz > 50 ? f0Hz : 220;
+  const origOrder = Math.max(16, Math.min(72, Math.floor((sampleRate / Math.max(baseF0, 90)) * 0.72)));
+  const shiftOrder = Math.max(16, Math.min(72, Math.floor((sampleRate / Math.max(baseF0 * pitchRatio, 90)) * 0.72)));
+
+  const origEnv = cepstralLogEnvelope(powerSpectrum(input, fftSize), fftSize, origOrder);
+  const shiftEnv = cepstralLogEnvelope(powerSpectrum(shifted, fftSize), fftSize, shiftOrder);
+
+  // Smooth linear-phase EQ curve restoring the original spectral envelope (clamped to +-18 dB).
+  const maxLogGain = Math.log(Math.pow(10, 18 / 20));
+  const validNyquistFrac = pitchRatio < 1 ? Math.max(0.35, 0.85 * pitchRatio) : 0.92;
+  const taperStartBin = Math.floor(half * validNyquistFrac * 0.85);
+  const taperEndBin = Math.max(taperStartBin + 1, Math.floor(half * validNyquistFrac));
+
+  const gain = new Float64Array(half + 1);
+  for (let k = 0; k <= half; k++) {
+    let diff = origEnv[k] - shiftEnv[k];
+    if (diff > maxLogGain) diff = maxLogGain;
+    else if (diff < -maxLogGain) diff = -maxLogGain;
+    // Fade correction toward 0 near the band limit so shifted-down signals never boost Nyquist noise.
+    if (k > taperStartBin) {
+      const t = Math.min(1, (k - taperStartBin) / (taperEndBin - taperStartBin));
+      diff *= 0.5 * (1 + Math.cos(Math.PI * t));
+    }
+    gain[k] = Math.exp(diff);
+  }
+  gain[0] = 1;
+
+  const pad = half;
+  const paddedLen = shifted.length + pad * 2;
+  const outBuf = new Float64Array(paddedLen + fftSize);
+  const weightBuf = new Float64Array(paddedLen + fftSize);
+  const win = new Float64Array(fftSize);
+  for (let i = 0; i < fftSize; i++) win[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / fftSize));
+
+  const re = new Float64Array(fftSize);
+  const im = new Float64Array(fftSize);
+  const invN = 1 / fftSize;
+
+  for (let pos = 0; pos < paddedLen; pos += hop) {
+    re.fill(0);
+    im.fill(0);
+    for (let i = 0; i < fftSize; i++) {
+      const srcIdx = pos + i - pad;
+      if (srcIdx >= 0 && srcIdx < shifted.length) {
+        re[i] = shifted[srcIdx] * win[i];
+      }
+    }
+    fft(re, im);
+    re[0] *= gain[0];
+    im[0] *= gain[0];
+    re[half] *= gain[half];
+    im[half] *= gain[half];
+    for (let k = 1; k < half; k++) {
+      const g = gain[k];
+      re[k] *= g;
+      im[k] *= g;
+      re[fftSize - k] *= g;
+      im[fftSize - k] *= g;
+    }
+    // Inverse FFT via conjugation.
+    for (let i = 0; i < fftSize; i++) im[i] = -im[i];
+    fft(re, im);
+    for (let i = 0; i < fftSize; i++) {
+      const w = win[i];
+      outBuf[pos + i] += re[i] * invN * w;
+      weightBuf[pos + i] += w * w;
+    }
+  }
+
+  const out = new Float32Array(shifted.length);
+  for (let i = 0; i < shifted.length; i++) {
+    const w = weightBuf[i + pad];
+    out[i] = w > 1e-6 ? outBuf[i + pad] / w : shifted[i];
+  }
+
+  // Match overall RMS to the input so pitch changes never cause loudness jumps.
+  let inSq = 0;
+  let outSq = 0;
+  for (let i = 0; i < input.length; i++) inSq += input[i] * input[i];
+  for (let i = 0; i < out.length; i++) outSq += out[i] * out[i];
+  const inRms = Math.sqrt(inSq / Math.max(1, input.length));
+  const outRms = Math.sqrt(outSq / Math.max(1, out.length));
+  if (inRms > 1e-6 && outRms > 1e-6) {
+    const scale = Math.min(4, inRms / outRms);
+    for (let i = 0; i < out.length; i++) out[i] *= scale;
+  }
+
+  return out;
 }

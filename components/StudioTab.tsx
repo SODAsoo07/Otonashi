@@ -6,6 +6,8 @@ import {
 import { useLanguage } from '../contexts/LanguageContext';
 import { AudioFile, KeyframePoint, FormantParams, EQBand } from '../types';
 import { AudioUtils, RULER_HEIGHT } from '../utils/audioUtils';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
+import { useIsMobile } from '../utils/useIsMobile';
 import ParametricEQ from './ParametricEQ';
 import FormantPad from './FormantPad';
 import RangeControl from './ui/RangeControl';
@@ -25,6 +27,8 @@ interface StudioTabProps {
     setActiveFileId: (id: string) => void;
     isActive: boolean;
     monitorGainValue?: number;   // 0~1.0 (재생 시만 적용, 렌더링 무관)
+    projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+    onProjectStateChange?: () => void;
 }
 
 interface UndoState {
@@ -34,6 +38,48 @@ interface UndoState {
 
 const WAVEFORM_CACHE_WIDTH = 1200;
 const PLAYHEAD_EPSILON = 0.08;
+
+const DEFAULT_STUDIO_EQ_BANDS: EQBand[] = [
+    { id: 1, type: 'highpass', freq: 60, gain: 0, q: 0.7, on: true },
+    { id: 2, type: 'lowshelf', freq: 100, gain: 0, q: 0.7, on: true },
+    { id: 3, type: 'peaking', freq: 1000, gain: 0, q: 1.0, on: true },
+    { id: 4, type: 'highshelf', freq: 5000, gain: 0, q: 0.7, on: true },
+    { id: 5, type: 'lowpass', freq: 18000, gain: 0, q: 0.7, on: true },
+];
+
+const DEFAULT_STUDIO_SNAPSHOT = {
+    editTrim: { start: 0, end: 1 },
+    showAutomation: false,
+    volumeKeyframes: [{ t: 0, v: 1 }, { t: 1, v: 1 }] as KeyframePoint[],
+    mixPasteGain: 1.0,
+    fitClipboardToSelection: true,
+    sideTab: 'effects' as 'effects' | 'formant_filter' | 'formant' | 'pitch' | 'frq',
+    effectsSectionEnabled: true,
+    formantFilterSectionEnabled: true,
+    formantSectionEnabled: true,
+    masterGain: 1.0,
+    bypassEffects: false,
+    pitchCents: 0,
+    genderShift: 1.0,
+    formant: { f1: 500, f2: 1500, f3: 2500, f4: 3500, resonance: 4.0 } as FormantParams,
+    normalizationEnabled: false,
+    autoLevelCompEnabled: true,
+    singersFormantEnabled: false,
+    singersFormantFreq: 3200,
+    singersFormantGain: 8,
+    singersFormantQ: 3.0,
+    eqBands: DEFAULT_STUDIO_EQ_BANDS,
+    enableDelay: false,
+    delayTime: 0.2,
+    delayFeedback: 0.3,
+    enableReverb: false,
+    reverbMix: 0.3,
+    compThresh: -24,
+    compRatio: 4,
+    compAttack: 0.003,
+    compRelease: 0.25,
+    fadeDuration: 0.5,
+};
 
 const STUDIO_TEXT = {
     ko: {
@@ -200,8 +246,10 @@ const STUDIO_TEXT = {
     },
 } as const;
 
-const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, onUpdateFile, onAddToRack, setActiveFileId, isActive, monitorGainValue = 1.0 }) => {
+const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, onUpdateFile, onAddToRack, setActiveFileId, isActive, monitorGainValue = 1.0, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
+    const isMobile = useIsMobile();
+    const maxStudioUndo = isMobile ? 8 : 20;
     const text = STUDIO_TEXT[language];
     const [editTrim, setEditTrim] = useState({ start: 0, end: 1 });
     const [isPlaying, setIsPlaying] = useState(false);
@@ -242,13 +290,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const [singersFormantGain, setSingersFormantGain] = useState(8);     // dB (0~20)
     const [singersFormantQ, setSingersFormantQ] = useState(3.0);         // Q (0.5~10)
 
-    const [eqBands, setEqBands] = useState<EQBand[]>([
-        { id: 1, type: 'highpass', freq: 60, gain: 0, q: 0.7, on: true },
-        { id: 2, type: 'lowshelf', freq: 100, gain: 0, q: 0.7, on: true },
-        { id: 3, type: 'peaking', freq: 1000, gain: 0, q: 1.0, on: true },
-        { id: 4, type: 'highshelf', freq: 5000, gain: 0, q: 0.7, on: true },
-        { id: 5, type: 'lowpass', freq: 18000, gain: 0, q: 0.7, on: true }
-    ]);
+    const [eqBands, setEqBands] = useState<EQBand[]>(() => DEFAULT_STUDIO_EQ_BANDS.map(b => ({ ...b })));
 
     // Effects Params
     const [enableDelay, setEnableDelay] = useState(false);
@@ -264,6 +306,8 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const [compRelease, setCompRelease] = useState(0.25);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const playheadLineRef = useRef<HTMLDivElement>(null);
+    const playheadTimeRef = useRef<HTMLDivElement>(null);
     const sourceRef = useRef<AudioBufferSourceNode | null>(null);
     const startTimeRef = useRef(0);
     const pauseOffsetRef = useRef(0);
@@ -298,17 +342,38 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         return { width, peaks };
     }, [activeBuffer]);
 
+    const applyPlayheadDom = useCallback((nextPos: number, durationSec: number) => {
+        if (playheadLineRef.current) {
+            playheadLineRef.current.style.left = `${nextPos}%`;
+        }
+        if (playheadTimeRef.current) {
+            const totalSeconds = (nextPos / 100) * durationSec;
+            const mins = Math.floor(totalSeconds / 60);
+            const secs = Math.floor(totalSeconds % 60);
+            const ms = Math.floor((totalSeconds % 1) * 100);
+            playheadTimeRef.current.textContent = `${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
+        }
+    }, []);
+
     const setPlayheadImmediate = useCallback((nextPos: number) => {
         lastPlayheadPosRef.current = nextPos;
+        applyPlayheadDom(nextPos, activeBuffer?.duration || 0);
         setPlayheadPos(nextPos);
-    }, []);
+    }, [applyPlayheadDom, activeBuffer]);
+
+    // Free cached processed AudioBuffer when switching away from Studio on mobile to reduce RAM pressure.
+    useEffect(() => {
+        if (!isActive) {
+            renderCacheRef.current = null;
+        }
+    }, [isActive]);
 
     const pushUndo = useCallback((label: string = "Edit") => {
         if (activeBuffer) {
-            setUndoStack(prev => [...prev.slice(-19), { buffer: activeBuffer, label }]);
+            setUndoStack(prev => [...prev.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label }]);
             setRedoStack([]);
         }
-    }, [activeBuffer]);
+    }, [activeBuffer, maxStudioUndo]);
 
     const mixPasteLabel = language === 'ko' ? '\uBBF9\uC2A4' : language === 'ja' ? '\u30DF\u30C3\u30AF\u30B9' : 'Mix';
     const fitSelectionLabel = language === 'ko' ? '\uC120\uD0DD\uAD6C\uAC04 \uB9DE\uCDA4' : language === 'ja' ? '\u9078\u629E\u7BC4\u56F2\u306B\u5408\u308F\u305B\u308B' : 'Fit Selection';
@@ -360,18 +425,18 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const handleUndo = useCallback(() => {
         if (undoStack.length === 0 || !activeBuffer) return;
         const prev = undoStack[undoStack.length - 1];
-        setRedoStack(prevSt => [...prevSt.slice(-19), { buffer: activeBuffer, label: prev.label }]);
+        setRedoStack(prevSt => [...prevSt.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label: prev.label }]);
         setUndoStack(prevSt => prevSt.slice(0, -1));
         onUpdateFile(prev.buffer);
-    }, [undoStack, onUpdateFile, activeBuffer]);
+    }, [undoStack, onUpdateFile, activeBuffer, maxStudioUndo]);
 
     const handleRedo = useCallback(() => {
         if (redoStack.length === 0 || !activeBuffer) return;
         const next = redoStack[redoStack.length - 1];
-        setUndoStack(prevSt => [...prevSt.slice(-19), { buffer: activeBuffer, label: next.label }]);
+        setUndoStack(prevSt => [...prevSt.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label: next.label }]);
         setRedoStack(prevSt => prevSt.slice(0, -1));
         onUpdateFile(next.buffer);
-    }, [redoStack, onUpdateFile, activeBuffer]);
+    }, [redoStack, onUpdateFile, activeBuffer, maxStudioUndo]);
 
     // --- Clipboard Operations ---
     const handleCopy = useCallback(() => {
@@ -390,7 +455,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const hasSelection = editTrim.start > 0.0001 || editTrim.end < 0.9999;
         const startSample = hasSelection
             ? Math.floor(activeBuffer.length * editTrim.start)
-            : Math.floor((playheadPos / 100) * activeBuffer.length);
+            : Math.floor((lastPlayheadPosRef.current / 100) * activeBuffer.length);
 
         const insertSamples = hasSelection
             ? Math.max(1, Math.floor((editTrim.end - editTrim.start) * activeBuffer.length))
@@ -416,7 +481,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         pushUndo("Mix Paste");
 
         let overlayBuf = clipboard;
-        let startSample = Math.floor((playheadPos / 100) * activeBuffer.length);
+        let startSample = Math.floor((lastPlayheadPosRef.current / 100) * activeBuffer.length);
         const hasSelection = editTrim.start > 0.0001 || editTrim.end < 0.9999;
 
         if (hasSelection) {
@@ -475,6 +540,140 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
     // --- Fade In / Fade Out ---
     const [fadeDuration, setFadeDuration] = useState(0.5); // 초
+
+    const [importSeq, setImportSeq] = useState(0);
+    const didMountRef = useRef(false);
+    const lastImportSeqRef = useRef(0);
+    const lastNotifiedSigRef = useRef('');
+
+    const projectSnapshot = useMemo(() => ({
+        editTrim,
+        showAutomation,
+        volumeKeyframes,
+        mixPasteGain,
+        fitClipboardToSelection,
+        sideTab,
+        effectsSectionEnabled,
+        formantFilterSectionEnabled,
+        formantSectionEnabled,
+        masterGain,
+        bypassEffects,
+        pitchCents,
+        genderShift,
+        formant,
+        normalizationEnabled,
+        autoLevelCompEnabled,
+        singersFormantEnabled,
+        singersFormantFreq,
+        singersFormantGain,
+        singersFormantQ,
+        eqBands,
+        enableDelay,
+        delayTime,
+        delayFeedback,
+        enableReverb,
+        reverbMix,
+        compThresh,
+        compRatio,
+        compAttack,
+        compRelease,
+        fadeDuration,
+    }), [
+        editTrim, showAutomation, volumeKeyframes, mixPasteGain, fitClipboardToSelection,
+        sideTab, effectsSectionEnabled, formantFilterSectionEnabled, formantSectionEnabled,
+        masterGain, bypassEffects, pitchCents, genderShift, formant,
+        normalizationEnabled, autoLevelCompEnabled, singersFormantEnabled,
+        singersFormantFreq, singersFormantGain, singersFormantQ, eqBands,
+        enableDelay, delayTime, delayFeedback, enableReverb, reverbMix,
+        compThresh, compRatio, compAttack, compRelease, fadeDuration,
+    ]);
+
+    useEffect(() => {
+        const sig = JSON.stringify(projectSnapshot);
+        if (!didMountRef.current) {
+            didMountRef.current = true;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (importSeq !== lastImportSeqRef.current) {
+            lastImportSeqRef.current = importSeq;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            onProjectStateChange?.();
+        }
+    }, [projectSnapshot, importSeq, onProjectStateChange]);
+
+    const applyStudioSnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
+        const s = isPlainObject(raw) ? raw : {};
+        const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+        const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+        const trimObj = isPlainObject(s.editTrim) ? s.editTrim : null;
+        const tStart = trimObj ? Math.max(0, Math.min(1, num(trimObj.start, 0))) : 0;
+        const tEnd = trimObj ? Math.max(tStart, Math.min(1, num(trimObj.end, 1))) : 1;
+        setEditTrim({ start: tStart, end: tEnd });
+        setShowAutomation(bool(s.showAutomation, false));
+        const validKfs = Array.isArray(s.volumeKeyframes)
+            ? s.volumeKeyframes.filter((p): p is KeyframePoint => isPlainObject(p) && typeof p.t === 'number' && Number.isFinite(p.t) && typeof p.v === 'number' && Number.isFinite(p.v)).map(p => ({ t: p.t, v: p.v }))
+            : [];
+        setVolumeKeyframes(validKfs.length >= 2 ? validKfs : [{ t: 0, v: 1 }, { t: 1, v: 1 }]);
+        setMixPasteGain(num(s.mixPasteGain, 1.0));
+        setFitClipboardToSelection(bool(s.fitClipboardToSelection, true));
+        const validSideTabs = ['effects', 'formant_filter', 'formant', 'pitch', 'frq'] as const;
+        setSideTab(validSideTabs.includes(s.sideTab as any) ? (s.sideTab as typeof validSideTabs[number]) : 'effects');
+        setEffectsSectionEnabled(bool(s.effectsSectionEnabled, true));
+        setFormantFilterSectionEnabled(bool(s.formantFilterSectionEnabled, true));
+        setFormantSectionEnabled(bool(s.formantSectionEnabled, true));
+        setMasterGain(num(s.masterGain, 1.0));
+        setBypassEffects(bool(s.bypassEffects, false));
+        setPitchCents(num(s.pitchCents, 0));
+        setGenderShift(num(s.genderShift, 1.0));
+        const fObj = isPlainObject(s.formant) ? s.formant : {};
+        setFormant({
+            f1: num(fObj.f1, 500),
+            f2: num(fObj.f2, 1500),
+            f3: num(fObj.f3, 2500),
+            f4: num(fObj.f4, 3500),
+            resonance: num(fObj.resonance, 4.0),
+        });
+        setNormalizationEnabled(bool(s.normalizationEnabled, false));
+        setAutoLevelCompEnabled(bool(s.autoLevelCompEnabled, true));
+        setSingersFormantEnabled(bool(s.singersFormantEnabled, false));
+        setSingersFormantFreq(num(s.singersFormantFreq, 3200));
+        setSingersFormantGain(num(s.singersFormantGain, 8));
+        setSingersFormantQ(num(s.singersFormantQ, 3.0));
+        const validEq = Array.isArray(s.eqBands)
+            ? s.eqBands.filter((b): b is EQBand => isPlainObject(b) && typeof b.id === 'number' && typeof b.type === 'string' && typeof b.freq === 'number' && typeof b.gain === 'number' && typeof b.q === 'number' && typeof b.on === 'boolean').map(b => ({ ...b }))
+            : [];
+        setEqBands(validEq.length > 0 ? validEq : DEFAULT_STUDIO_EQ_BANDS.map(b => ({ ...b })));
+        setEnableDelay(bool(s.enableDelay, false));
+        setDelayTime(num(s.delayTime, 0.2));
+        setDelayFeedback(num(s.delayFeedback, 0.3));
+        setEnableReverb(bool(s.enableReverb, false));
+        setReverbMix(num(s.reverbMix, 0.3));
+        setCompThresh(num(s.compThresh, -24));
+        setCompRatio(num(s.compRatio, 4));
+        setCompAttack(num(s.compAttack, 0.003));
+        setCompRelease(num(s.compRelease, 0.25));
+        setFadeDuration(num(s.fadeDuration, 0.5));
+        setUndoStack([]);
+        setRedoStack([]);
+        setClipboard(null);
+        setImportSeq(seq => seq + 1);
+    }, []);
+
+    useEffect(() => {
+        if (!projectHandleRef) return;
+        projectHandleRef.current = {
+            exportState: () => (jsonEqual(projectSnapshot, DEFAULT_STUDIO_SNAPSHOT) ? null : projectSnapshot),
+            importState: applyStudioSnapshot,
+        };
+        return () => {
+            if (projectHandleRef) projectHandleRef.current = null;
+        };
+    }, [projectHandleRef, projectSnapshot, applyStudioSnapshot]);
 
     const handleFadeIn = useCallback(() => {
         if (!activeBuffer) return;
@@ -779,14 +978,17 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
             currentPos === 100
         ) {
             lastPlayheadPosRef.current = currentPos;
-            setPlayheadPos(currentPos);
+            applyPlayheadDom(currentPos, activeBuffer.duration);
         }
         animationRef.current = requestAnimationFrame(updatePlayhead);
-    }, [isPlaying, activeBuffer, audioContext, playheadMode, editTrim]);
+    }, [isPlaying, activeBuffer, audioContext, playheadMode, editTrim, applyPlayheadDom]);
 
     useEffect(() => {
         if (isPlaying) animationRef.current = requestAnimationFrame(updatePlayhead);
-        else if (animationRef.current) cancelAnimationFrame(animationRef.current);
+        else {
+            if (animationRef.current) cancelAnimationFrame(animationRef.current);
+            setPlayheadPos(lastPlayheadPosRef.current);
+        }
         return () => { if (animationRef.current) cancelAnimationFrame(animationRef.current); };
     }, [isPlaying, updatePlayhead]);
 
@@ -840,12 +1042,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const sX = editTrim.start * w, eX = editTrim.end * w;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
         ctx.fillRect(sX, RULER_HEIGHT, eX - sX, waveH);
-
-        if (playheadPos >= 0) {
-            const px = (playheadPos / 100) * w;
-            ctx.beginPath(); ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1; ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
-        }
-    }, [waveformPeaks, editTrim, playheadPos, showAutomation, volumeKeyframes]);
+    }, [waveformPeaks, editTrim, showAutomation, volumeKeyframes]);
 
     const handleTimelineMouseDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
         if (!canvasRef.current) return;
@@ -1014,7 +1211,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                             </div>
                         </div>
                         <div className="w-px h-6 bg-slate-300 mx-2"></div>
-                        <div className="shrink-0 bg-slate-800 text-green-400 font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 shadow-inner min-w-[100px] flex justify-center tracking-widest font-black">
+                        <div ref={playheadTimeRef} className="shrink-0 bg-slate-800 text-green-400 font-mono text-sm px-3 py-1.5 rounded-lg border border-slate-700 shadow-inner min-w-[100px] flex justify-center tracking-widest font-black">
                             {formatTime((playheadPos / 100) * (activeBuffer?.duration || 0))}
                         </div>
                     </div>
@@ -1041,6 +1238,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                             onContextMenu={e => e.preventDefault()}
                         />
                         <div className="absolute top-0 bottom-0 bg-white/10 border-x border-white/30 pointer-events-none" style={{ left: `${editTrim.start * 100}%`, width: `${(editTrim.end - editTrim.start) * 100}%` }} />
+                        <div ref={playheadLineRef} className="absolute top-0 bottom-0 w-px bg-red-500 pointer-events-none" style={{ left: `${playheadPos}%` }} />
                         <div className="absolute top-0 bottom-0 w-4 md:w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.start * 100}% - 8px)`, touchAction: 'none' }} onPointerDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.start; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: PointerEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, start: Math.max(0, Math.min(prev.end, initVal + diff)) })); }; const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); }} />
                         <div className="absolute top-0 bottom-0 w-4 md:w-2 cursor-ew-resize hover:bg-white/50 transition-colors" style={{ left: `calc(${editTrim.end * 100}% - 8px)`, touchAction: 'none' }} onPointerDown={(e) => { e.stopPropagation(); const startX = e.clientX; const initVal = editTrim.end; const rect = canvasRef.current!.getBoundingClientRect(); const move = (me: PointerEvent) => { const diff = (me.clientX - startX) / rect.width; setEditTrim(prev => ({ ...prev, end: Math.min(1, Math.max(prev.start, initVal + diff)) })); }; const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up); }} />
                         {!activeBuffer && (
@@ -1256,4 +1454,4 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     );
 };
 
-export default StudioTab;
+export default React.memo(StudioTab);

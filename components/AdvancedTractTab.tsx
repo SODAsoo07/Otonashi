@@ -22,6 +22,7 @@ import type { TractCellEditRequest } from './easy/recipe';
 import { CELL_TRACT_TRACKS, cellTractAt, fromCellTract, toCellTract, type CellTract } from '../packages/engine-renderer/src/voicebank/tractVowel';
 import { TRACT_VOWEL_PRESETS } from '../packages/engine-renderer/src/tract';
 import type { VowelSynthFrame, CustomConsonantProfile, SavedVowelSourceState } from './KoreanVowelSynth';
+import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
 
 interface AdvancedTractTabProps {
     audioContext: AudioContext;
@@ -36,6 +37,8 @@ interface AdvancedTractTabProps {
     cellEdit?: TractCellEditRequest | null;
     onCellEditReturn?: (tract: CellTract, level: number) => void;
     onCellEditCancel?: () => void;
+    projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
+    onProjectStateChange?: () => void;
 }
 
 const ADVANCED_TRACT_TEXT = {
@@ -362,7 +365,45 @@ const createDefaultAdvTracks = (
     ];
 };
 
-const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab, cellEdit = null, onCellEditReturn, onCellEditCancel }) => {
+const DEFAULT_TRACT_EQ_BANDS: EQBand[] = [
+    { id: 1, type: 'highpass', freq: 80, gain: 0, q: 0.7, on: true },
+    { id: 2, type: 'lowshelf', freq: 200, gain: 0, q: 0.7, on: true },
+    { id: 3, type: 'peaking', freq: 1500, gain: 0, q: 1.0, on: true },
+    { id: 4, type: 'highshelf', freq: 6000, gain: 0, q: 0.7, on: true },
+    { id: 5, type: 'lowpass', freq: 15000, gain: 0, q: 0.7, on: true },
+];
+
+const DEFAULT_LIVE_TRACT: LiveTractState = { x: 0.5, y: 0.4, lips: 0.7, lipLen: 0.5, throat: 0.5, nasal: 0.2 };
+
+const stripTrackNames = (tracks: AdvTrack[]) =>
+    tracks.map(({ name: _name, ...rest }) => rest);
+
+const DEFAULT_TRACT_TRACKS_NO_NAME = stripTrackNames(createDefaultAdvTracks('en'));
+
+const DEFAULT_TRACT_SNAPSHOT = {
+    larynxParams: DEFAULT_LARYNX_PARAMS,
+    tractSourceType: 'synth',
+    tractSourceFileId: '',
+    synthWaveform: 'blend',
+    synthBlend: DEFAULT_SYNTH_BLEND,
+    pulseWidth: 0.5,
+    liveTract: DEFAULT_LIVE_TRACT,
+    advTracks: DEFAULT_TRACT_TRACKS_NO_NAME,
+    manualPitch: 220,
+    manualGender: 1.0,
+    eqBands: DEFAULT_TRACT_EQ_BANDS,
+    simIntensity: 1.0,
+    advDuration: 2.0,
+    isEditMode: false,
+    selectedTrackId: 'pitch',
+    selectedVowelConsonant: null as string | null,
+    selectedVowelCoda: null as string | null,
+    consonantBoostOn: false,
+    savedVowelSourceState: null as SavedVowelSourceState | null,
+    isVowelPage: false,
+};
+
+const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab, cellEdit = null, onCellEditReturn, onCellEditCancel, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
     const text = ADVANCED_TRACT_TEXT[language];
     const waveBlendLabel = language === 'ko' ? '파형 블렌드' : language === 'ja' ? '波形ブレンド' : 'Wave Blend';
@@ -425,13 +466,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     // The former 'Tract Sim' and 'Tract C/V' tabs are now two views of this one tab.
     const [isVowelPage, setIsVowelPage] = useState(preferredSidebarTab === 'vowel');
 
-    const [eqBands, setEqBands] = useState<EQBand[]>([
-        { id: 1, type: 'highpass', freq: 80, gain: 0, q: 0.7, on: true },
-        { id: 2, type: 'lowshelf', freq: 200, gain: 0, q: 0.7, on: true },
-        { id: 3, type: 'peaking', freq: 1500, gain: 0, q: 1.0, on: true },
-        { id: 4, type: 'highshelf', freq: 6000, gain: 0, q: 0.7, on: true },
-        { id: 5, type: 'lowpass', freq: 15000, gain: 0, q: 0.7, on: true }
-    ]);
+    const [eqBands, setEqBands] = useState<EQBand[]>(() => DEFAULT_TRACT_EQ_BANDS.map(b => ({ ...b })));
     const normalizedSynthBlend = normalizeSynthBlend(synthBlend);
     const vowelConsonantLabels = useMemo(() => {
         const labels = [...VOWEL_CONSONANT_LIST] as string[];
@@ -742,6 +777,126 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         setPlayheadPos(restoredPlayhead);
         simPauseOffsetRef.current = restoredPlayhead * (state.advDuration !== undefined ? state.advDuration : advDuration);
     }, [localizeTracks, playHeadPos, advDuration]);
+
+    const [importSeq, setImportSeq] = useState(0);
+    const didMountRef = useRef(false);
+    const lastImportSeqRef = useRef(0);
+    const lastNotifiedSigRef = useRef('');
+
+    const ownProjectTracks = stashedTimelineRef.current ? stashedTimelineRef.current.tracks : advTracks;
+    const ownProjectDuration = stashedTimelineRef.current ? stashedTimelineRef.current.duration : advDuration;
+
+    const projectSnapshot = useMemo(() => ({
+        larynxParams,
+        tractSourceType,
+        tractSourceFileId,
+        synthWaveform,
+        synthBlend,
+        pulseWidth,
+        liveTract,
+        advTracks: stripTrackNames(ownProjectTracks),
+        manualPitch,
+        manualGender,
+        eqBands,
+        simIntensity,
+        advDuration: ownProjectDuration,
+        isEditMode,
+        selectedTrackId,
+        selectedVowelConsonant,
+        selectedVowelCoda,
+        consonantBoostOn,
+        savedVowelSourceState,
+        isVowelPage,
+    }), [
+        larynxParams, tractSourceType, tractSourceFileId, synthWaveform, synthBlend,
+        pulseWidth, liveTract, ownProjectTracks, manualPitch, manualGender, eqBands,
+        simIntensity, ownProjectDuration, isEditMode, selectedTrackId,
+        selectedVowelConsonant, selectedVowelCoda, consonantBoostOn, savedVowelSourceState, isVowelPage,
+    ]);
+
+    useEffect(() => {
+        const sig = JSON.stringify(projectSnapshot);
+        if (!didMountRef.current) {
+            didMountRef.current = true;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (importSeq !== lastImportSeqRef.current) {
+            lastImportSeqRef.current = importSeq;
+            lastNotifiedSigRef.current = sig;
+            return;
+        }
+        if (!cellEdit && sig !== lastNotifiedSigRef.current) {
+            lastNotifiedSigRef.current = sig;
+            onProjectStateChange?.();
+        }
+    }, [projectSnapshot, importSeq, cellEdit, onProjectStateChange]);
+
+    const applyProjectSnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
+        stashedTimelineRef.current = null;
+        const s = isPlainObject(raw) ? raw : {};
+        const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+        const defaultTracks = createDefaultAdvTracks(language);
+        const incomingTracks = Array.isArray(s.advTracks)
+            ? s.advTracks.filter((t): t is AdvTrack => isPlainObject(t) && typeof t.id === 'string' && Array.isArray(t.points))
+            : null;
+        const incomingEq = Array.isArray(s.eqBands)
+            ? s.eqBands.filter((b): b is EQBand => isPlainObject(b) && typeof b.id === 'number' && typeof b.type === 'string' && typeof b.freq === 'number' && typeof b.gain === 'number' && typeof b.q === 'number' && typeof b.on === 'boolean').map(b => ({ ...b }))
+            : null;
+        const incomingLive = isPlainObject(s.liveTract)
+            ? {
+                x: num(s.liveTract.x, DEFAULT_LIVE_TRACT.x),
+                y: num(s.liveTract.y, DEFAULT_LIVE_TRACT.y),
+                lips: num(s.liveTract.lips, DEFAULT_LIVE_TRACT.lips),
+                lipLen: num(s.liveTract.lipLen, DEFAULT_LIVE_TRACT.lipLen),
+                throat: num(s.liveTract.throat, DEFAULT_LIVE_TRACT.throat),
+                nasal: num(s.liveTract.nasal, DEFAULT_LIVE_TRACT.nasal),
+            }
+            : { ...DEFAULT_LIVE_TRACT };
+        restoreState({
+            larynxParams: isPlainObject(s.larynxParams) ? { ...DEFAULT_LARYNX_PARAMS, ...s.larynxParams } : { ...DEFAULT_LARYNX_PARAMS },
+            tractSourceType: typeof s.tractSourceType === 'string' ? s.tractSourceType : 'synth',
+            tractSourceFileId: typeof s.tractSourceFileId === 'string' ? s.tractSourceFileId : '',
+            synthWaveform: typeof s.synthWaveform === 'string' ? s.synthWaveform : 'blend',
+            synthBlend: isPlainObject(s.synthBlend) ? s.synthBlend : { ...DEFAULT_SYNTH_BLEND },
+            pulseWidth: num(s.pulseWidth, 0.5),
+            liveTract: incomingLive,
+            advTracks: incomingTracks && incomingTracks.length > 0 ? incomingTracks : defaultTracks,
+            manualPitch: num(s.manualPitch, 220),
+            manualGender: num(s.manualGender, 1.0),
+            eqBands: incomingEq && incomingEq.length > 0 ? incomingEq : DEFAULT_TRACT_EQ_BANDS.map(b => ({ ...b })),
+            simIntensity: num(s.simIntensity, 1.0),
+            advDuration: num(s.advDuration, 2.0),
+            isEditMode: typeof s.isEditMode === 'boolean' ? s.isEditMode : false,
+            selectedTrackId: typeof s.selectedTrackId === 'string' ? s.selectedTrackId : 'pitch',
+            playHeadPos: 0,
+            selectedVowelConsonant: typeof s.selectedVowelConsonant === 'string' ? s.selectedVowelConsonant : null,
+            selectedVowelCoda: typeof s.selectedVowelCoda === 'string' ? s.selectedVowelCoda : null,
+            consonantBoostOn: typeof s.consonantBoostOn === 'boolean' ? s.consonantBoostOn : false,
+            savedVowelSourceState: isPlainObject(s.savedVowelSourceState) ? s.savedVowelSourceState : null,
+        });
+        setIsVowelPage(typeof s.isVowelPage === 'boolean' ? s.isVowelPage : false);
+        setUndoStack([]);
+        setRedoStack([]);
+        setImportSeq(seq => seq + 1);
+    }, [language, restoreState]);
+
+    useEffect(() => {
+        if (!projectHandleRef) return;
+        projectHandleRef.current = {
+            exportState: () => {
+                if (jsonEqual(projectSnapshot, DEFAULT_TRACT_SNAPSHOT)) return null;
+                return {
+                    ...projectSnapshot,
+                    advTracks: ownProjectTracks,
+                };
+            },
+            importState: applyProjectSnapshot,
+        };
+        return () => {
+            if (projectHandleRef) projectHandleRef.current = null;
+        };
+    }, [projectHandleRef, projectSnapshot, ownProjectTracks, applyProjectSnapshot]);
 
     const simStateSaveLabel = language === 'ko' ? '성도 상태 저장' : language === 'ja' ? '声道状態を保存' : 'Save Sim State';
     const simStateLoadLabel = language === 'ko' ? '성도 상태 불러오기' : language === 'ja' ? '声道状態を読み込み' : 'Load Sim State';
@@ -1985,7 +2140,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
     );
 };
 
-export default AdvancedTractTab;
+export default React.memo(AdvancedTractTab);
 
 
 
