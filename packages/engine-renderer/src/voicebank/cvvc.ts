@@ -1,6 +1,6 @@
 import { encodeShiftJis } from './sjis.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
-import type { BakedEntry } from './bake.js';
+import { indexBakedCvsForSequence, type BakedEntry } from './bake.js';
 import {
   cellConsonantSpec,
   consonantLengthFactor,
@@ -238,7 +238,13 @@ export interface RenderedLine {
   phonemes: PhonemeBoundary[];
 }
 
-export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settings: TandokuSettings, index: number): RenderedLine {
+export function renderCvvcLine(
+  prepared: PreparedTandoku,
+  line: CvvcLine,
+  settings: TandokuSettings,
+  index: number,
+  bakedCvs?: Record<string, BakedEntry>,
+): RenderedLine {
   const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
     vowelSource: prepared.vowelSource,
     vowelSources: toPreparedVowelSourceMap(prepared),
@@ -246,6 +252,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     consonantNoise: prepared.consonantNoise,
     consonantNoises: prepared.consonantNoises,
     consonantClips: prepared.consonantClips,
+    bakedCvs,
     consonantSourceMode: settings.consonantSourceMode,
     consonantClipScale: consonantLengthFactor(settings, settings.level),
     materialNoise: prepared.materialNoise,
@@ -306,7 +313,8 @@ export function buildCvvcVoicebank(
   reclist: CvvcLine[] = cvvcReclist(),
 ): CvvcBuildResult {
   const cv = JAPANESE_TANDOKU.map(entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]));
-  const rendered = reclist.map((line, i) => renderCvvcLine(prepared, line, settings, i));
+  const bakedSeq = indexBakedCvsForSequence(baked, JAPANESE_TANDOKU);
+  const rendered = reclist.map((line, i) => renderCvvcLine(prepared, line, settings, i, bakedSeq));
   return assembleCvvc(prepared, settings, reclist, cv, rendered);
 }
 
@@ -321,7 +329,8 @@ export async function buildCvvcVoicebankAsync(
   const total = JAPANESE_TANDOKU.length + reclist.length;
   const cv = await renderSliced(JAPANESE_TANDOKU, entry => renderTandokuEntry(prepared, entry, settings, baked[entry.alias]), options, 0, total);
   if (!cv) return null;
-  const rendered = await renderSliced(reclist, (line, i) => renderCvvcLine(prepared, line, settings, i), options, cv.length, total);
+  const bakedSeq = indexBakedCvsForSequence(baked, JAPANESE_TANDOKU);
+  const rendered = await renderSliced(reclist, (line, i) => renderCvvcLine(prepared, line, settings, i, bakedSeq), options, cv.length, total);
   if (!rendered) return null;
   await nextTask();
   return options.signal?.cancelled ? null : assembleCvvc(prepared, settings, reclist, cv, rendered);

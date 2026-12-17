@@ -60,3 +60,34 @@ export function alignBakedPhonemes(original: Float32Array, edited: Float32Array,
   const clamp = (v: number) => Math.max(0, Math.min(edited.length, v + shift));
   return phonemes.map(p => ({ ...p, start: clamp(p.start), end: clamp(p.end) }));
 }
+
+/**
+ * Expands alias-keyed baked CV entries (e.g. Japanese "か" or Korean "ga") into phoneme-pair keys
+ * (`"k a"`, `"ㄱ a"`) so `renderPhonemeSequence` can splice preserved original CV onsets into
+ * VCV / CVVC / ARPAsing recording lines and multilingual singing previews.
+ */
+export function indexBakedCvsForSequence(
+  baked: Record<string, BakedEntry> | undefined,
+  entries: ReadonlyArray<{
+    alias: string;
+    consonant?: string | null;
+    consonantSpec?: { id: string } | null;
+    vowel?: string | null;
+    korean?: string | null;
+    glide?: unknown;
+    coda?: unknown;
+  }>,
+): Record<string, BakedEntry> | undefined {
+  if (!baked || Object.keys(baked).length === 0) return undefined;
+  const out: Record<string, BakedEntry> = { ...baked };
+  for (const e of entries) {
+    if (e.glide || e.coda) continue;
+    const hit = baked[e.alias];
+    if (!hit) continue;
+    const vKey = e.korean ?? e.vowel;
+    if (!vKey) continue;
+    if (e.consonant) out[`${e.consonant} ${vKey}`] = hit;
+    if (e.consonantSpec?.id) out[`${e.consonantSpec.id} ${vKey}`] = hit;
+  }
+  return out;
+}

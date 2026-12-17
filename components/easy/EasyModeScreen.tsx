@@ -683,6 +683,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [bank, setBank] = useState<{ buildId: number; token: object; check: VoicebankCheck; gain: number; lines: BankLine[] } | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [problemOnly, setProblemOnly] = useState(false);
+  const [linesOpen, setLinesOpen] = useState(false);
   const bankLanguage: EasyBankLanguage = recipe.language ?? 'ja';
   const langAdapter = getLanguageAdapter(bankLanguage);
   const format: EasyBankFormat = langAdapter.resolveFormat(recipe.format);
@@ -2189,46 +2190,67 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           )}
           {vowelFile && format !== 'tandoku' && bank && bank.lines.length > 0 && (() => {
             const issuesOf = (l: BankLine) => bank.check.issues.filter(i => i.alias === l.name || (i.alias !== undefined && l.aliases.includes(i.alias)));
+            const problemLineCount = bank.lines.reduce((acc, l) => acc + (issuesOf(l).length > 0 ? 1 : 0), 0);
             const shown = bank.lines.filter(l => !problemOnly || issuesOf(l).length > 0);
             return (
-              <div data-testid="easy-lines" className="mt-4 space-y-2 rounded-2xl border border-slate-200 bg-white/70 p-4">
+              <div data-testid="easy-lines" className="mt-4 rounded-2xl border border-slate-200 bg-white/70 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-black text-slate-700">{text.lines} · {bank.lines.length}</span>
-                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
-                    <input type="checkbox" data-testid="easy-lines-problem-only" checked={problemOnly} onChange={e => setProblemOnly(e.target.checked)} />
-                    {text.problemOnly}
-                  </label>
+                  <button
+                    type="button"
+                    data-testid="easy-lines-toggle"
+                    aria-expanded={linesOpen}
+                    onClick={() => setLinesOpen(o => !o)}
+                    className="flex items-center gap-1.5 text-xs font-black text-slate-700 hover:text-indigo-600"
+                  >
+                    <ChevronDown size={14} className={`transition-transform ${linesOpen ? '' : '-rotate-90'}`} />
+                    <span>{text.lines} · {bank.lines.length}</span>
+                    {problemLineCount > 0 && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-700">
+                        {problemLineCount}
+                      </span>
+                    )}
+                  </button>
+                  {linesOpen && (
+                    <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                      <input type="checkbox" data-testid="easy-lines-problem-only" checked={problemOnly} onChange={e => setProblemOnly(e.target.checked)} />
+                      {text.problemOnly}
+                    </label>
+                  )}
                 </div>
-                <p className="text-[10px] font-bold text-slate-400">{text.linesHint}</p>
-                {shown.length === 0 && <p data-testid="easy-lines-empty" className="text-[11px] font-bold text-emerald-600">{text.noProblemLines}</p>}
-                <div className="max-h-72 space-y-1 overflow-y-auto pr-1 custom-scrollbar">
-                  {shown.map(l => {
-                    const issues = issuesOf(l);
-                    const key = `line:${l.name}`;
-                    return (
-                      <div key={l.name} data-testid={`easy-line-${l.name}`} className="flex items-center gap-2 rounded-lg bg-white px-2 py-1">
-                        <button onClick={() => (playing === key ? stop() : void playSamples(l.samples, key))} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                          {playing === key ? <Square size={11} className="shrink-0 text-indigo-500" /> : <Play size={11} className="shrink-0 text-slate-400" />}
-                          <span className="w-16 shrink-0 font-mono text-[10px] text-slate-400">{l.name}</span>
-                          <span className="truncate text-xs font-bold text-slate-700">{l.morae}</span>
-                        </button>
-                        {issues.length > 0 && (
-                          <span title={issues.map(i => `${i.alias}: ${text.codes[i.code] ?? i.code}`).join('\n')} className={`shrink-0 rounded px-1.5 text-[10px] font-black ${issues.some(i => i.severity === 'error') ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-700'}`}>{issues.length}</span>
-                        )}
-                        {l.rerollable && (
-                          <button
-                            data-testid={`easy-line-reroll-${l.name}`}
-                            title={text.rerollLine}
-                            onClick={() => setSettings({ lineSeeds: { ...(settings.lineSeeds ?? {}), [l.name]: Math.floor(Math.random() * 1e9) } })}
-                            className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          >
-                            <Dices size={12} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                {linesOpen && (
+                  <div className="mt-2 space-y-2">
+                    <p className="text-[10px] font-bold text-slate-400">{text.linesHint}</p>
+                    {shown.length === 0 && <p data-testid="easy-lines-empty" className="text-[11px] font-bold text-emerald-600">{text.noProblemLines}</p>}
+                    <div className="max-h-72 space-y-1 overflow-y-auto pr-1 custom-scrollbar">
+                      {shown.map(l => {
+                        const issues = issuesOf(l);
+                        const key = `line:${l.name}`;
+                        return (
+                          <div key={l.name} data-testid={`easy-line-${l.name}`} className="flex items-center gap-2 rounded-lg bg-white px-2 py-1">
+                            <button onClick={() => (playing === key ? stop() : void playSamples(l.samples, key))} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                              {playing === key ? <Square size={11} className="shrink-0 text-indigo-500" /> : <Play size={11} className="shrink-0 text-slate-400" />}
+                              <span className="w-16 shrink-0 font-mono text-[10px] text-slate-400">{l.name}</span>
+                              <span className="truncate text-xs font-bold text-slate-700">{l.morae}</span>
+                            </button>
+                            {issues.length > 0 && (
+                              <span title={issues.map(i => `${i.alias}: ${text.codes[i.code] ?? i.code}`).join('\n')} className={`shrink-0 rounded px-1.5 text-[10px] font-black ${issues.some(i => i.severity === 'error') ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-700'}`}>{issues.length}</span>
+                            )}
+                            {l.rerollable && (
+                              <button
+                                data-testid={`easy-line-reroll-${l.name}`}
+                                title={text.rerollLine}
+                                onClick={() => setSettings({ lineSeeds: { ...(settings.lineSeeds ?? {}), [l.name]: Math.floor(Math.random() * 1e9) } })}
+                                className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              >
+                                <Dices size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })()}

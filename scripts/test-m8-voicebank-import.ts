@@ -463,6 +463,23 @@ async function main(): Promise<void> {
       const aLenMs = ((vcvExt.vowels.a?.samples.length ?? 0) / 44100) * 1000;
       check(aLenMs > 120 && aLenMs <= 215, `VCV multi-mora vowel slice respects next entry boundary (len=${aLenMs.toFixed(0)} ms)`);
     }
+
+    // (4) Japanese & Korean singing preview reuse baked original CVs when provided
+    {
+      const jaPlan2 = planVoicebankExpansion(jaExtracted, 'ja', 'vcv');
+      const jaV2: ExtraVowelSources = Object.fromEntries(Object.entries(jaPlan2.mappedVowels).map(([k, m]) => [k, m.segment]));
+      const jaC2: ExtraConsonantSources = Object.fromEntries(Object.entries(jaPlan2.mappedConsonants).map(([k, m]) => [k, m.segment]));
+      const pJa2 = prepareTandoku(jaPlan2.defaultVowel!, undefined, DEFAULT_TANDOKU_SETTINGS, jaV2, jaC2);
+      const jaPrevPlain = renderTestPhrase(pJa2, DEFAULT_TANDOKU_SETTINGS, 'ja');
+      const jaPrevBaked = renderTestPhrase(pJa2, DEFAULT_TANDOKU_SETTINGS, 'ja', jaPlan2.bakedCv);
+      const jaDiff = jaPrevPlain.samples.some((v, i) => Math.abs(v - (jaPrevBaked.samples[i] ?? 0)) > 0.01);
+      check(jaDiff, 'Japanese singing preview splices preserved original CVs when baked entries are provided');
+
+      const koPrevPlain = renderTestPhrase(pKoClip, DEFAULT_TANDOKU_SETTINGS, 'ko');
+      const koPrevBaked = renderTestPhrase(pKoClip, DEFAULT_TANDOKU_SETTINGS, 'ko', koPlan.bakedCv);
+      const koDiff = koPrevPlain.samples.some((v, i) => Math.abs(v - (koPrevBaked.samples[i] ?? 0)) > 0.01);
+      check(koDiff, 'Korean singing preview splices preserved original CVs when baked entries are provided');
+    }
   }
 
   if (failures > 0) {

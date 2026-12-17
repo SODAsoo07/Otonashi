@@ -7,7 +7,7 @@ import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
 import type { KoreanVowel } from './korean.js';
-import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, SINGLE_PATH_RICHNESS, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /**
  * Phoneme-sequence renderer (M2): one recording-list line in, continuous audio and phoneme
@@ -243,9 +243,9 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const isUnreleasedCoda = spec.segments.length > 0 && spec.segments.every(seg => seg.kind === 'closure');
       const isLongSustainedCoda = isStrictCoda && specTotalMs > 260;
       // Cross-language / line-format original CV preservation: when a baked original CV matches
-      // this exact consonant + following vowel (e.g. "k aa" from Japanese か), splice its authentic
-      // consonant + 16 ms vowel onset directly instead of synthesizing the consonant and CV glide.
-      const nextVKey = next?.kind === 'vowel' ? vowelKeyOf(next) : undefined;
+      // this exact consonant + following non-glide vowel (e.g. "k aa" / "k a" / "ㄱ a"), splice its
+      // authentic consonant + 16 ms vowel onset directly instead of synthesizing the consonant and CV glide.
+      const nextVKey = next?.kind === 'vowel' && !next.glide ? vowelKeyOf(next) : undefined;
       const bakedCvMatch = nextVKey && ctx.bakedCvs && !isStrictCoda
         ? (ctx.bakedCvs[`${ph.id} ${nextVKey}`] ?? ctx.bakedCvs[`${spec.id} ${nextVKey}`])
         : undefined;
@@ -494,8 +494,9 @@ export function voicedExcitation(source: PreparedVowelSource, length: number, ra
   // Scale synthetic pulse injection adaptively by source formant richness: sparse materials
   // keep full harmonic support so nasals/glides stay distinct, while rich voices keep their timbre.
   const richness = sourceFormantRichness(source);
-  const pulseShare = (1 - MATERIAL_SHARE) * (1 - (1 - ADAPTIVE_PULSE_MIN) * richness);
+  const pulseShare = (1 - MATERIAL_SHARE) * Math.max(ADAPTIVE_PULSE_MIN, 1 - richness / SINGLE_PATH_RICHNESS);
   const out = new Float32Array(length);
+  if (pulseShare <= 1e-4) return loop;
   for (let i = 0; i < length; i++) out[i] = loop[i] * (1 - pulseShare) + pulses[i] * g * pulseShare;
   return out;
 }

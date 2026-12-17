@@ -1,4 +1,5 @@
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
+import { indexBakedCvsForSequence, type BakedEntry } from './bake.js';
 import { voicebankFiles, voicebankFilesAsync, type BuildOptions, type PreparedTandoku, type TandokuSettings, type VoicebankFile } from './build.js';
 import { checkSeams, checkVoicebank, type CheckIssue, type SeamSample, type VoicebankCheck } from './check.js';
 import {
@@ -174,6 +175,8 @@ export interface VcvBuildResult {
 
 export interface VcvBuildOptions {
   reclist?: CvvcLine[];
+  /** Optional preserved original CV recordings reused on matching CV pairs inside VCV recording lines. */
+  baked?: Record<string, BakedEntry>;
   /** Called after each line renders. */
   onProgress?: (done: number, total: number) => void;
   /** Set `cancelled` to stop between lines (the build then returns null). */
@@ -188,10 +191,11 @@ const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
  */
 export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: TandokuSettings, options: VcvBuildOptions = {}): Promise<VcvBuildResult | null> {
   const reclist = options.reclist ?? vcvReclist();
+  const bakedSeq = indexBakedCvsForSequence(options.baked, JAPANESE_TANDOKU);
   const rendered: RenderedLine[] = [];
   for (let i = 0; i < reclist.length; i++) {
     if (options.signal?.cancelled) return null;
-    rendered.push(renderCvvcLine(prepared, reclist[i], settings, i));
+    rendered.push(renderCvvcLine(prepared, reclist[i], settings, i, bakedSeq));
     options.onProgress?.(i + 1, reclist.length);
     await nextTask();
   }

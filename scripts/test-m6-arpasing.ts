@@ -14,7 +14,7 @@ import {
   buildArpasingVoicebank,
   buildArpasingVoicebankAsync,
   buildVoicebankUnifiedAsync,
-  detectFundamentalPitch,
+  detectYinPitch,
   getLanguageAdapter,
   otoProblems,
   prepareTandoku,
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
     const c0 = spectrumFeatures(midOf(iySingle), 44100).centroidHz;
     const c1 = spectrumFeatures(midOf(iyMulti), 44100).centroidHz;
     check(c1 > c0 * 1.2, `custom iy source changes iy timbre (centroid ${c0.toFixed(0)} -> ${c1.toFixed(0)} Hz)`);
-    const f0 = detectFundamentalPitch(midOf(iyMulti), 44100);
+    const f0 = detectYinPitch(midOf(iyMulti), 44100);
     check(f0 !== null && Math.abs(f0 - stMulti.targetHz) / stMulti.targetHz < 0.03, `custom iy source matches target pitch (${f0?.toFixed(1)} Hz)`);
 
     const multiBank = buildArpasingVoicebank(multiP, stMulti, reclist);

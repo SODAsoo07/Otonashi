@@ -1224,7 +1224,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             newX.push({ t: clamp01(t), v: mapped.x });
             newY.push({ t: clamp01(t), v: mapped.y });
             const consonantIdx = Math.max(0, vowelConsonantLabels.indexOf(frame.consonant ?? '(none)'));
-            const codaIdx = Math.max(0, VOWEL_CODA_LIST.indexOf(frame.coda ?? '(none)'));
+            const codaIdx = Math.max(0, (VOWEL_CODA_LIST as readonly string[]).indexOf(frame.coda ?? '(none)'));
             newConsonant.push({ t: clamp01(t), v: consonantIdx });
             newCoda.push({ t: clamp01(t), v: codaIdx });
             elapsed += frame.durMs / 1000;
@@ -1241,7 +1241,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             newX.push({ t: clamp01(endT), v: mapped.x });
             newY.push({ t: clamp01(endT), v: mapped.y });
             const consonantIdx = Math.max(0, vowelConsonantLabels.indexOf(lastFrame.consonant ?? '(none)'));
-            const codaIdx = Math.max(0, VOWEL_CODA_LIST.indexOf(lastFrame.coda ?? '(none)'));
+            const codaIdx = Math.max(0, (VOWEL_CODA_LIST as readonly string[]).indexOf(lastFrame.coda ?? '(none)'));
             newConsonant.push({ t: clamp01(endT), v: consonantIdx });
             newCoda.push({ t: clamp01(endT), v: codaIdx });
         }

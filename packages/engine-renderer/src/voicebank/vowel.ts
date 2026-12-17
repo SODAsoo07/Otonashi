@@ -201,16 +201,17 @@ export const TRANSITION_WET = 0.85;
 export const HARMONIC_FLOOR = 0.3;
 /**
  * Minimum adaptive multiplier on synthetic glottal pulse injection when the original source
- * already carries rich pitched harmonics across F1-F3 (e.g. human voice, UTAU banks, instruments).
- * Sparse found sounds (richness -> 0) keep 1.0x pulse support; rich sources drop to 0.06x (~3% pulse
- * at step 5) so Klatt buzz never overwrites the original timbre.
+ * already carries rich pitched harmonics (e.g. human voice, UTAU banks, instruments).
+ * Set to 0 so real pitched voices never get a second fixed-pitch synthetic pulse oscillator
+ * layered on top of their own micro-vibrato or portamento.
  */
-export const ADAPTIVE_PULSE_MIN = 0.06;
+export const ADAPTIVE_PULSE_MIN = 0;
+/** Richness threshold above which vowels use phase-coherent single-path formant EQ (zero dry+wet chorus). */
+export const SINGLE_PATH_RICHNESS = 0.55;
 /** Share of the original source's high-frequency air/texture (> ~3.5 kHz) restored above the Klatt cascade. */
 export const AIR_BYPASS_GAIN = 0.88;
 /**
- * Subtle steady-body dry floor on harmonically rich sources at maximum clarity (level 5),
- * softening formant valleys without blurring F1-F3 vowel clarity while keeping CV/VC transitions sharp.
+ * Subtle steady-body dry floor on transitional sources at maximum clarity (level 5).
  */
 export const STEADY_VALLEY_DRY_FLOOR = 0.04;
 
@@ -272,36 +273,53 @@ export function analyzeVowelTimbre(loop: Float32Array, sampleRate: number, f0: n
   }
   const bandCoverage = Math.sqrt(minScore * (sumScore / bandSpecs.length));
 
-  // Pitch harmonicity: distinguishes pitched voices/instruments (peaks at k*f0) from unpitched noise.
+  // Pitch harmonicity & upper harmonic-series presence: distinguishes real pitched voices/UTAU banks
+  // (including dark vowels like u/o that have a natural 1.6-3.5 kHz formant valley yet still carry
+  // continuous integer harmonics at k*f0) from sparse inanimate partials (cup/bell) and unpitched noise.
   const safeF0 = Math.max(65, Math.min(1000, f0 || 220));
   const maxHarm = Math.min(12, Math.floor(3500 / safeF0));
   let harmPower = 0;
   let valleyPower = 0;
+  let upperChecked = 0;
+  let upperPresent = 0;
   for (let h = 1; h <= maxHarm; h++) {
-    const hBin = Math.round((h * safeF0) / binHz);
+    const hz = h * safeF0;
+    const hBin = Math.round(hz / binHz);
+    let pk = 0;
     if (hBin >= 1 && hBin < ps.length) {
-      let pk = ps[hBin];
+      pk = ps[hBin];
       if (hBin > 1 && ps[hBin - 1] > pk) pk = ps[hBin - 1];
       if (hBin + 1 < ps.length && ps[hBin + 1] > pk) pk = ps[hBin + 1];
       harmPower += pk;
     }
     const vBin = Math.round(((h + 0.5) * safeF0) / binHz);
+    let val = 0;
     if (vBin >= 1 && vBin < ps.length) {
-      let val = ps[vBin];
+      val = ps[vBin];
       if (vBin > 1 && ps[vBin - 1] < val) val = ps[vBin - 1];
       if (vBin + 1 < ps.length && ps[vBin + 1] < val) val = ps[vBin + 1];
       valleyPower += val;
     }
+    // Check continuous integer harmonic presence across F2/F3 (1400-3400 Hz) so dark human vowels
+    // (u, o, soft anime voices) are recognized as real voices instead of sparse metal cups.
+    if (h >= 2 && hz >= 1400 && hz <= 3400) {
+      upperChecked += 1;
+      const harmRelDb = 10 * Math.log10((pk + 1e-24) / totalPower);
+      const localPeakDb = 10 * Math.log10((pk + 1e-24) / (val + 1e-24));
+      if (harmRelDb > -56 && localPeakDb > 6) upperPresent += 1;
+    }
   }
   const harmRatioDb = 10 * Math.log10((harmPower + 1e-24) / (valleyPower + 1e-24));
   const harmonicity = clamp01((harmRatioDb - 4) / 8);
+  const upperHarmCoverage = upperChecked > 0 ? clamp01((upperPresent / upperChecked - 0.25) / 0.45) : 0;
+  const effectiveCoverage = Math.max(bandCoverage, upperHarmCoverage * 0.95);
 
   const lowPower = bandPower(150, 850);
   const hiMidPower = bandPower(1100, 3500);
   const tiltDb = Math.max(-30, Math.min(12, 10 * Math.log10((hiMidPower + 1e-24) / (lowPower + 1e-24))));
 
   const profile: VowelTimbreProfile = {
-    richness: bandCoverage * harmonicity,
+    richness: effectiveCoverage * harmonicity,
     tiltDb,
   };
   timbreCache.set(loop, profile);
@@ -516,16 +534,6 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const f = o.formants;
     const timbre = analyzeVowelTimbre(source.loop, sr, source.f0);
     const richness = timbre.richness;
-    // Gently relax formant bandwidths (especially on harmonically rich sources) to remove
-    // narrow metallic Klatt ringing while keeping crisp F1-F2 pronunciation clarity.
-    const bws = [
-      f.b1 * (1.55 + 0.20 * richness),
-      f.b2 * (1.60 + 0.25 * richness),
-      f.b3 * (1.75 + 0.45 * richness),
-      f.b4 * (1.90 + 0.55 * richness),
-    ];
-    const targets = [f.f1, f.f2, f.f3, f.f4];
-    const rs = targets.map((hz, k) => new Resonator(sr, hz, bws[k], 'dc'));
     const transition = o.locusF2 !== undefined || o.fromFormants ? Math.round(((o.transitionMs ?? 40) / 1000) * sr) : 0;
     const bodyStart = Math.max(transition, o.vvHeadMs ? Math.round((o.vvHeadMs / 1000) * sr) : 0);
     const endTransition = o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round(((o.endTransitionMs ?? 40) / 1000) * sr)) : 0;
@@ -536,178 +544,266 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
       ? Math.min(Math.floor(bodySpan * 0.45), Math.round((Math.min(150, Math.max(60, o.offGlideMs ?? o.durationMs * 0.3)) / 1000) * sr))
       : 0;
     const offGlideFrom = bodyStart + Math.floor((bodySpan - offGlideLen) * 0.45);
-    // Excitation: the loop plus envelope-following pulses, scaled adaptively by the source's
-    // harmonic richness so sparse found sounds get full harmonic support while harmonically rich
-    // voices/instruments keep ~95%+ of their own excitation instead of synthetic Klatt buzz.
-    const pulses = glottalSource(length, source.f0, sr);
-    let e = 0;
-    const k = Math.exp(-1 / (0.01 * sr));
-    const oneMinusK = 1 - k;
-    let drySq = 0;
-    let shapedSq = 0;
-    for (let i = 0; i < length; i++) {
-      const d = dry[i];
-      drySq += d * d;
-      e = k * e + oneMinusK * (d < 0 ? -d : d);
-      const sh = pulses[i] * e;
-      pulses[i] = sh;
-      shapedSq += sh * sh;
-    }
-    const dryRms = Math.sqrt(drySq / length) || 1;
-    const shapedRms = Math.sqrt(shapedSq / length) || 1;
-    const pulseGain = dryRms / shapedRms;
 
-    // Spectral tilt preservation: the 4-resonator dc-normalized cascade naturally introduces an
-    // ~8-12 dB lowpass tilt between F1 and F2/F3. Pre-compensating rich sources with a smooth
-    // wide high-shelf cancels that double-rolloff so bright sources stay bright, warm sources
-    // stay warm, and the source's own F2/F3 harmonics drive vowel clarity.
-    let dryForCascade: Float32Array = dry;
-    if (richness > 0.02) {
-      const tiltCompDb = Math.max(4.5, Math.min(11.5, 7.5 + (-10 - timbre.tiltDb) * 0.25)) * richness;
-      const shelf = new BiquadFilter(createBiquadCoefficients('highshelf', 1000, 0.5, sr, tiltCompDb));
-      const tilted = new Float32Array(length);
-      let tiltedSq = 0;
-      for (let i = 0; i < length; i++) {
-        const y = shelf.process(dry[i]);
-        tilted[i] = y;
-        tiltedSq += y * y;
+    if (richness >= SINGLE_PATH_RICHNESS) {
+      // Single-path phase-coherent formant EQ for harmonically rich voices (existing UTAU banks,
+      // human vocal recordings, rich instruments):
+      // - Zero parallel `dry + wet` summing (eliminates phase-mismatch comb/chorus "two voices" artifact)
+      // - Zero synthetic glottal pulse injection (eliminates pitch beating against vibrato / portamento)
+      // - High frequencies (> ~3.5 kHz) and macro spectral tilt pass through naturally at 0 dB.
+      const singlePathBoost = (base: number) => {
+        const boostTo = Math.max(base, 0.55);
+        return (i: number): number => {
+          let w = base;
+          if (startBoost > 0 && i < startBoost) {
+            const p = i / startBoost;
+            w = Math.max(w, boostTo - (boostTo - base) * p * p * (3 - 2 * p));
+          }
+          if (endBoost > 0 && i >= length - endBoost) {
+            const p = (length - 1 - i) / endBoost;
+            w = Math.max(w, boostTo - (boostTo - base) * p * p * (3 - 2 * p));
+          }
+          return w;
+        };
+      };
+      out = renderSinglePathFormantVowel(
+        dry,
+        o,
+        singlePathBoost(wetAmount),
+        transition,
+        endTransition,
+        offGlideFrom,
+        offGlideLen,
+        sr,
+      );
+      if (o.toFormants) {
+        const from = Math.min(length, atkLen);
+        const leveled = flattenEnvelope(out.subarray(from), sr);
+        const blendLen = from > 0 ? Math.min(Math.round(sr * 0.008), leveled.length) : 0;
+        for (let i = 0; i < blendLen; i++) {
+          const p = (i + 1) / (blendLen + 1);
+          out[from + i] = out[from + i] * (1 - p) + leveled[i] * p;
+        }
+        if (blendLen < leveled.length) out.set(leveled.subarray(blendLen), from + blendLen);
       }
-      const g = dryRms / (Math.sqrt(tiltedSq / length) || 1);
-      for (let i = 0; i < length; i++) tilted[i] *= g;
-      dryForCascade = tilted;
-    }
-
-    const excitation = new Float32Array(length);
-    const adaptivePulseFactor = 1 - (1 - ADAPTIVE_PULSE_MIN) * richness;
-    const pulseScale = (1 - MATERIAL_SHARE) * adaptivePulseFactor;
-    for (let i = 0; i < length; i++) {
-      const pulseShare = pulseScale * voiceAt(i);
-      excitation[i] = dryForCascade[i] * (1 - pulseShare) + pulseGain * pulses[i] * pulseShare;
-    }
-    const wet = new Float32Array(length);
-    const r0 = rs[0], r1 = rs[1], r2 = rs[2], r3 = rs[3];
-    if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
-    else {
-      const hasMoving = transition > 0 || offGlideLen > 0 || endTransition > 0;
-      const updateF3 = Boolean(o.fromFormants || o.toFormants || o.locusF3 !== undefined || o.endLocusF3 !== undefined);
+    } else {
+      // Sparse inanimate sounds (cup, chime, sine) and unpitched noise need the harmonic-supplying
+      // Klatt cascade path so missing F1-F3 partials are filled adaptively.
+      const bws = [
+        f.b1 * (1.55 + 0.20 * richness),
+        f.b2 * (1.60 + 0.25 * richness),
+        f.b3 * (1.75 + 0.45 * richness),
+        f.b4 * (1.90 + 0.55 * richness),
+      ];
+      const targets = [f.f1, f.f2, f.f3, f.f4];
+      const rs = targets.map((hz, k) => new Resonator(sr, hz, bws[k], 'dc'));
+      const pulses = glottalSource(length, source.f0, sr);
+      let e = 0;
+      const k = Math.exp(-1 / (0.01 * sr));
+      const oneMinusK = 1 - k;
+      let drySq = 0;
+      let shapedSq = 0;
       for (let i = 0; i < length; i++) {
-        if ((i & 15) === 0 && hasMoving) {
-          let f1 = f.f1;
-          let f2 = f.f2;
-          let f3 = f.f3;
-          let changed = false;
-          if (offGlideLen > 0 && i >= offGlideFrom) {
+        const d = dry[i];
+        drySq += d * d;
+        e = k * e + oneMinusK * (d < 0 ? -d : d);
+        const sh = pulses[i] * e;
+        pulses[i] = sh;
+        shapedSq += sh * sh;
+      }
+      const dryRms = Math.sqrt(drySq / length) || 1;
+      const shapedRms = Math.sqrt(shapedSq / length) || 1;
+      const pulseGain = dryRms / shapedRms;
+
+      let dryForCascade: Float32Array = dry;
+      if (richness > 0.02) {
+        const tiltCompDb = Math.max(4.5, Math.min(11.5, 7.5 + (-10 - timbre.tiltDb) * 0.25)) * richness;
+        const shelf = new BiquadFilter(createBiquadCoefficients('highshelf', 1000, 0.5, sr, tiltCompDb));
+        const tilted = new Float32Array(length);
+        let tiltedSq = 0;
+        for (let i = 0; i < length; i++) {
+          const y = shelf.process(dry[i]);
+          tilted[i] = y;
+          tiltedSq += y * y;
+        }
+        const g = dryRms / (Math.sqrt(tiltedSq / length) || 1);
+        for (let i = 0; i < length; i++) tilted[i] *= g;
+        dryForCascade = tilted;
+      }
+
+      const excitation = new Float32Array(length);
+      const adaptivePulseFactor = Math.max(ADAPTIVE_PULSE_MIN, 1 - richness / SINGLE_PATH_RICHNESS);
+      const pulseScale = (1 - MATERIAL_SHARE) * adaptivePulseFactor;
+      for (let i = 0; i < length; i++) {
+        const pulseShare = pulseScale * voiceAt(i);
+        excitation[i] = dryForCascade[i] * (1 - pulseShare) + pulseGain * pulses[i] * pulseShare;
+      }
+      const wet = new Float32Array(length);
+      const r0 = rs[0], r1 = rs[1], r2 = rs[2], r3 = rs[3];
+      if (o.formantsAt) renderMovingFormants(wet, excitation, o, o.formantsAt, rs, bws, transition, endTransition, sr);
+      else {
+        const hasMoving = transition > 0 || offGlideLen > 0 || endTransition > 0;
+        const updateF3 = Boolean(o.fromFormants || o.toFormants || o.locusF3 !== undefined || o.endLocusF3 !== undefined);
+        for (let i = 0; i < length; i++) {
+          if ((i & 15) === 0 && hasMoving) {
+            let f1 = f.f1;
+            let f2 = f.f2;
+            let f3 = f.f3;
+            let changed = false;
+            if (offGlideLen > 0 && i >= offGlideFrom) {
+              const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
+              const ease = p * p * (3 - 2 * p);
+              const to = o.toFormants!;
+              f1 = f.f1 + (to.f1 - f.f1) * ease;
+              f2 = f.f2 + (to.f2 - f.f2) * ease;
+              f3 = f.f3 + (to.f3 - f.f3) * ease;
+              changed = true;
+            }
+            if (transition > 0 && i <= transition) {
+              const p = i / transition;
+              const ease = p * p * (3 - 2 * p);
+              if (o.fromFormants) {
+                const from = o.fromFormants;
+                f1 = from.f1 + (f1 - from.f1) * ease;
+                f2 = from.f2 + (f2 - from.f2) * ease;
+                f3 = from.f3 + (f3 - from.f3) * ease;
+              } else {
+                f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
+                f1 = f1 * (0.75 + 0.25 * ease);
+                if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
+              }
+              changed = true;
+            }
+            if (endTransition > 0 && i >= endFrom) {
+              const p = (i - endFrom) / endTransition;
+              const ease = p * p * (3 - 2 * p);
+              f2 = f2 + (o.endLocusF2! - f2) * ease;
+              f1 = f1 * (1 - 0.25 * ease);
+              if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+              changed = true;
+            }
+            if (changed) {
+              r0.set(f1, bws[0]);
+              r1.set(f2, bws[1]);
+              if (updateF3) r2.set(f3, bws[2]);
+            }
+          }
+          wet[i] = r3.process(r2.process(r1.process(r0.process(excitation[i]))));
+        }
+      }
+      let wetSq = 0;
+      for (let i = 0; i < length; i++) wetSq += wet[i] * wet[i];
+      const match = dryRms / (Math.sqrt(wetSq / length) || 1);
+      for (let i = 0; i < length; i++) wet[i] *= match;
+
+      // High-frequency air / texture bypass: restore the original source's > ~3.5 kHz sheen and
+      // breathiness that the 4-resonator cascade (-48 dB/oct above F4) otherwise strips out.
+      const airCutoffHz = Math.max(3200, Math.min(sr * 0.38, Math.max(f.f3 * 1.18, f.f4 * 1.02)));
+      const hp1 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 0.5412, sr));
+      const hp2 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 1.3066, sr));
+      const dryAir = new Float32Array(length);
+      let dryAirSq = 0;
+      for (let i = 0; i < length; i++) {
+        const a = hp2.process(hp1.process(dry[i]));
+        dryAir[i] = a;
+        dryAirSq += a * a;
+      }
+      if (o.formantsAt) {
+        applyNasalLowpassToAir(dryAir, o.formantsAt, sr);
+        dryAirSq = 0;
+        for (let i = 0; i < length; i++) dryAirSq += dryAir[i] * dryAir[i];
+      }
+      const dryAirRms = Math.sqrt(dryAirSq / length);
+      if (dryAirRms > dryRms * 1e-4) {
+        const airGain = Math.min(AIR_BYPASS_GAIN, (0.45 * dryRms) / dryAirRms);
+        let combinedSq = 0;
+        for (let i = 0; i < length; i++) {
+          const v = wet[i] + dryAir[i] * airGain;
+          wet[i] = v;
+          combinedSq += v * v;
+        }
+        const reMatch = dryRms / (Math.sqrt(combinedSq / length) || 1);
+        for (let i = 0; i < length; i++) wet[i] *= reMatch;
+      }
+
+      const steadyMaxWet = 1 - STEADY_VALLEY_DRY_FLOOR * richness;
+      const transLen = Math.max(startBoost, o.locusF2 !== undefined || o.fromFormants ? Math.round((((o.transitionMs ?? 40) + 20) / 1000) * sr) : 0);
+      const endTransLen = Math.max(endBoost, o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 20) / 1000) * sr)) : 0);
+      out = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        let w = wetAt(i);
+        if (richness > 0 && w > steadyMaxWet) {
+          let transWeight = 0;
+          if (transLen > 0 && i < transLen) {
+            const p = i / transLen;
+            transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
+          }
+          if (endTransLen > 0 && i >= length - endTransLen) {
+            const p = (length - 1 - i) / endTransLen;
+            transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
+          }
+          w = steadyMaxWet + (w - steadyMaxWet) * transWeight;
+        }
+        out[i] = dry[i] * (1 - w) + wet[i] * w;
+      }
+      // The loop and the pulses beat against each other (an inharmonic source's partials drift
+      // against the pulses' harmonics), so the mix swells and dips by up to ~10 dB every half
+      // second. Level it out after any attack, blending smoothly over 8 ms so no gain step clicks.
+      {
+        const from = Math.min(length, atkLen);
+        let leveled = flattenEnvelope(out.subarray(from), sr);
+        // Diphthongs sweep F1/F2 across harmonics (up to ~16 dB cascade gain swing); a second pass keeps nucleus and off-glide level.
+        if (o.toFormants) leveled = flattenEnvelope(leveled, sr);
+        const blendLen = from > 0 ? Math.min(Math.round(sr * 0.008), leveled.length) : 0;
+        for (let i = 0; i < blendLen; i++) {
+          const p = (i + 1) / (blendLen + 1);
+          out[from + i] = out[from + i] * (1 - p) + leveled[i] * p;
+        }
+        if (blendLen < leveled.length) out.set(leveled.subarray(blendLen), from + blendLen);
+      }
+
+      // Mixed sparse-nucleus + rich-offglide diphthongs (e.g. cup 'a' -> rich voice 'iy'):
+      // morph the off-glide tail into the same single-path EQ timbre used by the standalone off-glide vowel
+      // so VC/VV joins on the off-glide have zero seam discontinuity.
+      if (o.toFormants && o.toSource && o.toSource !== source && offGlideLen > 16) {
+        const toRichness = analyzeVowelTimbre(o.toSource.loop, sr, o.toSource.f0).richness;
+        if (toRichness >= SINGLE_PATH_RICHNESS) {
+          const singlePathBoost = (base: number) => {
+            const boostTo = Math.max(base, 0.55);
+            return (i: number): number => {
+              let w = base;
+              if (endBoost > 0 && i >= length - endBoost) {
+                const p = (length - 1 - i) / endBoost;
+                w = Math.max(w, boostTo - (boostTo - base) * p * p * (3 - 2 * p));
+              }
+              return w;
+            };
+          };
+          const tailEq = renderSinglePathFormantVowel(
+            dry,
+            o,
+            singlePathBoost(wetAmount),
+            transition,
+            endTransition,
+            offGlideFrom,
+            offGlideLen,
+            sr,
+          );
+          const refStart = Math.min(length - 1, offGlideFrom + offGlideLen);
+          let outSq = 0;
+          let eqSq = 0;
+          for (let i = refStart; i < length; i++) {
+            outSq += out[i] * out[i];
+            eqSq += tailEq[i] * tailEq[i];
+          }
+          const eqMatch = eqSq > 1e-12 ? Math.min(4, Math.sqrt(outSq / eqSq)) : 1;
+          for (let i = offGlideFrom; i < length; i++) {
             const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
             const ease = p * p * (3 - 2 * p);
-            const to = o.toFormants!;
-            f1 = f.f1 + (to.f1 - f.f1) * ease;
-            f2 = f.f2 + (to.f2 - f.f2) * ease;
-            f3 = f.f3 + (to.f3 - f.f3) * ease;
-            changed = true;
-          }
-          if (transition > 0 && i <= transition) {
-            const p = i / transition;
-            const ease = p * p * (3 - 2 * p);
-            if (o.fromFormants) {
-              const from = o.fromFormants;
-              f1 = from.f1 + (f1 - from.f1) * ease;
-              f2 = from.f2 + (f2 - from.f2) * ease;
-              f3 = from.f3 + (f3 - from.f3) * ease;
-            } else {
-              f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
-              f1 = f1 * (0.75 + 0.25 * ease);
-              if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
-            }
-            changed = true;
-          }
-          if (endTransition > 0 && i >= endFrom) {
-            const p = (i - endFrom) / endTransition;
-            const ease = p * p * (3 - 2 * p);
-            f2 = f2 + (o.endLocusF2! - f2) * ease;
-            f1 = f1 * (1 - 0.25 * ease);
-            if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
-            changed = true;
-          }
-          if (changed) {
-            r0.set(f1, bws[0]);
-            r1.set(f2, bws[1]);
-            if (updateF3) r2.set(f3, bws[2]);
+            out[i] = out[i] * (1 - ease) + tailEq[i] * eqMatch * ease;
           }
         }
-        wet[i] = r3.process(r2.process(r1.process(r0.process(excitation[i]))));
       }
-    }
-    let wetSq = 0;
-    for (let i = 0; i < length; i++) wetSq += wet[i] * wet[i];
-    const match = dryRms / (Math.sqrt(wetSq / length) || 1);
-    for (let i = 0; i < length; i++) wet[i] *= match;
-
-    // High-frequency air / texture bypass: restore the original source's > ~3.5 kHz sheen and
-    // breathiness that the 4-resonator cascade (-48 dB/oct above F4) otherwise strips out.
-    const airCutoffHz = Math.max(3200, Math.min(sr * 0.38, Math.max(f.f3 * 1.18, f.f4 * 1.02)));
-    const hp1 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 0.5412, sr));
-    const hp2 = new BiquadFilter(createBiquadCoefficients('highpass', airCutoffHz, 1.3066, sr));
-    const dryAir = new Float32Array(length);
-    let dryAirSq = 0;
-    for (let i = 0; i < length; i++) {
-      const a = hp2.process(hp1.process(dry[i]));
-      dryAir[i] = a;
-      dryAirSq += a * a;
-    }
-    if (o.formantsAt) {
-      applyNasalLowpassToAir(dryAir, o.formantsAt, sr);
-      dryAirSq = 0;
-      for (let i = 0; i < length; i++) dryAirSq += dryAir[i] * dryAir[i];
-    }
-    const dryAirRms = Math.sqrt(dryAirSq / length);
-    if (dryAirRms > dryRms * 1e-4) {
-      const airGain = Math.min(AIR_BYPASS_GAIN, (0.45 * dryRms) / dryAirRms);
-      let combinedSq = 0;
-      for (let i = 0; i < length; i++) {
-        const v = wet[i] + dryAir[i] * airGain;
-        wet[i] = v;
-        combinedSq += v * v;
-      }
-      const reMatch = dryRms / (Math.sqrt(combinedSq / length) || 1);
-      for (let i = 0; i < length; i++) wet[i] *= reMatch;
-    }
-
-    // For rich sources, keep a subtle steady-body dry floor (~4% at level 5) so formant valleys
-    // never collapse into dead silence, while CV/VC transitions stay at full formant depth.
-    const steadyMaxWet = 1 - STEADY_VALLEY_DRY_FLOOR * richness;
-    const transLen = Math.max(startBoost, o.locusF2 !== undefined || o.fromFormants ? Math.round((((o.transitionMs ?? 40) + 20) / 1000) * sr) : 0);
-    const endTransLen = Math.max(endBoost, o.endLocusF2 !== undefined ? Math.min(Math.floor(length / 2), Math.round((((o.endTransitionMs ?? 40) + 20) / 1000) * sr)) : 0);
-    out = new Float32Array(length);
-    for (let i = 0; i < length; i++) {
-      let w = wetAt(i);
-      if (richness > 0 && w > steadyMaxWet) {
-        let transWeight = 0;
-        if (transLen > 0 && i < transLen) {
-          const p = i / transLen;
-          transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
-        }
-        if (endTransLen > 0 && i >= length - endTransLen) {
-          const p = (length - 1 - i) / endTransLen;
-          transWeight = Math.max(transWeight, 1 - p * p * (3 - 2 * p));
-        }
-        w = steadyMaxWet + (w - steadyMaxWet) * transWeight;
-      }
-      out[i] = dry[i] * (1 - w) + wet[i] * w;
-    }
-    // The loop and the pulses beat against each other (an inharmonic source's partials drift
-    // against the pulses' harmonics), so the mix swells and dips by up to ~10 dB every half
-    // second. Level it out after any attack, blending smoothly over 8 ms so no gain step clicks.
-    {
-      const from = Math.min(length, atkLen);
-      let leveled = flattenEnvelope(out.subarray(from), sr);
-      // Diphthongs sweep F1/F2 across harmonics (up to ~16 dB cascade gain swing); a second pass keeps nucleus and off-glide level.
-      if (o.toFormants) leveled = flattenEnvelope(leveled, sr);
-      const blendLen = from > 0 ? Math.min(Math.round(sr * 0.008), leveled.length) : 0;
-      for (let i = 0; i < blendLen; i++) {
-        const p = (i + 1) / (blendLen + 1);
-        out[from + i] = out[from + i] * (1 - p) + leveled[i] * p;
-      }
-      if (blendLen < leveled.length) out.set(leveled.subarray(blendLen), from + blendLen);
     }
   }
 
@@ -808,4 +904,158 @@ function applyNasalLowpassToAir(
     }
     if (lowpass && lowpassHz > 0) air[i] = lowpass.process(air[i]);
   }
+}
+
+/**
+ * Single-path phase-coherent parametric formant EQ for harmonically rich voices (existing UTAU
+ * voicebanks, human vocal recordings, rich instruments).
+ *
+ * Instead of running a minimum-phase Klatt cascade and summing `dry * (1 - w) + wet * w` in
+ * parallel (which creates 2-5 ms phase comb-filtering and a "two voices overlapping" chorus),
+ * all formant shaping happens in ONE serial chain whose dB gains scale continuously with `w`:
+ * - At `w = 0`, every filter sits at 0 dB (exact unity).
+ * - At `w = 0.2..0.8` (levels 1-4), one single voice smoothly shifts formants with zero chorus.
+ * - At `w = 1.0` (level 5), F1-F3 peaks and inter-formant valleys yield full vowel clarity while
+ *   high-frequency air (> ~3.5 kHz) and source spectral tilt pass through naturally.
+ */
+function renderSinglePathFormantVowel(
+  dry: Float32Array,
+  o: VowelRenderOptions,
+  wetAt: (i: number) => number,
+  transition: number,
+  endTransition: number,
+  offGlideFrom: number,
+  offGlideLen: number,
+  sr: number,
+): Float32Array {
+  const length = dry.length;
+  const out = new Float32Array(length);
+  const f = o.formants;
+  const endFrom = length - endTransition;
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+  const eqF1 = new BiquadFilter(createBiquadCoefficients('peaking', f.f1, 2.5, sr, 0));
+  const eqF2 = new BiquadFilter(createBiquadCoefficients('peaking', f.f2, 4.0, sr, 0));
+  const eqF3 = new BiquadFilter(createBiquadCoefficients('peaking', f.f3, 4.5, sr, 0));
+  const eqV1 = new BiquadFilter(createBiquadCoefficients('peaking', 1000, 1.2, sr, 0));
+  const eqV2 = new BiquadFilter(createBiquadCoefficients('peaking', 1800, 1.2, sr, 0));
+  const eqSub = new BiquadFilter(createBiquadCoefficients('lowshelf', 300, 0.7, sr, 0));
+  const lpState: { filter: BiquadFilter | null; hz: number } = { filter: null, hz: 0 };
+
+  const updateChain = (f1: number, f2: number, f3: number, w: number, nasalLpHz: number | null) => {
+    const safeF1 = Math.max(180, Math.min(1300, f1));
+    const safeF2 = Math.max(safeF1 + 180, Math.min(3200, f2));
+    const safeF3 = Math.max(safeF2 + 220, Math.min(sr * 0.42, f3));
+
+    const q1 = Math.max(1.8, Math.min(5.2, safeF1 / Math.max(60, f.b1 * 1.70)));
+    const q2 = Math.max(2.8, Math.min(7.5, safeF2 / Math.max(75, f.b2 * 1.65)));
+    const q3 = Math.max(3.5, Math.min(8.5, safeF3 / Math.max(100, f.b3 * 1.65)));
+
+    // F1-F3 formant peaks
+    eqF1.setCoefficients(createBiquadCoefficients('peaking', safeF1, q1, sr, 11.5 * w));
+    eqF2.setCoefficients(createBiquadCoefficients('peaking', safeF2, q2, sr, 15.0 * w));
+    eqF3.setCoefficients(createBiquadCoefficients('peaking', safeF3, q3, sr, 4.0 * w));
+
+    // Adaptive inter-formant valley between F1 & F2 (deep for front/high vowels like i/e/u, gentle for close a/o)
+    const ratio12 = safeF2 / safeF1;
+    const sep12 = clamp01((ratio12 - 1.50) / 1.30);
+    const v1Hz = Math.sqrt(safeF1 * safeF2);
+    const v1Q = Math.max(0.80, Math.min(2.0, 2.8 / Math.max(1.2, ratio12)));
+    eqV1.setCoefficients(createBiquadCoefficients('peaking', v1Hz, v1Q, sr, -13.5 * sep12 * w));
+
+    // Adaptive upper-mid valley between F2 & F3 (carves 1.7-2.4 kHz cleanly on back/central u/o/a without touching i's F2)
+    const ratio23 = safeF3 / safeF2;
+    const sep23 = clamp01((ratio23 - 1.25) / 0.65);
+    const v2Hz = Math.min(safeF3 * 0.90, Math.sqrt(safeF2 * safeF3) * 1.12);
+    const v2Q = Math.max(0.85, Math.min(2.0, 2.5 / Math.max(1.15, ratio23)));
+    eqV2.setCoefficients(createBiquadCoefficients('peaking', v2Hz, v2Q, sr, -14.5 * sep23 * w));
+
+    // Subtle sub-F1 shelf on open vowels (a/eo/ae) so low fundamental energy does not close them toward u/o
+    const openFactor = clamp01((safeF1 - 420) / 300);
+    eqSub.setCoefficients(createBiquadCoefficients('lowshelf', Math.max(160, safeF1 * 0.68), 0.7, sr, -7.5 * openFactor * w));
+
+    if (nasalLpHz !== null) {
+      const hz = Math.min(nasalLpHz, sr * 0.45);
+      if (!lpState.filter) lpState.filter = new BiquadFilter(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+      else if (Math.abs(hz - lpState.hz) > 1) lpState.filter.setCoefficients(createBiquadCoefficients('lowpass', hz, 0.7071, sr));
+      lpState.hz = hz;
+    } else {
+      lpState.hz = 0;
+    }
+  };
+
+  let lastF1 = -1;
+  let lastF2 = -1;
+  let lastF3 = -1;
+  let lastW = -1;
+  let lastLp = -1;
+
+  for (let i = 0; i < length; i++) {
+    if ((i & 15) === 0) {
+      const w = wetAt(i);
+      let f1 = f.f1;
+      let f2 = f.f2;
+      let f3 = f.f3;
+      let nasalLpHz: number | null = null;
+      if (o.formantsAt) {
+        const at = o.formantsAt((i / sr) * 1000);
+        f1 = at.formants.f1;
+        f2 = at.formants.f2;
+        f3 = at.formants.f3;
+        nasalLpHz = at.lowpassHz;
+      } else if (offGlideLen > 0 && i >= offGlideFrom) {
+        const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
+        const ease = p * p * (3 - 2 * p);
+        const to = o.toFormants!;
+        f1 = f.f1 + (to.f1 - f.f1) * ease;
+        f2 = f.f2 + (to.f2 - f.f2) * ease;
+        f3 = f.f3 + (to.f3 - f.f3) * ease;
+      }
+      if (transition > 0 && i <= transition) {
+        const p = i / transition;
+        const ease = p * p * (3 - 2 * p);
+        if (o.fromFormants) {
+          const from = o.fromFormants;
+          f1 = from.f1 + (f1 - from.f1) * ease;
+          f2 = from.f2 + (f2 - from.f2) * ease;
+          f3 = from.f3 + (f3 - from.f3) * ease;
+        } else if (o.locusF2 !== undefined) {
+          f2 = o.locusF2 + (f2 - o.locusF2) * ease;
+          f1 = f1 * (0.75 + 0.25 * ease);
+          if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
+        }
+      }
+      if (endTransition > 0 && i >= endFrom && o.endLocusF2 !== undefined) {
+        const p = (i - endFrom) / endTransition;
+        const ease = p * p * (3 - 2 * p);
+        f2 = f2 + (o.endLocusF2 - f2) * ease;
+        f1 = f1 * (1 - 0.25 * ease);
+        if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+      }
+      const lpNum = nasalLpHz ?? -1;
+      if (
+        Math.abs(f1 - lastF1) > 0.5
+        || Math.abs(f2 - lastF2) > 0.5
+        || Math.abs(f3 - lastF3) > 0.5
+        || Math.abs(w - lastW) > 0.002
+        || Math.abs(lpNum - lastLp) > 1
+      ) {
+        updateChain(f1, f2, f3, w, nasalLpHz);
+        lastF1 = f1;
+        lastF2 = f2;
+        lastF3 = f3;
+        lastW = w;
+        lastLp = lpNum;
+      }
+    }
+    let v = dry[i];
+    v = eqSub.process(v);
+    v = eqV1.process(v);
+    v = eqV2.process(v);
+    v = eqF1.process(v);
+    v = eqF2.process(v);
+    v = eqF3.process(v);
+    out[i] = lpState.filter && lpState.hz > 0 ? lpState.filter.process(v) : v;
+  }
+  return out;
 }

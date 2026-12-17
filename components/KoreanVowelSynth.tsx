@@ -1346,7 +1346,7 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
     nodesRef.current = createVoiceChain();
 
     let idx = 0;
-    const getTtsEaseDuration = (ev: { type: 'syllable' | 'glide' | 'coda' | 'silence'; consonant?: Consonant | null; dur: number }) => {
+    const getTtsEaseDuration = (ev: { type: 'syllable' | 'glide' | 'coda' | 'silence'; consonant?: Consonant | null; jong?: string | null; dur: number }) => {
       const base = ev.dur;
       if (ev.type === 'silence' || ev.type === 'coda') return 0;
       let eased = Math.min(base, 220);

@@ -3,7 +3,7 @@ import { KOREAN_CODAS } from '../consonant/presets-ko.js';
 import { pitchShiftFormantPreservingPcm } from '../pitchShift.js';
 import { psolaSynthesize } from '../psola.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
-import type { BakedEntry } from './bake.js';
+import { indexBakedCvsForSequence, type BakedEntry } from './bake.js';
 import {
   consonantLengthFactor,
   consonantLevelDb,
@@ -13,7 +13,8 @@ import {
   type TandokuSettings,
 } from './build.js';
 import { ENGLISH_CONSONANTS, ENGLISH_VOWELS, type EnglishConsonant, type EnglishVowel } from './english.js';
-import { KOREAN_ONSET_LIST, KOREAN_VOWEL_FORMANTS, koreanVowelFields, type KoreanVowel } from './korean.js';
+import { JAPANESE_TANDOKU } from './japanese.js';
+import { KOREAN_ONSET_LIST, KOREAN_TANDOKU, KOREAN_VOWEL_FORMANTS, koreanVowelFields, type KoreanVowel } from './korean.js';
 import type { VoicebankLanguageId } from './languageAdapter.js';
 import { aWeightedOffsetDb } from './loudness.js';
 import { renderPhonemeSequence, type Phoneme } from './sequence.js';
@@ -332,6 +333,11 @@ export function renderTestPhrase(
   const materialNoises = toMaterialNoiseMap(prepared);
   const cLevelDb = consonantLevelDb(prepared, settings, settings.level);
   const cLevelByVowel = consonantLevelDbByVowel(prepared, settings, settings.level);
+  const bakedForSeq = language === 'ja'
+    ? indexBakedCvsForSequence(baked, JAPANESE_TANDOKU)
+    : language === 'ko'
+      ? indexBakedCvsForSequence(baked, KOREAN_TANDOKU)
+      : baked;
 
   const placed: Array<{ startSample: number; samples: Float32Array; perceivedDb: number | null }> = [];
   let beatCursorMs = 220; // Room for initial pre-utterance consonant
@@ -398,7 +404,7 @@ export function renderTestPhrase(
       consonantNoise: prepared.consonantNoise,
       consonantNoises: prepared.consonantNoises,
       consonantClips: prepared.consonantClips,
-      bakedCvs: baked,
+      bakedCvs: bakedForSeq,
       consonantSourceMode: settings.consonantSourceMode,
       consonantClipScale: consonantLengthFactor(settings, settings.level),
       materialNoise: prepared.materialNoise,

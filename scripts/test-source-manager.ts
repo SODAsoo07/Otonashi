@@ -15,7 +15,7 @@ import {
   buildKoreanCvvcVoicebankAsync,
   buildTandokuVoicebank,
   buildVcvVoicebank,
-  detectFundamentalPitch,
+  detectYinPitch,
   findConsonantPreset,
   hasCustomVowelSource,
   listCustomVowelSourceKeys,
@@ -138,8 +138,8 @@ async function main(): Promise<void> {
     const kiCupHz = spectrumFeatures(steadyOf(kiSingle), 44100).centroidHz;
     check(kiBrightHz > kiCupHz * 1.2, `custom i source changes き timbre (centroid ${kiCupHz.toFixed(0)} -> ${kiBrightHz.toFixed(0)} Hz)`);
 
-    const f0Ka = detectFundamentalPitch(steadyOf(kaMulti), 44100);
-    const f0Ki = detectFundamentalPitch(steadyOf(kiMulti), 44100);
+    const f0Ka = detectYinPitch(steadyOf(kaMulti), 44100);
+    const f0Ki = detectYinPitch(steadyOf(kiMulti), 44100);
     check(
       f0Ka !== null && Math.abs(f0Ka - settings.targetHz) / settings.targetHz < 0.03
       && f0Ki !== null && Math.abs(f0Ki - settings.targetHz) / settings.targetHz < 0.03,

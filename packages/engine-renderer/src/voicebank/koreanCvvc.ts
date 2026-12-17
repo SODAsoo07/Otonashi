@@ -6,7 +6,7 @@ import {
 } from './build.js';
 import { checkSeams, checkVoicebank, type CheckIssue, type SeamSample, type VoicebankCheck } from './check.js';
 import { cvvcLineOto, cvvcLinePhonemes, moraKoreanVowel, type CvvcLine, type CvvcOto } from './cvvc.js';
-import type { BakedEntry } from './bake.js';
+import { indexBakedCvsForSequence, type BakedEntry } from './bake.js';
 import { KOREAN_TANDOKU, KOREAN_ONSET_LIST, KOREAN_CODA_LIST, KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 import type { TandokuEntry } from './japanese.js';
 import { batchimOto, otoProblems, standaloneCvOto, type OtoEntry } from './oto.js';
@@ -202,9 +202,10 @@ export async function buildKoreanCvvcVoicebankAsync(
   const total = KOREAN_TANDOKU.length + reclist.length + 1 + (includeCc ? KOREAN_CODA_LIST.length : 0);
   const renderedCv = await renderSliced(KOREAN_TANDOKU, e => renderTandokuEntry(prepared, e, settings, baked[e.alias]), options, 0, total);
   if (!renderedCv) return null;
+  const bakedSeq = indexBakedCvsForSequence(baked, KOREAN_TANDOKU);
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
-      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, consonantClipScale: consonantLengthFactor(settings, settings.level), materialNoise: prepared.materialNoise,
+      vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, bakedCvs: bakedSeq, consonantSourceMode: settings.consonantSourceMode, consonantClipScale: consonantLengthFactor(settings, settings.level), materialNoise: prepared.materialNoise,
       level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),

@@ -98,8 +98,8 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
     languages: ['ja'],
     lineCount: vcvReclist().length,
     aliasCount: vcvRequiredAliases().length,
-    buildAsync: async ({ prepared, settings, options }) => {
-      const r = await buildVcvVoicebank(prepared, settings, options);
+    buildAsync: async ({ prepared, settings, baked, options }) => {
+      const r = await buildVcvVoicebank(prepared, settings, { ...options, baked });
       if (!r) return null;
       return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: r.filesAsync };
     },

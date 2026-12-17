@@ -1110,6 +1110,49 @@ console.log('slider 5 de-Klatt: adaptive pulses, HF air bypass, spectral tilt & 
     for (let i = 0; i < feats.length; i++) for (let j = i + 1; j < feats.length; j++) minDist = Math.min(minDist, spectrumDistance(feats[i], feats[j]));
     check(f2Contrast > 12 && minDist > 5, `step 5 maintains vowel clarity on ${label} source (い/う F2 +${f2Contrast.toFixed(1)} dB, closest vowel pair ${minDist.toFixed(1)})`);
   }
+
+  // 5. Existing voicebank expansion (dark u vowel slightly detuned by ~12 cents at level 2 & 5):
+  // must score high richness, inject ZERO synthetic glottal pulses (zero beating/double-voice),
+  // and shape smoothly via single-path EQ with zero parallel dry+wet phase-comb chorus.
+  const darkDetunedU: MonoSource = (() => {
+    const detunedF0 = f0 * Math.pow(2, -12 / 1200); // -12 cents (~1.8 Hz off targetHz, typical UTAU recording)
+    const x = new Float32Array(durSamples);
+    const maxH = Math.floor(6000 / detunedF0);
+    for (let i = 0; i < durSamples; i++) {
+      const t = i / sr;
+      let v = 0;
+      for (let h = 1; h <= maxH; h++) {
+        const hz = h * detunedF0;
+        // Realistic dark human /u/ spectral envelope: strong F1 (350 Hz), low F2 (1350 Hz), deep -36 dB valley at 1.8-3.5 kHz
+        const env = hz < 550 ? 1.0 : hz < 1500 ? 0.25 : 0.025;
+        v += (env / Math.pow(h, 0.35)) * Math.sin(2 * Math.PI * hz * t + h * 0.21);
+      }
+      x[i] = v * 0.25;
+    }
+    return { samples: x, sampleRate: sr };
+  })();
+  const st2: TandokuSettings = { ...settings, targetHz: f0, level: 2, material: 3 };
+  const pDarkU = prepareTandoku(darkDetunedU, undefined, st2);
+  const rDarkU = sourceFormantRichness(pDarkU.vowelSource);
+  check(rDarkU >= 0.70, `dark detuned human /u/ scores high vocal richness (${rDarkU.toFixed(2)})`);
+  const measureAmRippleDb = (x: Float32Array) => {
+    const hop = Math.round(sr * 0.025);
+    const dbs: number[] = [];
+    for (let i = 0; i + hop <= x.length; i += hop) {
+      let sq = 0;
+      for (let j = i; j < i + hop; j++) sq += x[j] * x[j];
+      dbs.push(10 * Math.log10(sq / hop + 1e-20));
+    }
+    return Math.max(...dbs) - Math.min(...dbs);
+  };
+  const darkU2 = vowelBodyOf(pDarkU, 'う', st2);
+  const darkU5 = vowelBodyOf(pDarkU, 'う', st5);
+  const ripple2 = measureAmRippleDb(darkU2);
+  const ripple5 = measureAmRippleDb(darkU5);
+  check(ripple2 < 1.2 && ripple5 < 1.2, `dark detuned /u/ has zero double-voice beating at level 2 (${ripple2.toFixed(2)} dB) & level 5 (${ripple5.toFixed(2)} dB)`);
+  const oddA2 = vowelBodyOf(pOdd, 'あ', st2);
+  const oddRatio2 = oddEvenRatioDb(oddA2);
+  check(oddRatio2 > 40, `single-path level 2 injects zero synthetic pulses (odd/even +${oddRatio2.toFixed(1)} dB)`);
 }
 
 console.log('Easy Mode automatic warning remediation (autoFix)');
