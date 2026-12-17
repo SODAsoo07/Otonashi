@@ -547,6 +547,40 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cellToken]);
 
+    /** Syncs an interactive tract/gender edit into `advTracks` when editing an easy-mode cell (flat tracks update whole-cell; multi-key tracks update at playhead). */
+    const syncCellTractFromLive = useCallback((tract: LiveTractState, gender: number) => {
+        if (cellEdit?.target !== 'cell' || isAdvPlaying) return;
+        const value: Record<string, number> = {
+            tongueX: tract.x,
+            tongueY: tract.y,
+            lips: tract.lips,
+            lipLen: tract.lipLen,
+            throat: tract.throat,
+            nasal: tract.nasal,
+            gender,
+        };
+        const t = playHeadPos;
+        setAdvTracks(prev => {
+            let changed = false;
+            const next = prev.map(tr => {
+                if (!(tr.id in value)) return tr;
+                const v = value[tr.id];
+                const isFlat = tr.points.length <= 2 && tr.points.every(p => Math.abs(p.v - tr.points[0].v) < 1e-4);
+                if (isFlat) {
+                    if (tr.points.length === 2 && Math.abs(tr.points[0].v - v) < 1e-5 && Math.abs(tr.points[1].v - v) < 1e-5) return tr;
+                    changed = true;
+                    return { ...tr, points: [{ t: 0, v }, { t: 1, v }] };
+                }
+                changed = true;
+                return {
+                    ...tr,
+                    points: [...tr.points.filter(p => Math.abs(p.t - t) > 0.005), { t, v }].sort((a, b) => a.t - b.t),
+                };
+            });
+            return changed ? next : prev;
+        });
+    }, [cellEdit, isAdvPlaying, playHeadPos]);
+
     // A bank vowel is one shape (a shape that moved over time would differ at every VC / VV join):
     // it is set with the articulators and presets, and the tracks follow it as flat lines.
     useEffect(() => {
@@ -631,7 +665,9 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
         // Shared with the easy-mode engine, whose vowels start from these shapes.
         const presets = TRACT_VOWEL_PRESETS;
         const p = presets[v];
-        setLiveTract({ ...liveTract, ...p });
+        const nextTract = { ...liveTract, ...p };
+        setLiveTract(nextTract);
+        syncCellTractFromLive(nextTract, manualGender);
         // During a cell / bank-vowel edit, a preset plays briefly through the easy-mode engine.
         if (cellEdit) {
             cellLiveRef.current.active = true;
@@ -1364,6 +1400,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                 else if (mode === 'lips') { n.lipLen = 1 - relX; n.lips = relY; }
                 else if (mode === 'nasal') { n.nasal = relY; }
                 updateLiveAudio(n.x, n.y, n.lips, n.throat, n.lipLen, n.nasal, manualPitch, manualGender);
+                syncCellTractFromLive(n, manualGender);
                 return n;
             });
         };
@@ -1374,7 +1411,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             stopLivePreview(); setControlMode(null); commitChange(`${mode} 조작`);
         };
         window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
-    }, [startLivePreview, stopLivePreview, updateLiveAudio, manualPitch, manualGender, commitChange]);
+    }, [startLivePreview, stopLivePreview, updateLiveAudio, syncCellTractFromLive, manualPitch, manualGender, commitChange]);
 
     /** Samples the timeline into the serializable render params (curves, segments) plus the audio it needs. */
     const buildTractRenderInput = useCallback((): { params: TractRenderParams; sources: TractRenderSources } | null => {
@@ -1729,7 +1766,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                                 {language === 'ko' ? '취소' : language === 'ja' ? 'キャンセル' : 'Cancel'}
                             </button>
                             <button data-testid="tract-cell-return" onClick={returnCell} className="rounded-lg bg-orange-600 px-2.5 py-1 text-xs font-black text-white">
-                                {language === 'ko' ? '간편 모드로 돌려보내기' : language === 'ja' ? '簡単モードに戻す' : 'Back to easy mode'}
+                                {language === 'ko' ? '저장하고 간편 모드로 돌아가기' : language === 'ja' ? '保存して簡単モードに戻る' : 'Save & return to easy mode'}
                             </button>
                         </div>
                     </div>
@@ -2043,10 +2080,10 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
                                     ? <p data-testid="tract-cell-duration" className="text-[10px] font-bold text-slate-500">{text.duration}: {advDuration.toFixed(2)} ({cellLockedHint})</p>
                                     : <ParamInput label={text.duration} value={advDuration} min={0.5} max={30} step={0.1} onChange={setAdvDuration} colorClass="text-slate-500" />}
                                     <ParamInput label={text.pitch} value={manualPitch} min={50} max={600} step={1} onChange={handleManualPitchChange} colorClass="text-amber-500" />
-                                    <ParamInput label={text.gender} value={manualGender} min={0.5} max={2.0} step={0.01} onChange={setManualGender} colorClass="text-pink-500" />
+                                    <ParamInput label={text.gender} value={manualGender} min={0.5} max={2.0} step={0.01} onChange={(v: number) => { setManualGender(v); syncCellTractFromLive(liveTract, v); }} colorClass="text-pink-500" />
                                     <div className="h-px bg-slate-200 my-1" />
                                     {[['lips', text.lips, 'text-pink-400'], ['lipLen', text.lipLen, 'text-pink-600'], ['throat', text.throat, 'text-purple-400'], ['nasal', text.nasal, 'text-orange-400']].map(([id, l, c]) => (
-                                        <ParamInput key={id} label={l} value={(liveTract as any)[id]} min={0} max={1} step={0.01} onChange={(v: number) => setLiveTract(p => ({ ...p, [id]: v }))} colorClass={c} />
+                                        <ParamInput key={id} label={l} value={(liveTract as any)[id]} min={0} max={1} step={0.01} onChange={(v: number) => { const next = { ...liveTract, [id]: v }; setLiveTract(next); syncCellTractFromLive(next, manualGender); }} colorClass={c} />
                                     ))}
                                 </div>
                             </div>

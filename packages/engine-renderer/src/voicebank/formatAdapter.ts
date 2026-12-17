@@ -120,8 +120,8 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
     languages: ['en'],
     lineCount: arpasingReclist().length,
     aliasCount: arpasingRequiredAliases().length,
-    buildAsync: async ({ prepared, settings, options }) => {
-      const r = await buildArpasingVoicebankAsync(prepared, settings, options);
+    buildAsync: async ({ prepared, settings, baked, options }) => {
+      const r = await buildArpasingVoicebankAsync(prepared, settings, { ...options, baked });
       if (!r) return null;
       return {
         check: r.check,

@@ -19,6 +19,7 @@ import {
   decodeOtoText,
   detectVoicebankLanguage,
   extractVoicebankSources,
+  flattenPitch,
   matchFilenameToConsonantKey,
   matchFilenameToVowelKey,
   otoCutoffEndMs,
@@ -32,6 +33,7 @@ import {
   prepareDirectConsonantClip,
   prepareTandoku,
   prepareTandokuAsync,
+  psolaSynthesize,
   renderTandokuEntry,
   renderTestPhrase,
   twinkleTestPhrase,
@@ -171,7 +173,14 @@ async function main(): Promise<void> {
   console.log('4. Japanese CV -> English ARPAsing in BOTH texture mode and clip mode');
   {
     const plan = planVoicebankExpansion(jaExtracted, 'en', 'arpasing');
-    check(!plan.canPreserveOriginalCv, 'cross-language expansion disables Preserve-CV mode automatically');
+    check(
+      plan.canPreserveOriginalCv
+      && plan.isCrossLanguageCvPreserve === true
+      && Object.keys(plan.bakedCv).length >= 50
+      && Boolean(plan.bakedCv['k aa'])
+      && Boolean(plan.bakedCv['s aa']),
+      `cross-language expansion maps ${Object.keys(plan.bakedCv).length} overlapping original CV syllables (e.g. か -> k aa, さ -> s aa)`,
+    );
     check(
       Object.keys(plan.mappedVowels).length === 16
       && plan.mappedVowels.er.derived === true
@@ -206,6 +215,23 @@ async function main(): Promise<void> {
     const thClip = renderTandokuEntry(pClip, ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'th aa')!, clipSt).samples;
     check(kTex.length !== kClip.length || kClip.some((v, i) => v !== kTex[i]), 'clip mode splices imported k consonant directly (distinct from texture mode)');
     check(thTex.length !== thClip.length || thClip.some((v, i) => v !== thTex[i]), 'derived English consonant (th <- s) works in both texture and clip modes while keeping original source identity');
+
+    // Step 0 Raw Direct mode (zero glottal pulse, zero TRANSITION_WET Klatt burst) + cross-language baked CV reuse
+    const rawSt: TandokuSettings = { ...DEFAULT_TANDOKU_SETTINGS, name: 'ja-to-en-raw', level: 0, material: 5, rawVowelDirect: true, consonantSourceMode: 'clip' };
+    const bankRawBaked = buildArpasingVoicebank(pClip, rawSt, undefined, plan.bakedCv);
+    check(bankRawBaked.check.errors === 0 && bankRawBaked.oto.length === 1279, `ja -> en ARPAsing (Step 0 Raw Direct + cross-lang baked CV): ${bankRawBaked.oto.length} aliases, ${bankRawBaked.check.errors} errors`);
+
+    // Diphthong ow click/pop regression check (attack->body and 2-source off-glide phase alignment, skipping cup's initial 25 ms strike click)
+    const owEntry = ENGLISH_PREVIEW_ENTRIES.find(e => e.alias === 'ow')!;
+    const owRendered = renderTandokuEntry(pClip, owEntry, rawSt);
+    const owVowel = owRendered.phonemes.find(ph => ph.kind === 'vowel')!;
+    const owBodyStart = Math.min(owRendered.samples.length - 1, owVowel.start + Math.round(0.025 * 44100));
+    let owMaxStep = 0;
+    for (let i = owBodyStart + 1; i < owRendered.samples.length; i++) {
+      owMaxStep = Math.max(owMaxStep, Math.abs(owRendered.samples[i] - owRendered.samples[i - 1]));
+    }
+    const owLoopMs = (pClip.vowelSources?.ow?.vowelSource.loop.length ?? 0) / 44.1;
+    check(owMaxStep < 0.04 && owLoopMs > 200, `diphthong ow renders smoothly with long loop (${owLoopMs.toFixed(0)} ms) and no seam pop (max step ${owMaxStep.toFixed(4)})`);
 
     const bankClip = buildArpasingVoicebank(pClip, clipSt);
     check(bankClip.check.errors === 0 && bankClip.oto.length === 1279, `ja -> en ARPAsing (clip mode): ${bankClip.oto.length} aliases, ${bankClip.check.errors} errors`);
@@ -357,6 +383,86 @@ async function main(): Promise<void> {
       Math.abs(sonorantF0 - 261.63) < 12,
       `voiced sonorant clip pitch-matches from 196 Hz to targetHz (${sonorantF0.toFixed(1)} Hz)`,
     );
+
+    // Cross-vowel octave-outlier folding: a 2x (523 Hz) mis-detected vowel among 261.6 Hz vowels folds back to 261.6 Hz
+    const mkTone = (hz: number): MonoSource => {
+      const len = Math.round(44100 * 0.45);
+      const buf = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        const t = i / 44100;
+        buf[i] = 0.25 * (Math.sin(2 * Math.PI * hz * t) + 0.5 * Math.sin(2 * Math.PI * 2 * hz * t));
+      }
+      return { samples: buf, sampleRate: 44100 };
+    };
+    const pFold = prepareTandoku(mkTone(261.63), undefined, { ...DEFAULT_TANDOKU_SETTINGS, targetHz: 261.63 }, {
+      a: mkTone(261.63),
+      i: mkTone(523.26), // 2x octave outlier
+      u: mkTone(261.63),
+      e: mkTone(261.63),
+    });
+    const foldedI = pFold.vowelSources?.i?.detectedF0 ?? 0;
+    check(
+      Math.abs(foldedI - 261.63) < 8,
+      `cross-vowel octave outlier (523.3 Hz) folds back to bank median octave (${foldedI.toFixed(1)} Hz)`,
+    );
+
+    // Step 0 rawVowelDirect removes synthetic glottal pulse from voiced consonants/batchim
+    const bRaw = renderTandokuEntry(pKoClip, batchimN, { ...DEFAULT_TANDOKU_SETTINGS, level: 0, material: 5, rawVowelDirect: true });
+    const bStd = renderTandokuEntry(pKoClip, batchimN, { ...DEFAULT_TANDOKU_SETTINGS, level: 0, material: 5 });
+    const diffBatchim = bRaw.samples.some((v, i) => Math.abs(v - (bStd.samples[i] ?? 0)) > 0.01);
+    check(diffBatchim, 'Step 0 rawVowelDirect removes synthetic glottal pulses from voiced consonants & batchim');
+
+    // Trembling-vowel regression guards:
+    // (1) flattenPitch never false-triggers on steady vowels with strong 2nd/3rd harmonics
+    {
+      const n = Math.round(44100 * 0.5);
+      const strongH3 = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = i / 44100;
+        strongH3[i] = 0.08 * Math.sin(2 * Math.PI * 147 * t) + 0.14 * Math.sin(2 * Math.PI * 294 * t) + 0.32 * Math.sin(2 * Math.PI * 441 * t);
+      }
+      const fl = flattenPitch(strongH3, 44100, 147);
+      check(!fl.applied, `flattenPitch leaves steady strong-H3 vowel untouched (applied=${fl.applied}, spread=${fl.spreadBefore?.toFixed(1)}c)`);
+    }
+
+    // (2) TD-PSOLA sub-sample anchor tracking eliminates cumulative phase-drift tremolo on +7 st sustain
+    {
+      const n = Math.round(44100 * 0.45);
+      const steady330 = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = i / 44100;
+        steady330[i] = 0.22 * (Math.sin(2 * Math.PI * 330 * t) + 0.7 * Math.sin(2 * Math.PI * 660 * t + 0.4) + 0.5 * Math.sin(2 * Math.PI * 990 * t + 0.8));
+      }
+      const out = psolaSynthesize(steady330, 44100, 330, Math.round(44100 * 0.7), () => 330 * Math.pow(2, 7 / 12));
+      check(out !== null, 'psolaSynthesize succeeds on 330 Hz harmonic vowel');
+      if (out) {
+        const hop = Math.round(44100 * 0.02);
+        const rmsDb: number[] = [];
+        for (let i = Math.round(44100 * 0.04); i + hop < out.length - Math.round(44100 * 0.04); i += hop) {
+          let sq = 0;
+          for (let j = 0; j < hop; j++) sq += out[i + j] * out[i + j];
+          rmsDb.push(10 * Math.log10(sq / hop + 1e-18));
+        }
+        const span = Math.max(...rmsDb) - Math.min(...rmsDb);
+        check(span < 1.2, `psolaSynthesize +7 st steady sustain has no phase-drift tremolo (AM span=${span.toFixed(2)} dB < 1.2 dB)`);
+      }
+    }
+
+    // (3) VCV multi-mora WAV slicing respects next oto entry offset (never bleeds into adjacent vowels)
+    {
+      const vcvWav = new Float32Array(Math.round(44100 * 0.9));
+      for (let i = 0; i < vcvWav.length; i++) vcvWav[i] = 0.25 * Math.sin((2 * Math.PI * 261.63 * i) / 44100);
+      const vcvExt = extractVoicebankSources({
+        otoEntries: [
+          { filename: 'aiu.wav', alias: '- あ', offsetMs: 10, consonantMs: 50, cutoffMs: -200, preutterMs: 20, overlapMs: 5, folder: '' },
+          { filename: 'aiu.wav', alias: 'a い', offsetMs: 220, consonantMs: 60, cutoffMs: -260, preutterMs: 40, overlapMs: 15, folder: '' },
+        ],
+        wavs: { 'aiu.wav': { samples: vcvWav, sampleRate: 44100 } },
+        sourceLanguage: 'ja',
+      });
+      const aLenMs = ((vcvExt.vowels.a?.samples.length ?? 0) / 44100) * 1000;
+      check(aLenMs > 120 && aLenMs <= 215, `VCV multi-mora vowel slice respects next entry boundary (len=${aLenMs.toFixed(0)} ms)`);
+    }
   }
 
   if (failures > 0) {

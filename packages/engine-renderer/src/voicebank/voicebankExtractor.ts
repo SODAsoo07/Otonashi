@@ -98,7 +98,12 @@ const rmsOf = (x: Float32Array): number => {
   return Math.sqrt(s / Math.max(1, x.length));
 };
 
-function sliceVowelFromOto(pcm: Float32Array, entry: ParsedOtoEntry, isBareVowel: boolean): ExtractedAudioSegment | null {
+function sliceVowelFromOto(
+  pcm: Float32Array,
+  entry: ParsedOtoEntry,
+  isBareVowel: boolean,
+  nextEntryOffsetMs?: number | null,
+): ExtractedAudioSegment | null {
   const sr = UTAU_SAMPLE_RATE;
   const fileMs = (pcm.length / sr) * 1000;
   const cutEndMs = otoCutoffEndMs(entry, fileMs);
@@ -106,15 +111,24 @@ function sliceVowelFromOto(pcm: Float32Array, entry: ParsedOtoEntry, isBareVowel
     ? Math.max(0, entry.offsetMs)
     : Math.max(entry.offsetMs + entry.consonantMs, entry.offsetMs + entry.preutterMs + 15);
 
-  // Use the full stretch up to the oto cutoff; if the oto cutoff leaves a very short vowel (< 280 ms)
-  // while the WAV itself still rings cleanly past cutoff, extend up to the WAV's audible end (capped +1.2 s)
-  // so imported vowel loops aren't needlessly truncated into buzzy 80-120 ms snippets.
-  let endMs = cutEndMs;
-  if (endMs - startMs < 280) {
-    const fullAnalysis = analyzeSource(pcm, sr, { skipPitch: true });
-    const audibleEndMs = (fullAnalysis.end / sr) * 1000;
-    if (audibleEndMs > endMs + 20) {
-      endMs = Math.min(audibleEndMs, startMs + 1200);
+  // Respect the oto cutoff, and NEVER cross into a following oto entry in the same WAV (VCV/multi-mora).
+  // Only extend past cutoff on single-entry files when the oto span is genuinely too short (< 180 ms),
+  // stopping as soon as RMS drops > 6 dB below the pre-cutoff body so fading/wobbly tails are excluded.
+  let endMs = nextEntryOffsetMs != null ? Math.min(cutEndMs, Math.max(startMs + 80, nextEntryOffsetMs - 10)) : cutEndMs;
+  if (nextEntryOffsetMs == null && endMs - startMs < 180) {
+    const hop = Math.round(0.01 * sr);
+    const sStart = Math.max(0, Math.min(pcm.length, Math.round((startMs / 1000) * sr)));
+    const sCut = Math.max(sStart + hop, Math.min(pcm.length, Math.round((endMs / 1000) * sr)));
+    const refRms = rmsOf(pcm.subarray(sStart, sCut));
+    if (refRms > 1e-5) {
+      const floor = refRms * Math.pow(10, -6 / 20);
+      const maxS = Math.min(pcm.length, Math.round(((startMs + 500) / 1000) * sr));
+      let sExt = sCut;
+      while (sExt + hop <= maxS) {
+        if (rmsOf(pcm.subarray(sExt, sExt + hop)) < floor) break;
+        sExt += hop;
+      }
+      if (sExt > sCut) endMs = (sExt / sr) * 1000;
     }
   }
   const s0 = Math.max(0, Math.min(pcm.length, Math.round((startMs / 1000) * sr)));
@@ -434,6 +448,25 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
   const vowelRmsDb = options.vowelRmsDb ?? DEFAULT_TANDOKU_SETTINGS.vowelRmsDb;
   const clean = (a: string) => stripAliasAffixes(a, options.stripPrefixes, options.stripSuffixes);
 
+  // Per-WAV sorted oto offsets so `sliceVowelFromOto` never crosses into a following phoneme in multi-mora WAVs.
+  const offsetsByFile = new Map<string, number[]>();
+  for (const oto of entries) {
+    const key = normPath(oto.folder ? `${oto.folder}/${oto.filename}` : oto.filename);
+    let arr = offsetsByFile.get(key);
+    if (!arr) offsetsByFile.set(key, (arr = []));
+    arr.push(oto.offsetMs);
+  }
+  for (const arr of offsetsByFile.values()) arr.sort((a, b) => a - b);
+  const nextOffsetFor = (oto: ParsedOtoEntry): number | null => {
+    const key = normPath(oto.folder ? `${oto.folder}/${oto.filename}` : oto.filename);
+    const arr = offsetsByFile.get(key);
+    if (!arr || arr.length <= 1) return null;
+    for (const off of arr) {
+      if (off > oto.offsetMs + 30) return off;
+    }
+    return null;
+  };
+
   const vowels: Record<string, ExtractedAudioSegment> = {};
   const consonants: Record<string, ExtractedAudioSegment> = {};
   const bakedCv: Record<string, ExtractedBakedCv> = {};
@@ -462,13 +495,13 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     // Extract pure vowels first (あ い う え お), fallback to CV vowel bodies
     for (const c of bareCandidates) {
       if (!c.tandoku.consonant && c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true, nextOffsetFor(c.oto));
         if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
       }
     }
     for (const c of bareCandidates) {
       if (c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false, nextOffsetFor(c.oto));
         if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
       }
     }
@@ -517,13 +550,13 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     // Extract 7 Korean monophthongs
     for (const c of candidates) {
       if (!c.tandoku.consonantSpec && !c.tandoku.coda && !c.tandoku.glide && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true, nextOffsetFor(c.oto));
         if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
       }
     }
     for (const c of candidates) {
       if (!c.tandoku.coda && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false);
+        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false, nextOffsetFor(c.oto));
         if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
       }
     }
@@ -559,10 +592,10 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       const a = clean(oto.alias).toLowerCase();
       const parts = a.split(/\s+/).filter(Boolean);
       if (parts.length === 1 && vSet.has(parts[0]) && !vowels[parts[0]]) {
-        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true, nextOffsetFor(oto));
         if (seg) vowels[parts[0]] = { ...seg, key: parts[0] };
       } else if (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]) && !vowels[parts[1]]) {
-        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true);
+        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true, nextOffsetFor(oto));
         if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
       }
     }
@@ -572,7 +605,7 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
       if (parts.length === 2 && cSet.has(parts[0]) && vSet.has(parts[1])) {
         if (!vowels[parts[1]]) {
-          const seg = sliceVowelFromOto(pcm44Of(wav), oto, false);
+          const seg = sliceVowelFromOto(pcm44Of(wav), oto, false, nextOffsetFor(oto));
           if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
         }
         if (!consonants[parts[0]]) {

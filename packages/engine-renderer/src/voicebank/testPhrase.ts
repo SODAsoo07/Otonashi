@@ -1,7 +1,9 @@
 import { findConsonantPreset } from '../consonant/presets.js';
 import { KOREAN_CODAS } from '../consonant/presets-ko.js';
 import { pitchShiftFormantPreservingPcm } from '../pitchShift.js';
+import { psolaSynthesize } from '../psola.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
+import type { BakedEntry } from './bake.js';
 import {
   consonantLengthFactor,
   consonantLevelDb,
@@ -16,7 +18,7 @@ import type { VoicebankLanguageId } from './languageAdapter.js';
 import { aWeightedOffsetDb } from './loudness.js';
 import { renderPhonemeSequence, type Phoneme } from './sequence.js';
 import { toMaterialNoiseMap } from './sourceManager.js';
-import type { PreparedVowelSource } from './vowel.js';
+import { extendLoop, trimToSeamlessLoop, type PreparedVowelSource } from './vowel.js';
 
 /**
  * Built-in singing quality preview: renders one phrase of "Twinkle, Twinkle, Little Star"
@@ -225,17 +227,72 @@ export function twinkleTestPhrase(language: VoicebankLanguageId, settings: Tando
  * Shifts a PreparedVowelSource by `semitones` while preserving its length AND spectral envelope
  * (formants / inanimate object timbre) so higher/lower melody notes keep a consistent voice color.
  */
-function shiftVowelSource(src: PreparedVowelSource, semitones: number): PreparedVowelSource {
-  if (semitones === 0) return src;
-  const ratio = Math.pow(2, semitones / 12);
+/**
+ * UTAU-style vowel resampler for singing preview:
+ * - Primary path: TD-PSOLA (`psolaSynthesize`) places un-resampled 2-period Hann grains from
+ *   `src.loop` along a continuous pitch curve (natural 48 ms S-curve portamento from the previous
+ *   note into the target note, zero vibrato) using seamless ping-pong mark traversal.
+ *   Because grain waveforms are never resampled, formants stay anchored even at +9 semitones.
+ * - Fallback (unpitched noise / very short sources): formant-preserving STFT pitch shift with
+ *   25 ms periodic padding + phase-locked loop trimming.
+ */
+function synthesizeUtauVowelSource(
+  src: PreparedVowelSource,
+  semitones: number,
+  prevSemitones: number | null,
+  targetDurationMs: number,
+): PreparedVowelSource {
   const sr = src.sampleRate;
+  const ratio = Math.pow(2, semitones / 12);
+  const targetF0 = src.f0 * ratio;
+  const hasPortamento = prevSemitones !== null && prevSemitones !== semitones;
+  const prevF0 = hasPortamento ? src.f0 * Math.pow(2, prevSemitones / 12) : targetF0;
+
+  // When no pitch shift and no portamento are needed, keep the prepared vowel source untouched.
+  if (semitones === 0 && !hasPortamento) return src;
+
+  const outLen = Math.max(src.loop.length, Math.round(((targetDurationMs + 140) / 1000) * sr));
+  const portSamples = hasPortamento ? Math.min(Math.round(sr * 0.048), Math.floor(outLen * 0.22)) : 0;
+
+  const targetF0At = (i: number): number => {
+    if (portSamples <= 0 || i >= portSamples) return targetF0;
+    const p = i / portSamples;
+    const ease = 0.5 * (1 - Math.cos(Math.PI * p));
+    return prevF0 + (targetF0 - prevF0) * ease;
+  };
+
+  // Primary UTAU TD-PSOLA path on the steady vowel body (`src.loop`).
+  const psolaBody = psolaSynthesize(src.loop, sr, src.f0, outLen, targetF0At);
+  if (psolaBody) {
+    // Keep Fixed attack unshifted (UTAU consonant/onset region stays untouched) or lightly matched if very long.
+    return {
+      sampleRate: sr,
+      loop: psolaBody,
+      attack: src.attack,
+      tail: psolaBody,
+      f0: targetF0,
+    };
+  }
+
+  // Fallback for unpitched / noisy sources where pitch marks cannot be locked.
   const shift = (x: Float32Array) => (x.length >= 64 ? pitchShiftFormantPreservingPcm(x, sr, ratio, src.f0) : x.slice());
+  let shiftedLoop: Float32Array;
+  if (src.loop.length >= 128) {
+    const pad = Math.min(Math.round(sr * 0.025), Math.floor(src.loop.length / 2));
+    const extended = extendLoop(src.loop, src.loop.length + pad * 2, sr);
+    const shiftedExt = pitchShiftFormantPreservingPcm(extended, sr, ratio, src.f0);
+    const cropped = shiftedExt.subarray(pad, pad + src.loop.length);
+    shiftedLoop = trimToSeamlessLoop(cropped, sr, targetF0, true);
+  } else {
+    shiftedLoop = shift(src.loop);
+  }
+
   return {
     sampleRate: sr,
-    loop: shift(src.loop),
-    attack: shift(src.attack),
+    loop: shiftedLoop,
+    attack: src.attack,
     tail: shift(src.tail),
-    f0: src.f0 * ratio,
+    f0: targetF0,
   };
 }
 
@@ -247,20 +304,27 @@ export function renderTestPhrase(
   prepared: PreparedTandoku,
   settings: TandokuSettings,
   language: VoicebankLanguageId,
+  baked?: Record<string, BakedEntry>,
 ): RenderedTestPhrase {
   const sr = UTAU_SAMPLE_RATE;
   const spec = twinkleTestPhrase(language, settings);
 
-  // Cache shifted vowel sources per (PreparedVowelSource, semitones) so only the 6 melody pitches are computed once.
-  const shiftCache = new Map<PreparedVowelSource, Map<number, PreparedVowelSource>>();
-  const getShifted = (src: PreparedVowelSource, semi: number): PreparedVowelSource => {
-    if (semi === 0) return src;
+  // Cache TD-PSOLA synthesized vowel sources per (PreparedVowelSource, semitones, prevSemitones, durationBucket).
+  const shiftCache = new Map<PreparedVowelSource, Map<string, PreparedVowelSource>>();
+  const getShifted = (
+    src: PreparedVowelSource,
+    semi: number,
+    prevSemi: number | null,
+    durMs: number,
+  ): PreparedVowelSource => {
+    const durBucket = Math.ceil(durMs / 120) * 120;
+    const key = `${semi}:${prevSemi ?? 'none'}:${durBucket}`;
     let inner = shiftCache.get(src);
     if (!inner) shiftCache.set(src, (inner = new Map()));
-    let hit = inner.get(semi);
+    let hit = inner.get(key);
     if (!hit) {
-      hit = shiftVowelSource(src, semi);
-      inner.set(semi, hit);
+      hit = synthesizeUtauVowelSource(src, semi, prevSemi, durBucket);
+      inner.set(key, hit);
     }
     return hit;
   };
@@ -272,13 +336,17 @@ export function renderTestPhrase(
   const placed: Array<{ startSample: number; samples: Float32Array; perceivedDb: number | null }> = [];
   let beatCursorMs = 220; // Room for initial pre-utterance consonant
 
-  // Center the 9-semitone melody span (-4..+5 st) around the bank's base pitch (targetHz) so pitch
-  // excursion stays within a natural musical +-5 semitones instead of stretching +9 st upward.
-  const MELODY_CENTER_OFFSET = -4;
+  // Start the tonic right on the bank's own `targetHz` (0..+9 st) so the singing preview never
+  // drops below the voicebank's recording pitch (formant-preserving shift keeps high notes natural).
+  const MELODY_CENTER_OFFSET = 0;
 
   spec.notes.forEach((note, idx) => {
     const noteSemitones = note.semitones + MELODY_CENTER_OFFSET;
-    // Only pitch-shift the specific vowel source(s) actually sung by this note (avoids shifting unused vowels).
+    // Natural UTAU portamento connects adjacent notes within each half-phrase (skip across the mid-phrase breath at beat 7->8).
+    const isPhraseBreak = idx === 0 || idx === 7;
+    const prevSemitones = isPhraseBreak ? null : (spec.notes[idx - 1].semitones + MELODY_CENTER_OFFSET);
+    const noteDurMs = note.beats * BEAT_MS;
+    // Only synthesize the specific vowel source(s) actually sung by this note.
     const usedVowelKeys = new Set<string>();
     const DIPHTHONG_OFF: Record<string, string> = { ay: 'iy', aw: 'uw', oy: 'iy', ey: 'iy', ow: 'uw' };
     for (const ph of note.phonemes) {
@@ -299,7 +367,7 @@ export function renderTestPhrase(
       for (const k of usedVowelKeys) {
         const entry = prepared.vowelSources[k];
         if (entry) {
-          const shifted = getShifted(entry.vowelSource, noteSemitones);
+          const shifted = getShifted(entry.vowelSource, noteSemitones, prevSemitones, noteDurMs);
           (vowelSources ??= {})[k] = shifted;
           if (!firstDedicated) firstDedicated = shifted;
         }
@@ -320,7 +388,7 @@ export function renderTestPhrase(
     }
 
     const baseSrc = needsDefault || !firstDedicated
-      ? getShifted(prepared.vowelSource, noteSemitones)
+      ? getShifted(prepared.vowelSource, noteSemitones, prevSemitones, noteDurMs)
       : firstDedicated;
 
     const r = renderPhonemeSequence(note.phonemes, {
@@ -330,11 +398,14 @@ export function renderTestPhrase(
       consonantNoise: prepared.consonantNoise,
       consonantNoises: prepared.consonantNoises,
       consonantClips: prepared.consonantClips,
+      bakedCvs: baked,
       consonantSourceMode: settings.consonantSourceMode,
       consonantClipScale: consonantLengthFactor(settings, settings.level),
       materialNoise: prepared.materialNoise,
       level: settings.level,
       material: settings.material,
+      rawVowelDirect: settings.rawVowelDirect,
+      fixedLoopStart: true,
       vowelRmsDb: settings.vowelRmsDb,
       vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts,
@@ -378,8 +449,9 @@ export function renderTestPhrase(
     }
   }
 
-  // Trim any overlap where a previous note's tail runs deep into the next note (keep a clean 20 ms crossfade).
-  const xfade = Math.round(0.02 * sr);
+  // UTAU-style note overlap crossfade: smoothly cosine-fade each note's tail across a 30 ms overlap
+  // into the next note's onset (similar to oto.ini overlap) so syllables connect without abrupt cuts.
+  const xfade = Math.round(0.03 * sr);
   for (let i = 0; i + 1 < placed.length; i++) {
     const cur = placed[i];
     const next = placed[i + 1];
@@ -390,7 +462,8 @@ export function renderTestPhrase(
       const trimmed = cur.samples.slice(0, keep);
       const fadeLen = Math.min(xfade, trimmed.length);
       for (let j = 0; j < fadeLen; j++) {
-        trimmed[trimmed.length - 1 - j] *= j / fadeLen;
+        const p = j / Math.max(1, fadeLen);
+        trimmed[trimmed.length - 1 - j] *= Math.sin((p * Math.PI) / 2);
       }
       cur.samples = trimmed;
     }

@@ -9,6 +9,7 @@ export * from './noise.js';
 export * from './oscillator.js';
 export * from './pitch.js';
 export * from './pitchShift.js';
+export * from './psola.js';
 export * from './random.js';
 export * from './tract.js';
 export * from './utauPcm.js';

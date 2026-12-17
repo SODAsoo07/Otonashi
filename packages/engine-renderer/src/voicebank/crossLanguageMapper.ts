@@ -1,7 +1,8 @@
 import type { VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
-import { ENGLISH_VOWELS, type EnglishVowel } from './english.js';
-import { KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
+import { ENGLISH_PREVIEW_ENTRIES, ENGLISH_VOWELS, type EnglishVowel } from './english.js';
+import { JAPANESE_TANDOKU } from './japanese.js';
+import { KOREAN_TANDOKU, KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 import { getLanguageAdapter, type EasyFormatId, type VoicebankLanguageId } from './languageAdapter.js';
 import {
   deriveConsonantPcm,
@@ -38,8 +39,10 @@ export interface VoicebankExpansionPlan {
   mappedConsonants: Record<string, MappedPhoneme>;
   /** Target consonants with no source match (synthesized cleanly from material + Klatt presets). */
   synthesizedConsonants: string[];
-  /** Whether "Preserve Original CV mode" (Bake) is available for this source -> target pair. */
+  /** Whether "Preserve Original CV mode" (Bake) is available for this source -> target pair (same-language or cross-language overlap). */
   canPreserveOriginalCv: boolean;
+  /** True when overlapping CVs are projected across languages (e.g. ja か -> en k aa / ko 가). */
+  isCrossLanguageCvPreserve?: boolean;
   bakedCv: Record<string, ExtractedBakedCv>;
   suggestedTargetHz: number | null;
 }
@@ -379,10 +382,71 @@ export function planVoicebankExpansion(
     else synthesizedConsonants.push(c.key);
   }
 
-  const canPreserveOriginalCv =
-    srcLang === targetLanguage
-    && (resolvedFormat === 'cvvc' || resolvedFormat === 'ko-cvvc')
-    && (Object.keys(extracted.bakedCv).length > 0 || (extracted.availableBakedCvCount ?? 0) > 0);
+  // Build overlapping CV preservation map (same-language verbatim, or cross-language overlapping CV syllables).
+  let mappedBakedCv: Record<string, ExtractedBakedCv> = {};
+  if (srcLang === targetLanguage) {
+    mappedBakedCv = extracted.bakedCv;
+  } else if (Object.keys(extracted.bakedCv).length > 0) {
+    const srcIndex = new Map<string, ExtractedBakedCv>();
+    if (srcLang === 'ja') {
+      for (const e of JAPANESE_TANDOKU) {
+        if (!e.vowel || !extracted.bakedCv[e.alias]) continue;
+        const key = `${e.consonant ?? ''}::${e.vowel}`;
+        if (!srcIndex.has(key)) srcIndex.set(key, extracted.bakedCv[e.alias]);
+      }
+    } else if (srcLang === 'ko') {
+      for (const e of KOREAN_TANDOKU) {
+        if (e.coda || e.glide || !e.korean || !extracted.bakedCv[e.alias]) continue;
+        const cKey = e.consonantSpec?.id ?? '';
+        const key = `${cKey}::${e.korean}`;
+        if (!srcIndex.has(key)) srcIndex.set(key, extracted.bakedCv[e.alias]);
+      }
+    } else {
+      for (const e of ENGLISH_PREVIEW_ENTRIES) {
+        if (e.offGlide || !e.vowelKey || !extracted.bakedCv[e.alias]) continue;
+        const key = `${e.consonant ?? ''}::${e.vowelKey}`;
+        if (!srcIndex.has(key)) srcIndex.set(key, extracted.bakedCv[e.alias]);
+      }
+    }
+
+    const matchTargetEntry = (alias: string, targetC: string | null, targetV: string | null) => {
+      if (!targetV) return;
+      const vMap = mappedVowels[targetV];
+      if (!vMap || !vMap.direct) return;
+      let srcC = '';
+      if (targetC) {
+        const cMap = mappedConsonants[targetC];
+        if (!cMap || !cMap.direct) return;
+        srcC = cMap.sourceKey;
+      }
+      const hit = srcIndex.get(`${srcC}::${vMap.sourceKey}`);
+      if (hit) {
+        mappedBakedCv[alias] = { ...hit, alias };
+      }
+    };
+
+    if (targetLanguage === 'ja') {
+      for (const e of JAPANESE_TANDOKU) {
+        if (!e.vowel) continue;
+        matchTargetEntry(e.alias, e.consonant ?? null, e.vowel);
+      }
+    } else if (targetLanguage === 'ko') {
+      for (const e of KOREAN_TANDOKU) {
+        if (e.coda || e.glide || !e.korean) continue;
+        matchTargetEntry(e.alias, e.consonantSpec?.id ?? null, e.korean);
+      }
+    } else {
+      for (const e of ENGLISH_PREVIEW_ENTRIES) {
+        if (e.offGlide || !e.vowelKey) continue;
+        matchTargetEntry(e.alias, e.consonant ?? null, e.vowelKey);
+      }
+    }
+  }
+
+  const hasAvailableCv =
+    Object.keys(mappedBakedCv).length > 0
+    || (Object.keys(extracted.bakedCv).length === 0 && (extracted.availableBakedCvCount ?? 0) > 0);
+  const canPreserveOriginalCv = hasAvailableCv;
 
   return {
     sourceLanguage: srcLang,
@@ -393,7 +457,8 @@ export function planVoicebankExpansion(
     mappedConsonants,
     synthesizedConsonants,
     canPreserveOriginalCv,
-    bakedCv: canPreserveOriginalCv ? extracted.bakedCv : {},
+    isCrossLanguageCvPreserve: srcLang !== targetLanguage && canPreserveOriginalCv,
+    bakedCv: canPreserveOriginalCv ? mappedBakedCv : {},
     suggestedTargetHz: extracted.medianF0 ? Math.round(extracted.medianF0 * 100) / 100 : null,
   };
 }

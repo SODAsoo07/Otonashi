@@ -52,8 +52,14 @@ export function analyzeSource(
   while (last > first && rms[last] <= floor) last--;
   first = Math.max(0, first);
 
+  // End of the attack: stop as soon as the signal reaches a sustained plateau (>= 70% of maxRms
+  // and stops rising) or hits 90% of maxRms. This prevents a flat UTAU vowel whose loudest frame
+  // happens near the end from treating the entire steady body as "attack" and leaving a tiny loop.
   let attackFrame = first;
-  while (attackFrame < last && rms[attackFrame] < maxRms * 0.9) attackFrame++;
+  while (attackFrame < last && rms[attackFrame] < maxRms * 0.9) {
+    if (rms[attackFrame] >= maxRms * 0.7 && rms[attackFrame + 1] <= rms[attackFrame] * 1.03) break;
+    attackFrame++;
+  }
 
   // Steady stretch: longest run whose level stays within 6 dB of the median, searched from 30 ms
   // after the attack peak so the transient itself is never looped into a vowel.
@@ -81,10 +87,12 @@ export function analyzeSource(
     bestStart = searchFrom;
     bestLen = Math.max(1, last - searchFrom + 1);
   }
-  // If the strict +-6 dB window is too short (< 220 ms) on a decaying clip (common in imported UTAU vowels),
-  // widen the lower bound to -9 dB (which flattenEnvelope easily evens out) to avoid ultra-short buzzy loops.
+  // If an already-sustained clip (>= 80 ms) has a short strict +-6 dB window (< 220 ms) due to gentle decay
+  // (common in imported UTAU vowels), widen the lower bound to -9 dB (which flattenEnvelope easily evens out)
+  // to avoid ultra-short buzzy loops without turning truly unsustained percussive clips into "sustained".
+  const minSustainedFrames = Math.round(80 / FRAME_MS);
   const minPreferredFrames = Math.round(220 / FRAME_MS);
-  if (bestLen < minPreferredFrames && last - searchFrom + 1 > bestLen) {
+  if (bestLen >= minSustainedFrames && bestLen < minPreferredFrames && last - searchFrom + 1 > bestLen) {
     const wideLo = median * Math.pow(10, -9 / 20);
     let wStart = bestStart;
     let wLen = bestLen;

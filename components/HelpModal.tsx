@@ -13,6 +13,16 @@ const HELP_TEXT = {
     introTitle: 'OTONASHI는 웹 기반 보컬 신디사이저이자 성도 시뮬레이터입니다.',
     introBody: '사람 목소리, 신디사이저, 노이즈 같은 다양한 소스에 발음과 공명을 부여해 새로운 음색을 만드는 도구입니다.',
     sections: {
+      easy: {
+        title: '간편 모드',
+        items: [
+          '소리 하나로 바로 음원 만들기: 모음 소스(필수)와 자음 소스(선택)를 넣으면 일본어(단독음·CVVC·연속음), 한국어(단독음·CVVC), 영어(ARPAsing) UTAU 음원 ZIP을 자동으로 생성합니다.',
+          '모음·자음별 개별 소스 & 구간 지정: 「모음별 개별 소스」와 「자음별 개별 소스」에서 음소마다 다른 WAV를 지정할 수 있습니다. 파일명 일괄 매핑, OTO + WAV 자·모음 자동 분할, 가위 아이콘의 파형 구간 수동 선택, 모음 원본 음고 일괄 설정을 지원합니다.',
+          '기존 UTAU 음원 불러와 확장: 완성된 UTAU 음원(ZIP 또는 폴더)을 불러와 다른 형식이나 다른 언어(예: 일본어 CV → 한국어 CVVC / 영어 ARPAsing)로 확장할 수 있습니다. 없는 자·모음은 원본 음색을 살려 자동 변형하고, 「원본 CV 보존 모드」를 켜면 같은 언어는 물론 다른 언어에서도 겹치는 CV 음절의 원본 어택과 전이를 그대로 재사용합니다.',
+          '개성 ↔ 발음 명료도 밸런스 (0~5단계): 0단계(원본 직통)는 인공 성대 펄스·Klatt 합성 없이 원본 음원 파형을 그대로 출력하며, 1~5단계로 갈수록 무타우 개성에서 또렷한 발음 명료도 쪽으로 조절됩니다. 자음 적용 방식(「질감 재사용」 / 「원본 클립 접합」)도 언제든 바꿔 비교할 수 있습니다.',
+          '세부 편집 & 미리듣기: 「테스트 노래 미리부르기」(반짝반짝 작은 별)로 멜로디 연결을 바로 확인할 수 있습니다. 특정 칸이나 음원 전체 모음을 성도 탭(그래픽 드래그 지원)·고급 자음 편집기·스튜디오(굽기)로 열어 수정한 뒤 「저장하고 간편 모드로 돌아가기」로 반영합니다.',
+        ],
+      },
       studio: {
         title: '스튜디오',
         items: [
@@ -27,7 +37,7 @@ const HELP_TEXT = {
         items: [
           '구조 모드: 자음을 세그먼트(폐쇄·버스트·마찰·기식·유성)로 만듭니다. 간편 모드와 같은 엔진입니다. 자음과 뒤 모음을 고르고 세그먼트마다 길이·레벨·필터·포먼트를 정하며, 파형 위 경계선을 끌어 타이밍을 바꿀 수 있습니다.',
           '녹음에서 맞추기: 단독음 녹음(か.wav 등)을 측정해 자음 값을 맞춥니다. 원래 녹음과 생성한 자음을 들어 비교한 뒤 적용하며, 보관함의 녹음으로 모든 자음을 한 번에 맞출 수도 있습니다. 수정한 자음은 프리셋 팩으로 내보내고 불러옵니다.',
-          '간편 모드에서 칸의 자음 편집을 누르면 이 화면이 열리고, "간편 모드로 돌려보내기"로 그 칸에 반영합니다.',
+          '간편 모드에서 칸의 자음 편집을 누르면 이 화면이 열리고, "저장하고 간편 모드로 돌아가기"로 그 칸에 반영합니다.',
           '클래식 모드: 노이즈, 필터, ADSR, 버스트 트랜지언트를 조합해 S, Sh, T, K, P 같은 자음을 합성합니다. 파일 소스도 섞을 수 있습니다.',
         ],
       },
@@ -48,7 +58,7 @@ const HELP_TEXT = {
           '혀·입술을 직접 끌거나 모음 프리셋을 누르고, 타임라인 키프레임(혀, 입술, 목, 비강, 피치, 성별, 볼륨, 숨소리, 자음)으로 발음 동작을 설계합니다. Tab으로 편집 모드를 바꾸고 Space로 재생합니다.',
           '포먼트 분석은 녹음의 발음 동작을 키프레임으로 만들고(기존 키프레임은 덮어씀), 피치 분석은 피치 트랙을 채웁니다. 스펙트로그램 표시와 스튜디오/보코더 전송도 지원합니다.',
           '성문 소스(합성 파형 또는 파일)와 노이즈 소스(숨소리)를 따로 고릅니다. 자음·모음 생성 화면에서는 F1/F2 그래프와 한글 텍스트 읽기로 키프레임을 기록합니다.',
-          '간편 모드에서 칸 모음이나 음원 전체 모음 모양을 열어 편집할 수 있습니다. 끄는 동안 실제 음원에 들어갈 소리가 나고, "간편 모드로 돌려보내기"로 반영합니다.',
+          '간편 모드에서 칸 모음이나 음원 전체 모음 모양을 열어 편집할 수 있습니다. 끄는 동안 실제 음원에 들어갈 소리가 나고, "저장하고 간편 모드로 돌아가기"로 반영합니다.',
         ],
       },
       vocoder: {
@@ -85,6 +95,16 @@ const HELP_TEXT = {
     introTitle: 'OTONASHI is a web-based vocal synthesizer and tract simulator.',
     introBody: 'It lets you add articulation and resonance to voices, synths, and noise sources to build new timbres.',
     sections: {
+      easy: {
+        title: 'Easy Mode',
+        items: [
+          'Build a voicebank from any sound: drop in a default vowel source (required) and optional consonant source to generate Japanese (CV/CVVC/VCV), Korean (CV/CVVC), or English (ARPAsing) UTAU voicebank ZIPs automatically.',
+          'Per-vowel & per-consonant sources and range tools: assign individual WAVs per vowel or consonant, auto-map by filename, auto-split consonants and vowels via oto.ini + WAV, manually trim regions on the waveform (scissors icon), and set all per-vowel source pitches at once.',
+          'Import & expand existing UTAU voicebanks: load a finished UTAU ZIP or folder and expand it to another format or language (e.g. Japanese CV -> Korean CVVC / English ARPAsing). Missing phonemes are derived from the closest original WAVs, and "Preserve original CV mode" reuses overlapping CV syllable onsets/transitions across both same- and cross-language expansions.',
+          'Character <-> Clarity balance (0-5): step 0 (Raw direct) bypasses synthetic glottal pulses and Klatt cascades to output raw original WAVs directly, while steps 1-5 shift from inanimate character toward crisp pronunciation. Switch consonant mode ("Texture" / "Direct clip") anytime to compare.',
+          'Fine editing & singing preview: use "Sing test phrase" (Twinkle, Twinkle, Little Star) to preview pitch and syllable flow. Open any cell or bank-wide vowel in the Vocal Tract tab (with live graphic dragging), Consonant Generator, or Studio (bake), then click "Save & return to easy mode" to apply.',
+        ],
+      },
       studio: {
         title: 'Studio',
         items: [
@@ -99,7 +119,7 @@ const HELP_TEXT = {
         items: [
           'Structured mode: consonants built from segments (closure, burst, frication, aspiration, voicing), with the same engine as easy mode. Pick a consonant and the following vowel, set each segment’s length, level, filters and formants, and drag the boundaries on the waveform to change the timing.',
           'Fit from recordings: standalone recordings (か.wav and so on) are measured to fit the consonant. Compare the recording with the generated consonant before applying, or fit every consonant at once from the rack. Edited consonants can be exported and imported as a preset pack.',
-          'Editing a cell’s consonant in easy mode opens this screen; "Back to easy mode" applies it to that cell.',
+          'Editing a cell’s consonant in easy mode opens this screen; "Save & return to easy mode" applies it to that cell.',
           'Classic mode: combine noise, filters, ADSR and burst transients to synthesize sounds like S, Sh, T, K and P, with file sources mixed in if you like.',
         ],
       },
@@ -120,7 +140,7 @@ const HELP_TEXT = {
           'Drag the tongue and lips or press a vowel preset, and design the motion with timeline keyframes (tongue, lips, throat, nasal, pitch, gender, volume, breath, consonants). Tab switches the edit mode, Space plays.',
           'Formant analysis turns a recording’s articulation into keyframes (replacing the existing ones), and pitch analysis fills the pitch track. Spectrogram display and send-to-Studio/Vocoder are supported.',
           'The glottal source (a synth waveform or a file) and the noise source (breath) are chosen separately. In the Consonant & Vowel view, the F1/F2 graph and Korean text reading record keyframes.',
-          'A cell’s vowel or a bank-wide vowel shape can be opened here from easy mode. Dragging plays the sound the bank will get, and "Back to easy mode" applies it.',
+          'A cell’s vowel or a bank-wide vowel shape can be opened here from easy mode. Dragging plays the sound the bank will get, and "Save & return to easy mode" applies it.',
         ],
       },
       vocoder: {
@@ -157,6 +177,16 @@ const HELP_TEXT = {
     introTitle: 'OTONASHI は Web ベースのボーカルシンセサイザー兼声道シミュレーターです。',
     introBody: '声、シンセ、ノイズなどのソースに発音と共鳴を与えて新しい音色を作れます。',
     sections: {
+      easy: {
+        title: '簡単モード',
+        items: [
+          '音素材からすぐ音源作成: 基本母音ソース (必須) と子音ソース (任意) を入れるだけで、日本語 (単独音・CVVC・連続音)・韓国語 (単独音・CVVC)・英語 (ARPAsing) の UTAU 音源 ZIP を自動生成します。',
+          '母音・子音別ソースと区間指定: 「母音別ソース」「子音別ソース」で音素ごとに別 WAV を割り当てできます。ファイル名一括割当、oto.ini + WAV による子音・母音の自動分割、ハサミボタンの波形区間手動選択、母音音高の一括設定に対応します。',
+          '既存 UTAU 音源の読み込み・拡張: 完成済みの UTAU 音源 (ZIP / フォルダ) を読み込み、別形式や他言語 (例: 日本語 CV → 韓国語 CVVC / 英語 ARPAsing) へ拡張できます。不足音素は元音源の音色を活かして自動変形し、「元 CV 保持モード」をオンにすると同言語だけでなく他言語でも重なる CV 音節の元アタック・渡りをそのまま再利用します。',
+          '個性 ↔ 発音明瞭度バランス (0〜5段階): 0 (原音直通) は人工声帯パルス・Klatt 合成を使わず原音波形をそのまま出力し、1〜5 で素材の個性から明瞭な発音へ調整します。子音の適用方式 (「質感再利用」 / 「元クリップ接合」) もいつでも切り替えて聴き比べられます。',
+          '詳細編集とテスト歌唱: 「テスト歌唱を試聴」(きらきら星) でメロディ上のつながりを確認できます。特定のマスや音源全体の母音を声道タブ (グラフィックドラッグ対応)・子音生成・スタジオ (焼き込み) で編集し、「保存して簡単モードに戻る」で反映します。',
+        ],
+      },
       studio: {
         title: 'スタジオ',
         items: [
@@ -171,7 +201,7 @@ const HELP_TEXT = {
         items: [
           '構造モード: 子音をセグメント (閉鎖・バースト・摩擦・気息・有声) で作ります。簡単モードと同じエンジンです。子音と後続母音を選び、セグメントごとに長さ・レベル・フィルター・フォルマントを決め、波形上の境界線をドラッグしてタイミングを変えられます。',
           '録音から合わせる: 単独音の録音 (か.wav など) を測定して子音の値を合わせます。元の録音と生成子音を聴き比べてから適用し、ラックの録音で全子音を一度に合わせることもできます。編集した子音はプリセットパックとして書き出し・読み込みできます。',
-          '簡単モードでマスの子音を編集するとこの画面が開き、「簡単モードに戻す」でそのマスに反映します。',
+          '簡単モードでマスの子音を編集するとこの画面が開き、「保存して簡単モードに戻る」でそのマスに反映します。',
           'クラシックモード: ノイズ、フィルター、ADSR、バーストトランジェントを組み合わせて S、Sh、T、K、P などを合成します。ファイルソースも混ぜられます。',
         ],
       },
@@ -192,7 +222,7 @@ const HELP_TEXT = {
           '舌・唇を直接ドラッグするか母音プリセットを押し、タイムラインのキーフレーム (舌、唇、喉、鼻腔、ピッチ、性別、音量、息、子音) で発音の動きを設計します。Tab で編集モード切替、Space で再生します。',
           'フォルマント分析は録音の発音の動きをキーフレームにし (既存のキーフレームは上書き)、ピッチ分析はピッチトラックを埋めます。スペクトログラム表示とスタジオ/ボコーダー送信にも対応します。',
           '声門ソース (合成波形またはファイル) とノイズソース (息) を別々に選びます。子音・母音生成画面では F1/F2 グラフとハングルのテキスト読み上げでキーフレームを記録します。',
-          '簡単モードからマスの母音や音源全体の母音の形を開いて編集できます。ドラッグ中は音源に入る音が鳴り、「簡単モードに戻す」で反映します。',
+          '簡単モードからマスの母音や音源全体の母音の形を開いて編集できます。ドラッグ中は音源に入る音が鳴り、「保存して簡単モードに戻る」で反映します。',
         ],
       },
       vocoder: {
@@ -226,6 +256,7 @@ const HELP_TEXT = {
 } as const;
 
 const SECTION_ICONS = {
+  easy: Layers,
   studio: Activity,
   generator: Wand2,
   consonant: Combine,
@@ -259,7 +290,7 @@ const HelpModal: React.FC<HelpModalProps> = ({ onClose }) => {
             <p className="text-[11px] text-slate-400 mt-1">{text.introBody}</p>
           </div>
 
-          {(['studio', 'generator', 'consonant', 'simulator', 'vocoder'] as const).map(sectionKey => {
+          {(['easy', 'studio', 'generator', 'consonant', 'simulator', 'vocoder'] as const).map(sectionKey => {
             const section = text.sections[sectionKey];
             const Icon = SECTION_ICONS[sectionKey];
             return (

@@ -175,17 +175,29 @@ export function pitchShiftFormantPreservingPcm(
   const origEnv = cepstralLogEnvelope(powerSpectrum(input, fftSize), fftSize, origOrder);
   const shiftEnv = cepstralLogEnvelope(powerSpectrum(shifted, fftSize), fftSize, shiftOrder);
 
-  // Smooth linear-phase EQ curve restoring the original spectral envelope (clamped to +-18 dB).
-  const maxLogGain = Math.log(Math.pow(10, 18 / 20));
-  const validNyquistFrac = pitchRatio < 1 ? Math.max(0.35, 0.85 * pitchRatio) : 0.92;
-  const taperStartBin = Math.floor(half * validNyquistFrac * 0.85);
+  // Smooth linear-phase EQ curve restoring the original spectral envelope.
+  // On downward shifts (pitchRatio < 1), protect the sub-origF0 region so the new lower fundamental
+  // is never attenuated by the original recording's sub-F0 silence. On upward shifts (pitchRatio > 1),
+  // origEnv is valid across all formants (including F1), so apply full correction right down to baseF0.
+  const maxBoostLog = Math.log(Math.pow(10, pitchRatio < 1 ? 10 / 20 : 16 / 20));
+  const maxCutLog = Math.log(Math.pow(10, pitchRatio < 1 ? -12 / 20 : -18 / 20));
+  const binHz = sampleRate / fftSize;
+  const lowRampStart = pitchRatio < 1 ? baseF0 * 0.95 : baseF0 * 0.5;
+  const lowRampEnd = pitchRatio < 1 ? baseF0 * 1.45 : baseF0 * 0.9;
+  const validNyquistFrac = pitchRatio < 1 ? Math.max(0.35, 0.78 * pitchRatio) : 0.92;
+  const taperStartBin = Math.floor(half * validNyquistFrac * 0.82);
   const taperEndBin = Math.max(taperStartBin + 1, Math.floor(half * validNyquistFrac));
 
   const gain = new Float64Array(half + 1);
   for (let k = 0; k <= half; k++) {
+    const hz = k * binHz;
     let diff = origEnv[k] - shiftEnv[k];
-    if (diff > maxLogGain) diff = maxLogGain;
-    else if (diff < -maxLogGain) diff = -maxLogGain;
+    if (diff > maxBoostLog) diff = maxBoostLog;
+    else if (diff < maxCutLog) diff = maxCutLog;
+    if (hz < lowRampEnd) {
+      const t = hz <= lowRampStart ? 0 : (hz - lowRampStart) / (lowRampEnd - lowRampStart);
+      diff *= 0.5 * (1 - Math.cos(Math.PI * t));
+    }
     // Fade correction toward 0 near the band limit so shifted-down signals never boost Nyquist noise.
     if (k > taperStartBin) {
       const t = Math.min(1, (k - taperStartBin) / (taperEndBin - taperStartBin));

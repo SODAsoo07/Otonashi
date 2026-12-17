@@ -294,10 +294,11 @@ export class EasySynthClient {
     prepared: PreparedTandoku,
     settings: TandokuSettings,
     language: VoicebankLanguageId,
+    baked?: Record<string, BakedEntry>,
   ): Promise<RenderedTestPhrase | null> {
     this.cancelTestPhrase();
     if (typeof Worker === 'undefined') {
-      return renderTestPhrase(prepared, settings, language);
+      return renderTestPhrase(prepared, settings, language, baked);
     }
 
     return new Promise<RenderedTestPhrase | null>((resolve, reject) => {
@@ -305,7 +306,7 @@ export class EasySynthClient {
       try {
         worker = new Worker(new URL('./easySynthWorker.ts', import.meta.url), { type: 'module' });
       } catch {
-        resolve(renderTestPhrase(prepared, settings, language));
+        resolve(renderTestPhrase(prepared, settings, language, baked));
         return;
       }
       this.phraseWorker = worker;
@@ -349,6 +350,7 @@ export class EasySynthClient {
         prepared,
         settings,
         language,
+        baked,
       } satisfies EasyWorkerRequest);
     });
   }

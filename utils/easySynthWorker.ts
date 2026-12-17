@@ -59,6 +59,7 @@ export type EasyWorkerRequest =
       prepared: PreparedTandoku;
       settings: TandokuSettings;
       language: VoicebankLanguageId;
+      baked?: Record<string, BakedEntry>;
     }
   | {
       type: 'renderRow';
@@ -209,7 +210,7 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
     }
 
     if (req.type === 'renderTestPhrase') {
-      const rendered = renderTestPhrase(req.prepared, req.settings, req.language);
+      const rendered = renderTestPhrase(req.prepared, req.settings, req.language, req.baked);
       if (signal.cancelled) {
         post({ type: 'cancelled', jobId });
         return;

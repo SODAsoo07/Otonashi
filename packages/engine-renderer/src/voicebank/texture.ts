@@ -1,6 +1,5 @@
 import { fft, powerSpectrum } from '../fft.js';
 import { createPrng } from '../oscillator.js';
-import { detectPitchCurve } from '../pitch.js';
 
 /**
  * Found-sound texture carried into the parts the renderer synthesizes (M2 follow-up):
@@ -90,18 +89,89 @@ export interface FlattenResult {
   applied: boolean;
 }
 
-/** Pitch track near `targetHz` (octave errors folded back), smoothed; null when mostly unpitched. */
-function trackNear(x: Float32Array, sampleRate: number, targetHz: number): Float64Array | null {
-  const step = 512;
-  const curve = detectPitchCurve(x, sampleRate, 20, step, false);
-  const raw = curve.map(p => {
-    if (p.f0 <= 0) return 0;
-    let f = p.f0;
-    while (f > targetHz * Math.SQRT2) f /= 2;
-    while (f < targetHz / Math.SQRT2) f *= 2;
-    return Math.abs(1200 * Math.log2(f / targetHz)) <= 600 ? f : 0;
-  });
-  if (raw.length < 4 || raw.filter(f => f > 0).length < raw.length * 0.5) return null;
+/**
+ * Local normalized YIN (CMNDF) pitch track restricted strictly to `[targetHz / 1.35, targetHz * 1.35]`
+ * with parabolic sub-sample interpolation. Restricting lags around `targetHz` prevents 2nd/3rd
+ * harmonic jumps on formant-heavy vowels, and sub-sample interpolation prevents integer-lag jitter
+ * from falsely triggering `flattenPitch` or injecting FM trembling into steady vowels.
+ */
+function trackNear(x: Float32Array, sampleRate: number, targetHz: number): { track: Float64Array; step: number; centre: number } | null {
+  if (!(targetHz >= 50 && targetHz <= 1200)) return null;
+  const step = 441; // 10 ms at 44.1 kHz
+  const minHz = Math.max(45, targetHz / 1.35);
+  const maxHz = Math.min(1350, targetHz * 1.35);
+  const minLag = Math.max(2, Math.floor(sampleRate / maxHz));
+  const maxLag = Math.ceil(sampleRate / minHz);
+  // At least 2.5 periods of targetHz (clamped 22..42 ms): resolves 5-7 Hz vibrato without sub-period bias.
+  const win = Math.min(Math.round(sampleRate * 0.042), Math.max(Math.round(sampleRate * 0.022), Math.round((sampleRate / targetHz) * 2.5)));
+  const frameLen = win + maxLag + 2;
+  if (x.length < frameLen + step * 3) return null;
+
+  // Gentle 1-pole low-pass at 2.6 * targetHz reduces high-frequency noise / inharmonic partial bias.
+  const lpCutoff = Math.min(sampleRate * 0.38, Math.max(450, targetHz * 2.6));
+  const alpha = 1 - Math.exp((-2 * Math.PI * lpCutoff) / sampleRate);
+  const lp = new Float32Array(x.length);
+  let lpState = 0;
+  for (let i = 0; i < x.length; i++) {
+    lpState += alpha * (x[i] - lpState);
+    lp[i] = lpState;
+  }
+
+  const diff = new Float64Array(maxLag + 2);
+  const raw: number[] = [];
+  for (let start = 0; start + frameLen <= x.length; start += step) {
+    let e1 = 0;
+    for (let j = 0; j < win; j++) {
+      const v = lp[start + j];
+      e1 += v * v;
+    }
+    if (e1 / win < 1e-7) {
+      raw.push(0);
+      continue;
+    }
+
+    // Normalized difference d_norm(tau) = sum((a - b)^2) / (E(a) + E(b)), restricted to [minLag, maxLag].
+    let bestTau = -1;
+    let bestNorm = 0.28; // clarity threshold: rejects unpitched/noisy frames cleanly
+    let e2 = 0;
+    for (let j = 0; j < win; j++) {
+      const v = lp[start + minLag + j];
+      e2 += v * v;
+    }
+    for (let tau = minLag; tau <= maxLag; tau++) {
+      if (tau > minLag) {
+        const prevV = lp[start + tau - 1];
+        const nextV = lp[start + tau - 1 + win];
+        e2 += nextV * nextV - prevV * prevV;
+      }
+      let d = 0;
+      for (let j = 0; j < win; j++) {
+        const delta = lp[start + j] - lp[start + tau + j];
+        d += delta * delta;
+      }
+      const norm = (e1 + e2) > 1e-12 ? d / (e1 + e2) : 1;
+      diff[tau] = norm;
+      if (norm < bestNorm) {
+        bestNorm = norm;
+        bestTau = tau;
+      }
+    }
+
+    if (bestTau > minLag && bestTau < maxLag) {
+      const s0 = diff[bestTau - 1];
+      const s1 = diff[bestTau];
+      const s2 = diff[bestTau + 1];
+      const denom = 2 * (2 * s1 - s2 - s0);
+      const delta = Math.abs(denom) > 1e-12 ? Math.max(-0.5, Math.min(0.5, (s2 - s0) / denom)) : 0;
+      raw.push(sampleRate / (bestTau + delta));
+    } else if (bestTau >= minLag) {
+      raw.push(sampleRate / bestTau);
+    } else {
+      raw.push(0);
+    }
+  }
+
+  if (raw.length < 4 || raw.filter(f => f > 0).length < raw.length * 0.55) return null;
   // Fill gaps, then a 3-point median against stray frames (short enough to follow a 5-7 Hz vibrato).
   const filled = raw.slice();
   let last = filled.find(f => f > 0)!;
@@ -111,7 +181,7 @@ function trackNear(x: Float32Array, sampleRate: number, targetHz: number): Float
     const w = filled.slice(Math.max(0, i - 1), i + 2).sort((a, b) => a - b);
     smooth[i] = w[Math.floor(w.length / 2)];
   }
-  return smooth;
+  return { track: smooth, step, centre: Math.round(win / 2) };
 }
 
 const spreadCents = (track: Float64Array, targetHz: number) => {
@@ -122,33 +192,30 @@ const spreadCents = (track: Float64Array, targetHz: number) => {
 /**
  * Holds an already-pitched source on `targetHz`: where its pitch still moves (vibrato, a glide,
  * a sagging ring), it is read faster or slower by target / f0(t), with cubic interpolation, so
- * the pitch evens out without cutting the sound into blocks. Length changes only by the average
- * of that rate (a few percent at most) and is padded / trimmed back.
+ * the pitch evens out without cutting the sound into blocks. Rejects any edit that fails to
+ * genuinely reduce pitch spread so a steady vowel can never be degraded into a trembling one.
  */
 export function flattenPitch(x: Float32Array, sampleRate: number, targetHz: number): FlattenResult {
-  const track = trackNear(x, sampleRate, targetHz);
-  if (!track) return { samples: x, spreadBefore: null, spreadAfter: null, applied: false };
+  const tracked = trackNear(x, sampleRate, targetHz);
+  if (!tracked) return { samples: x, spreadBefore: null, spreadAfter: null, applied: false };
+  const { track, step, centre } = tracked;
   const before = spreadCents(track, targetHz);
   if (before < FLATTEN_MIN_SPREAD_CENTS) return { samples: x, spreadBefore: before, spreadAfter: before, applied: false };
 
-  const step = 512;
-  // Track frames start at k * step and describe the 20 ms window after it, so a frame's pitch
-  // belongs to its centre; reading it at the start would correct a vibrato 10 ms late.
-  const centre = Math.round(sampleRate * 0.01);
   const rateAt = (pos: number) => {
     const fi = (pos - centre) / step;
     const i = Math.max(0, Math.min(track.length - 1, Math.floor(fi)));
     const j = Math.min(track.length - 1, i + 1);
     const f = track[i] + (track[j] - track[i]) * Math.max(0, Math.min(1, fi - i));
-    return targetHz / f;
+    return Math.max(0.78, Math.min(1.28, targetHz / f));
   };
   const at = (i: number) => x[Math.max(0, Math.min(x.length - 1, i))];
   const out = new Float32Array(x.length);
   let pos = 0;
+  let filledLen = out.length;
   for (let i = 0; i < out.length; i++) {
-    if (pos >= x.length - 1) {
-      // The material ran out a little early (it was read faster on average): hold its end.
-      out.set(out.subarray(Math.max(0, i - (out.length - i)), i).slice(0, out.length - i), i);
+    if (pos >= x.length - 2) {
+      filledLen = i;
       break;
     }
     const k = Math.floor(pos);
@@ -160,6 +227,20 @@ export function flattenPitch(x: Float32Array, sampleRate: number, targetHz: numb
     out[i] = p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
     pos += rateAt(pos);
   }
-  const afterTrack = trackNear(out, sampleRate, targetHz);
-  return { samples: out, spreadBefore: before, spreadAfter: afterTrack ? spreadCents(afterTrack, targetHz) : null, applied: true };
+  // If the read cursor reached the end early, extend smoothly by repeating whole pitch periods
+  // (zero splice click) instead of hard-copying an arbitrary tail block.
+  if (filledLen < out.length && filledLen > 0) {
+    const period = Math.max(16, Math.round(sampleRate / targetHz));
+    const rep = Math.min(period, filledLen);
+    for (let i = filledLen; i < out.length; i++) {
+      out[i] = out[i - rep];
+    }
+  }
+  const afterTracked = trackNear(out, sampleRate, targetHz);
+  const afterSpread = afterTracked ? spreadCents(afterTracked.track, targetHz) : null;
+  // Strict safety guard: never accept a flattened output unless pitch spread genuinely improved.
+  if (afterSpread === null || afterSpread >= before * 0.85) {
+    return { samples: x, spreadBefore: before, spreadAfter: before, applied: false };
+  }
+  return { samples: out, spreadBefore: before, spreadAfter: afterSpread, applied: true };
 }
