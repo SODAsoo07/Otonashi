@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Dices, Play, Plus, RotateCcw, Save, Square, Trash2, Wand2, X } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAppFeedback } from '../../contexts/AppFeedbackContext';
 import { AudioFile } from '../../types';
 import {
   CONSONANT_FAMILIES,
@@ -260,6 +261,7 @@ const Toggle: React.FC<{ label: string; checked: boolean; onChange: (v: boolean)
 
 const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, onSwitchToClassic, editRequest, onEditReturn, onEditCancel, projectHandleRef, onProjectStateChange }) => {
   const { language } = useLanguage();
+  const feedback = useAppFeedback();
   const text = TEXT[language];
   const [consonantId, setConsonantId] = useState('k');
   const [vowel, setVowel] = useState<JapaneseVowel>('a');
@@ -454,8 +456,8 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
     setCustoms(prev => prev.map(c => (c.id === custom.id ? { ...c, id: checked.id } : c)));
     setConsonantId(checked.id);
   };
-  const deleteCustom = () => {
-    if (!custom || !window.confirm(text.deleteConfirm(custom.id))) return;
+  const deleteCustom = async () => {
+    if (!custom || !(await feedback.confirm({ message: text.deleteConfirm(custom.id), danger: true }))) return;
     stop();
     setCustoms(prev => prev.filter(c => c.id !== custom.id));
     setConsonantId(editRequest?.consonantId ?? 'k');

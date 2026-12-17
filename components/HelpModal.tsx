@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Activity, AudioLines, Combine, Download, Grid, Info, Layers, Mic2, MonitorCheck, MousePointer2, PencilLine, Play, Save, Sparkles, Spline, Undo2, Wand2, X, Zap } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -82,7 +82,7 @@ const HELP_TEXT = {
       },
     },
     projectTitle: '프로젝트 관리',
-    projectBody: '상단 헤더의 저장/열기 버튼으로 현재 작업 파일과 UI 상태를 JSON 프로젝트로 내보내거나 다시 불러올 수 있습니다.',
+    projectBody: '상단 헤더의 저장/열기 버튼(또는 Ctrl+S)으로 현재 작업 파일과 간편·고급 모드 상태를 OTONASHI 프로젝트(.otz)로 내보내거나 다시 불러올 수 있습니다. 이전 JSON 프로젝트도 계속 열 수 있습니다.',
     systemTitle: '권장 환경',
     minimum: '최소: i3 / Ryzen 3 급 CPU, 4GB RAM',
     recommended: '권장: i5 / Ryzen 5 이상 CPU, 16GB RAM',
@@ -164,7 +164,7 @@ const HELP_TEXT = {
       },
     },
     projectTitle: 'Project Management',
-    projectBody: 'Use the save/open buttons in the header to export the current files and UI state as a JSON project and load it again later.',
+    projectBody: 'Use the save/open buttons in the header (or Ctrl+S) to export the current audio files and Easy/Advanced mode state as an OTONASHI project (.otz) and reopen it later. Legacy JSON projects are still supported.',
     systemTitle: 'Recommended Environment',
     minimum: 'Minimum: i3 / Ryzen 3 class CPU, 4GB RAM',
     recommended: 'Recommended: i5 / Ryzen 5 or better CPU, 16GB RAM',
@@ -246,7 +246,7 @@ const HELP_TEXT = {
       },
     },
     projectTitle: 'プロジェクト管理',
-    projectBody: 'ヘッダーの保存/読み込みボタンで現在のファイルと UI 状態を JSON プロジェクトとして書き出し、後で再読み込みできます。',
+    projectBody: 'ヘッダーの保存/読み込みボタン (または Ctrl+S) で現在の音声ファイルと簡単・詳細モードの状態を OTONASHI プロジェクト (.otz) として書き出し、後で再読み込みできます。従来の JSON プロジェクトにも対応しています。',
     systemTitle: '推奨環境',
     minimum: '最低: i3 / Ryzen 3 クラス CPU、4GB RAM',
     recommended: '推奨: i5 / Ryzen 5 以上の CPU、16GB RAM',
@@ -271,8 +271,19 @@ const HelpModal: React.FC<HelpModalProps> = ({ onClose }) => {
   const { language } = useLanguage();
   const text = HELP_TEXT[language];
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in font-sans" onClick={onClose}>
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 backdrop-blur-sm animate-in fade-in font-sans" onClick={onClose}>
       <div className="bg-white w-[680px] max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
         <div className="p-4 border-b flex justify-between items-center bg-slate-50">
           <div className="flex items-center gap-2 text-[#209ad6] font-black">

@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Settings2, AudioLines, Activity, Wand2, Mic2, Wind, Waves, Download, Upload } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useAppFeedback } from '../contexts/AppFeedbackContext';
 import { AudioFile, AdvTrack, LarynxParams, LiveTractState, EQBand } from '../types';
 import { AudioUtils } from '../utils/audioUtils';
 import { renderTract, type TractConsonantSegment, type TractFrame, type TractRenderParams, type TractRenderSources, type TractSourceSpec, type TractSpecConsonant } from '../packages/engine-renderer/src/web/tractRender';
@@ -405,6 +406,7 @@ const DEFAULT_TRACT_SNAPSHOT = {
 
 const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1.0, onSendToStudio, onSendToVocoder, preferredSidebarTab, cellEdit = null, onCellEditReturn, onCellEditCancel, projectHandleRef, onProjectStateChange }) => {
     const { language } = useLanguage();
+    const feedback = useAppFeedback();
     const text = ADVANCED_TRACT_TEXT[language];
     const waveBlendLabel = language === 'ko' ? '파형 블렌드' : language === 'ja' ? '波形ブレンド' : 'Wave Blend';
     const waveNoiseOnlyLabel = language === 'ko' ? '노이즈 단독' : language === 'ja' ? 'ノイズのみ' : 'Noise Only';
@@ -965,7 +967,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             const incoming = raw?.simState ?? raw?.tractState ?? raw;
 
             if (!incoming || typeof incoming !== 'object') {
-                alert(simStateInvalidFile);
+                feedback.toast(simStateInvalidFile, 'error');
                 return;
             }
 
@@ -985,11 +987,11 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             commitChange('Import sim state');
             restoreState(merged);
         } catch {
-            alert(simStateImportError);
+            feedback.toast(simStateImportError, 'error');
         } finally {
             e.target.value = '';
         }
-    }, [getCurrentState, commitChange, restoreState, simStateImportError, simStateInvalidFile]);
+    }, [getCurrentState, commitChange, restoreState, simStateImportError, simStateInvalidFile, feedback]);
 
     const handleUndo = useCallback(() => {
         if (undoStack.length === 0) return;

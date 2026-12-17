@@ -10,7 +10,7 @@ import { renderPitchTune, type PitchTuneMode } from '../../packages/engine-rende
 interface PitchTunePanelProps {
     activeFile: AudioFile | undefined;
     files: AudioFile[];
-    onAddToRack: (buffer: AudioBuffer, name: string) => void;
+    onAddToRack: (buffer: AudioBuffer, name: string, options?: { skipPrompt?: boolean }) => void | Promise<string | null>;
 }
 
 const TEXT = {
@@ -119,7 +119,7 @@ const PitchTunePanel: React.FC<PitchTunePanelProps> = ({ activeFile, files, onAd
                     continue;
                 }
                 const tuned = await renderPitchTune(file.buffer, { sourceHz, targetHz, mode });
-                onAddToRack(tuned, `${file.name}_Tune`);
+                await onAddToRack(tuned, `${file.name}_Tune`, { skipPrompt: targets.length > 1 });
             }
         } finally {
             setBusy(false);

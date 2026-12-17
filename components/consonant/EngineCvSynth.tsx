@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Combine, Dices, Download, Play, Plus, Save, Square, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAppFeedback } from '../../contexts/AppFeedbackContext';
 import { AudioFile } from '../../types';
 import { AudioUtils } from '../../utils/audioUtils';
 import { JAPANESE_CONSONANTS, JAPANESE_VOWEL_FORMANTS, checkConsonantName, type ConsonantSpec, type JapaneseVowel, type VowelFormants } from '../../packages/engine-renderer/src/consonant';
@@ -378,6 +379,7 @@ const PHONEME_COLORS: Record<string, string> = { consonant: '#fb923c', vowel: '#
 
 const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAddToRack, isActive, monitorGainValue = 1, modeSwitch, projectHandleRef, onProjectStateChange }) => {
   const { language } = useLanguage();
+  const feedback = useAppFeedback();
   const text = TEXT[language];
   const workbench = useConsonantWorkbench();
   const [state, setState] = useState<EngineState>(loadState);
@@ -502,8 +504,8 @@ const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAd
     setCustomVowels(list => list.map(x => (x.id === c.id ? { ...x, id: checked.id } : x)));
     set({ vowelChoice: `custom:${checked.id}` });
   };
-  const deleteCustomVowel = (c: CustomVowel) => {
-    if (!window.confirm(text.confirmDelete(c.id))) return;
+  const deleteCustomVowel = async (c: CustomVowel) => {
+    if (!(await feedback.confirm({ message: text.confirmDelete(c.id), danger: true }))) return;
     setCustomVowels(list => list.filter(x => x.id !== c.id));
     set({ vowelChoice: `ja:${rv.vowel}` });
   };

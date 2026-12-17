@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Loader2, Scissors, Upload, X } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { getLanguageAdapter, type VoicebankLanguageId } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
@@ -37,6 +37,7 @@ const TEXT = {
     subtitle: 'WAV 파일과 oto.ini(파일 첨부 또는 텍스트 붙여넣기)를 넣으면 offset·preutterance·consonant·cutoff 기준으로 자음과 모음 구간을 자동 분리해 각 슬롯에 배치합니다.',
     pickWavs: 'WAV 파일 선택 (복수 가능)',
     pickOto: 'oto.ini 파일 선택',
+    dropHint: 'WAV 파일과 oto.ini 파일을 한 번에 끌어다 놓을 수도 있습니다.',
     otoTextLabel: '또는 oto.ini 내용 붙여넣기',
     otoPlaceholder: 'a.wav=あ,100,60,-400,10,5\nka.wav=か,120,150,-420,90,30',
     loadedWavs: (n: number) => `불러온 WAV ${n}개`,
@@ -52,6 +53,7 @@ const TEXT = {
     subtitle: 'Provide WAV file(s) and an oto.ini file (or pasted lines) to automatically separate consonant (offset..preutterance) and vowel (consonant..cutoff) regions into individual slots.',
     pickWavs: 'Choose WAV file(s)',
     pickOto: 'Choose oto.ini file',
+    dropHint: 'Or drag and drop WAV files and oto.ini together here.',
     otoTextLabel: 'Or paste oto.ini lines',
     otoPlaceholder: 'a.wav=a,100,60,-400,10,5\nka.wav=ka,120,150,-420,90,30',
     loadedWavs: (n: number) => `${n} WAV file(s) loaded`,
@@ -67,6 +69,7 @@ const TEXT = {
     subtitle: 'WAV ファイルと oto.ini (ファイルまたは貼り付け) を入力すると、offset・先行発声・固定範囲・ブランクから子音区間と母音区間を自動分離して割り当てます。',
     pickWavs: 'WAV ファイルを選択 (複数可)',
     pickOto: 'oto.ini ファイルを選択',
+    dropHint: 'WAV ファイルと oto.ini をまとめてドラッグ＆ドロップすることもできます。',
     otoTextLabel: 'または oto.ini の内容を貼り付け',
     otoPlaceholder: 'a.wav=あ,100,60,-400,10,5\nka.wav=か,120,150,-420,90,30',
     loadedWavs: (n: number) => `読み込み済み WAV ${n} 件`,
@@ -115,6 +118,18 @@ const OtoSplitModal: React.FC<OtoSplitModalProps> = ({
   const [otoText, setOtoText] = useState('');
   const [wantVowels, setWantVowels] = useState(true);
   const [wantConsonants, setWantConsonants] = useState(true);
+  const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleWavFiles = async (picked: File[]) => {
     if (picked.length === 0) return;
@@ -149,6 +164,17 @@ const OtoSplitModal: React.FC<OtoSplitModalProps> = ({
   const handleOtoFile = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
     setOtoText(decodeOtoText(bytes));
+  };
+
+  const handleDropFiles = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const dropped: File[] = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (dropped.length === 0) return;
+    const otoFile = dropped.find(f => /\.(ini|txt)$/i.test(f.name) || f.name.toLowerCase() === 'oto.ini');
+    const audioFiles = dropped.filter(f => f !== otoFile && (/\.(wav|mp3|ogg|flac|m4a)$/i.test(f.name) || f.type.startsWith('audio/')));
+    if (otoFile) await handleOtoFile(otoFile);
+    if (audioFiles.length > 0) await handleWavFiles(audioFiles);
   };
 
   const matchedSplits = useMemo(() => {
@@ -272,11 +298,18 @@ const OtoSplitModal: React.FC<OtoSplitModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       data-testid="easy-oto-split-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div
+        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={e => void handleDropFiles(e)}
+        className={`flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border bg-white shadow-2xl transition-colors ${dragOver ? 'border-indigo-400 ring-2 ring-indigo-300' : 'border-slate-200'}`}
+      >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-black text-slate-800">
@@ -330,6 +363,9 @@ const OtoSplitModal: React.FC<OtoSplitModalProps> = ({
               }}
             />
           </div>
+          <p className={`rounded-xl border border-dashed px-3 py-2 text-center text-[11px] font-bold transition-colors ${dragOver ? 'border-indigo-400 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-slate-50/70 text-slate-400'}`}>
+            {t.dropHint}
+          </p>
 
           {wavs.length > 0 && (
             <p className="text-[11px] font-black text-emerald-700">{t.loadedWavs(wavs.length)}</p>

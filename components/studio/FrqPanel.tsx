@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Activity } from 'lucide-react';
 import JSZip from 'jszip';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAppFeedback } from '../../contexts/AppFeedbackContext';
 import { AudioFile } from '../../types';
 import { AudioUtils } from '../../utils/audioUtils';
 
@@ -68,6 +69,7 @@ const downloadBlob = (blob: Blob, name: string) => {
 
 const FrqPanel: React.FC<FrqPanelProps> = ({ activeFile, files }) => {
     const { language } = useLanguage();
+    const feedback = useAppFeedback();
     const text = TEXT[language];
     const [interpolate, setInterpolate] = useState(false);
     const [forcePitchOn, setForcePitchOn] = useState(false);
@@ -187,7 +189,7 @@ const FrqPanel: React.FC<FrqPanelProps> = ({ activeFile, files }) => {
                 zip.file(name, frq);
             }
             if (Object.keys(zip.files).length === 0) {
-                alert(text.noZipData);
+                feedback.toast(text.noZipData, 'warning');
                 return;
             }
             downloadBlob(await zip.generateAsync({ type: 'blob' }), `otonashi_frq_${Date.now()}.zip`);

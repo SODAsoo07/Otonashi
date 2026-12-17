@@ -1,6 +1,7 @@
 ﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Volume2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useAppFeedback } from '../contexts/AppFeedbackContext';
 import { LiveTractState } from '../types';
 import { generateNoise } from '../packages/engine-renderer/src/noise';
 import { createPrng } from '../packages/engine-renderer/src/oscillator';
@@ -334,6 +335,7 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
   onVowelSourceStateChange,
 }) => {
   const { language } = useLanguage();
+  const feedback = useAppFeedback();
   const text = useMemo(() => {
     if (language === 'ja') {
       return {
@@ -1675,11 +1677,9 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
     } catch {
       setCustomNoiseBuffer(null);
       setCustomNoiseName('');
-      if (typeof window !== 'undefined') {
-        window.alert(language === 'ko' ? '오디오 파일을 읽지 못했습니다.' : language === 'ja' ? '音声ファイルを読み込めませんでした。' : 'Failed to read audio file.');
-      }
+      feedback.toast(language === 'ko' ? '오디오 파일을 읽지 못했습니다.' : language === 'ja' ? '音声ファイルを読み込めませんでした。' : 'Failed to read audio file.', 'error');
     }
-  }, [decodeAudioArrayBuffer, language]);
+  }, [decodeAudioArrayBuffer, language, feedback]);
 
   const handleCustomVowelFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -1699,11 +1699,9 @@ const KoreanVowelSynth: React.FC<KoreanVowelSynthProps> = ({
       setCustomVowelName('');
       setCustomVowelMimeType('');
       setCustomVowelBase64('');
-      if (typeof window !== 'undefined') {
-        window.alert(language === 'ko' ? '오디오 파일을 읽지 못했습니다.' : language === 'ja' ? '音声ファイルを読み込めませんでした。' : 'Failed to read audio file.');
-      }
+      feedback.toast(language === 'ko' ? '오디오 파일을 읽지 못했습니다.' : language === 'ja' ? '音声ファイルを読み込めませんでした。' : 'Failed to read audio file.', 'error');
     }
-  }, [decodeAudioArrayBuffer, language]);
+  }, [decodeAudioArrayBuffer, language, feedback]);
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">

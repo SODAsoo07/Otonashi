@@ -31,6 +31,7 @@ const MODAL_TEXT = {
     subtitle: '완성된 UTAU 음원(ZIP 또는 폴더)의 oto.ini와 WAV에서 모음·자음 소스를 추출해 다른 형식이나 언어로 확장합니다.',
     pickZip: 'UTAU 음원 ZIP 선택',
     pickFolder: 'UTAU 음원 폴더 선택',
+    dropHint: 'ZIP 파일이나 음원 파일(WAV + oto.ini)을 여기로 끌어다 놓을 수도 있습니다.',
     loading: '음원 분석 및 디코딩 중...',
     noOto: 'oto.ini 파일을 찾지 못했습니다. UTAU 음원 ZIP 또는 폴더를 선택해 주세요.',
     detected: '감지된 원본 음원',
@@ -60,6 +61,7 @@ const MODAL_TEXT = {
     subtitle: 'Extracts vowel and consonant sources from an existing UTAU voicebank (ZIP or folder with oto.ini) to expand it to other formats or languages.',
     pickZip: 'Choose UTAU ZIP',
     pickFolder: 'Choose UTAU Folder',
+    dropHint: 'Or drag and drop a .zip archive or voicebank files (WAV + oto.ini) here.',
     loading: 'Decoding and analyzing voicebank...',
     noOto: 'No oto.ini found. Please select a valid UTAU voicebank ZIP or folder.',
     detected: 'Detected source voicebank',
@@ -89,6 +91,7 @@ const MODAL_TEXT = {
     subtitle: '完成済みの UTAU 音源 (ZIP またはフォルダ) の oto.ini と WAV から母音・子音ソースを抽出し、別形式や他言語へ拡張します。',
     pickZip: 'UTAU 音源 ZIP を選択',
     pickFolder: 'UTAU 音源フォルダを選択',
+    dropHint: 'ZIP ファイルまたは音源ファイル (WAV + oto.ini) をここにドラッグ＆ドロップできます。',
     loading: '音源を解析・デコード中...',
     noOto: 'oto.ini が見つかりませんでした。UTAU 音源の ZIP またはフォルダを選択してください。',
     detected: '検出された元音源',
@@ -449,7 +452,20 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
     await loadFromBinaryEntries(file.name.replace(/\.zip$/i, ''), entries);
   };
 
-  const handleFolderPick = async (fileList: FileList) => {
+  const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const handleFolderPick = async (fileList: FileList | File[]) => {
     const list = Array.from(fileList);
     if (list.length === 0) return;
     const firstPath = (list[0] as File & { webkitRelativePath?: string }).webkitRelativePath || list[0].name;
@@ -459,6 +475,20 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
       readBytes: async () => new Uint8Array(await f.arrayBuffer()),
     }));
     await loadFromBinaryEntries(rootName, entries);
+  };
+
+  const handleDropFiles = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (loading) return;
+    const dropped: File[] = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (dropped.length === 0) return;
+    const zipFile = dropped.find(f => f.name.toLowerCase().endsWith('.zip'));
+    if (zipFile) {
+      await handleZipPick(zipFile);
+    } else {
+      await handleFolderPick(dropped);
+    }
   };
 
   const handleApply = () => {
@@ -586,8 +616,19 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
   const targetAdapter = getLanguageAdapter(targetLanguage);
 
   return (
-    <div data-testid="easy-import-modal" className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-testid="easy-import-modal"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
+    >
+      <div
+        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={e => void handleDropFiles(e)}
+        className={`flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl border bg-white shadow-2xl transition-colors ${dragOver ? 'border-indigo-400 ring-2 ring-indigo-300' : 'border-slate-200'}`}
+      >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div>
             <h3 className="text-base font-black text-slate-800">{t.title}</h3>
@@ -641,6 +682,9 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
               }}
             />
           </div>
+          <p className={`rounded-xl border border-dashed px-3 py-2 text-center text-[11px] font-bold transition-colors ${dragOver ? 'border-indigo-400 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-slate-50/70 text-slate-400'}`}>
+            {t.dropHint}
+          </p>
 
           {(loading || extracting) && (
             <div className="flex items-center justify-center gap-2 rounded-xl bg-slate-50 py-6 text-xs font-bold text-slate-500">

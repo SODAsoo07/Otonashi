@@ -2,6 +2,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { PencilLine, Eye, EyeOff, GitCommit, Spline, MoveVertical, RotateCcw, Undo2, Redo2 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useAppFeedback } from '../contexts/AppFeedbackContext';
 import { AdvTrack } from '../types';
 import { RULER_HEIGHT } from '../utils/audioUtils';
 
@@ -97,6 +98,7 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
     onUndo, onRedo, undoStackLength, redoStackLength
 }) => {
     const { language } = useLanguage();
+    const feedback = useAppFeedback();
     const text = TIMELINE_TEXT[language];
     const resetAllLabel = language === 'ko' ? '\uC804\uCCB4 \uCD08\uAE30\uD654' : language === 'ja' ? '\u5168\u4F53\u30EA\u30BB\u30C3\u30C8' : 'Reset All';
     const resetAllTitle = language === 'ko'
@@ -141,14 +143,15 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
     }, [selectedTrackId, advTracks]);
 
     const toggleOverlayTrack = (trackId: string) => {
-        setOverlayTrackIds(prev => {
-            if (prev.includes(trackId)) return prev.filter(id => id !== trackId);
-            if (prev.length >= 3) {
-                window.alert(overlayLimitAlert);
-                return prev;
-            }
-            return [...prev, trackId];
-        });
+        if (overlayTrackIds.includes(trackId)) {
+            setOverlayTrackIds(prev => prev.filter(id => id !== trackId));
+            return;
+        }
+        if (overlayTrackIds.length >= 3) {
+            feedback.toast(overlayLimitAlert, 'warning');
+            return;
+        }
+        setOverlayTrackIds(prev => [...prev, trackId]);
     };
 
     // Track modifier keys
@@ -556,8 +559,8 @@ const TimelineEditor: React.FC<TimelineEditorProps> = ({
                         <Redo2 size={14} />
                     </button>
                     <button
-                        onClick={() => {
-                            if (window.confirm(resetAllConfirm)) {
+                        onClick={async () => {
+                            if (await feedback.confirm({ message: resetAllConfirm, danger: true })) {
                                 onResetAllKeyframes();
                             }
                         }}

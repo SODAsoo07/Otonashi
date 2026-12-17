@@ -23,17 +23,17 @@ interface StudioTabProps {
     activeFile: AudioFile | undefined;
     files: AudioFile[];
     onUpdateFile: (buffer: AudioBuffer) => void;
-    onAddToRack: (buffer: AudioBuffer, name: string) => void;
+    onAddToRack: (buffer: AudioBuffer, name: string, options?: { skipPrompt?: boolean }) => void | Promise<string | null>;
     setActiveFileId: (id: string) => void;
     isActive: boolean;
     monitorGainValue?: number;   // 0~1.0 (재생 시만 적용, 렌더링 무관)
     projectHandleRef?: React.MutableRefObject<AdvancedTabHandle | null>;
     onProjectStateChange?: () => void;
-}
-
-interface UndoState {
-    buffer: AudioBuffer;
-    label: string;
+    canGlobalUndo?: boolean;
+    canGlobalRedo?: boolean;
+    onGlobalUndo?: () => void;
+    onGlobalRedo?: () => void;
+    onCommitCustomHistory?: (undo: () => void, redo: () => void) => void;
 }
 
 const WAVEFORM_CACHE_WIDTH = 1200;
@@ -246,10 +246,9 @@ const STUDIO_TEXT = {
     },
 } as const;
 
-const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, onUpdateFile, onAddToRack, setActiveFileId, isActive, monitorGainValue = 1.0, projectHandleRef, onProjectStateChange }) => {
+const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, onUpdateFile, onAddToRack, setActiveFileId, isActive, monitorGainValue = 1.0, projectHandleRef, onProjectStateChange, canGlobalUndo = false, canGlobalRedo = false, onGlobalUndo, onGlobalRedo, onCommitCustomHistory }) => {
     const { language } = useLanguage();
     const isMobile = useIsMobile();
-    const maxStudioUndo = isMobile ? 8 : 20;
     const text = STUDIO_TEXT[language];
     const [editTrim, setEditTrim] = useState({ start: 0, end: 1 });
     const [isPlaying, setIsPlaying] = useState(false);
@@ -269,8 +268,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     const [effectsSectionEnabled, setEffectsSectionEnabled] = useState(true);
     const [formantFilterSectionEnabled, setFormantFilterSectionEnabled] = useState(true);
     const [formantSectionEnabled, setFormantSectionEnabled] = useState(true);
-    const [undoStack, setUndoStack] = useState<UndoState[]>([]);
-    const [redoStack, setRedoStack] = useState<UndoState[]>([]);
 
     // Professional Audio States
     const [masterGain, setMasterGain] = useState(1.0);
@@ -368,13 +365,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         }
     }, [isActive]);
 
-    const pushUndo = useCallback((label: string = "Edit") => {
-        if (activeBuffer) {
-            setUndoStack(prev => [...prev.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label }]);
-            setRedoStack([]);
-        }
-    }, [activeBuffer, maxStudioUndo]);
-
     const mixPasteLabel = language === 'ko' ? '\uBBF9\uC2A4' : language === 'ja' ? '\u30DF\u30C3\u30AF\u30B9' : 'Mix';
     const fitSelectionLabel = language === 'ko' ? '\uC120\uD0DD\uAD6C\uAC04 \uB9DE\uCDA4' : language === 'ja' ? '\u9078\u629E\u7BC4\u56F2\u306B\u5408\u308F\u305B\u308B' : 'Fit Selection';
     const gainGraphLabel = language === 'ko' ? '\uAC8C\uC778 \uADF8\uB798\uD504' : language === 'ja' ? '\u30B2\u30A4\u30F3\u30B0\u30E9\u30D5' : 'Gain Graph';
@@ -423,20 +413,12 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
     }, [audioContext]);
 
     const handleUndo = useCallback(() => {
-        if (undoStack.length === 0 || !activeBuffer) return;
-        const prev = undoStack[undoStack.length - 1];
-        setRedoStack(prevSt => [...prevSt.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label: prev.label }]);
-        setUndoStack(prevSt => prevSt.slice(0, -1));
-        onUpdateFile(prev.buffer);
-    }, [undoStack, onUpdateFile, activeBuffer, maxStudioUndo]);
+        onGlobalUndo?.();
+    }, [onGlobalUndo]);
 
     const handleRedo = useCallback(() => {
-        if (redoStack.length === 0 || !activeBuffer) return;
-        const next = redoStack[redoStack.length - 1];
-        setUndoStack(prevSt => [...prevSt.slice(-(maxStudioUndo - 1)), { buffer: activeBuffer, label: next.label }]);
-        setRedoStack(prevSt => prevSt.slice(0, -1));
-        onUpdateFile(next.buffer);
-    }, [redoStack, onUpdateFile, activeBuffer, maxStudioUndo]);
+        onGlobalRedo?.();
+    }, [onGlobalRedo]);
 
     // --- Clipboard Operations ---
     const handleCopy = useCallback(() => {
@@ -450,7 +432,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
     const handleInsertSilence = useCallback(() => {
         if (!activeBuffer) return;
-        pushUndo("Insert Silence");
 
         const hasSelection = editTrim.start > 0.0001 || editTrim.end < 0.9999;
         const startSample = hasSelection
@@ -474,11 +455,10 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         }
 
         onUpdateFile(newBuf);
-    }, [activeBuffer, audioContext, editTrim, playheadPos, pushUndo, onUpdateFile]);
+    }, [activeBuffer, audioContext, editTrim, playheadPos, onUpdateFile]);
 
     const handlePasteMix = useCallback(async () => {
         if (!activeBuffer || !clipboard) return;
-        pushUndo("Mix Paste");
 
         let overlayBuf = clipboard;
         let startSample = Math.floor((lastPlayheadPosRef.current / 100) * activeBuffer.length);
@@ -500,11 +480,10 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
         const newBuf = mixBuffersWithGain(activeBuffer, overlayBuf, startSample, mixPasteGain);
         onUpdateFile(newBuf);
-    }, [activeBuffer, clipboard, playheadPos, editTrim, fitClipboardToSelection, mixPasteGain, pushUndo, onUpdateFile, mixBuffersWithGain]);
+    }, [activeBuffer, clipboard, playheadPos, editTrim, fitClipboardToSelection, mixPasteGain, onUpdateFile, mixBuffersWithGain]);
 
     const handlePasteImprint = useCallback(async () => {
         if (!activeBuffer || !clipboard) return;
-        pushUndo("Imprint");
 
         // Convolve the active buffer (carrier) with clipboard (modulator)
         // This applies the clipboard's texture/reverb characteristic to the selection
@@ -526,17 +505,16 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 }
             }
         }
-    }, [activeBuffer, clipboard, audioContext, editTrim, pushUndo, onUpdateFile]);
+    }, [activeBuffer, clipboard, audioContext, editTrim, onUpdateFile]);
 
     const handleCutSelection = useCallback(() => {
         if (!activeBuffer) return;
-        pushUndo("Cut");
         const newBuf = AudioUtils.deleteRange(audioContext, activeBuffer, editTrim.start, editTrim.end);
         if (newBuf) {
             onUpdateFile(newBuf);
             setEditTrim({ start: 0, end: 1 });
         }
-    }, [activeBuffer, audioContext, editTrim, onUpdateFile, pushUndo]);
+    }, [activeBuffer, audioContext, editTrim, onUpdateFile]);
 
     // --- Fade In / Fade Out ---
     const [fadeDuration, setFadeDuration] = useState(0.5); // 초
@@ -658,8 +636,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         setCompAttack(num(s.compAttack, 0.003));
         setCompRelease(num(s.compRelease, 0.25));
         setFadeDuration(num(s.fadeDuration, 0.5));
-        setUndoStack([]);
-        setRedoStack([]);
         setClipboard(null);
         setImportSeq(seq => seq + 1);
     }, []);
@@ -683,7 +659,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const rangeEnd = hasSelection ? Math.min(activeBuffer.length, Math.ceil(editTrim.end * activeBuffer.length)) : activeBuffer.length;
         const rangeLength = Math.max(0, rangeEnd - rangeStart);
         if (rangeLength <= 0) return;
-        pushUndo("Fade In");
         const newBuf = audioContext.createBuffer(
             activeBuffer.numberOfChannels, activeBuffer.length, sr
         );
@@ -701,7 +676,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
             }
         }
         onUpdateFile(newBuf);
-    }, [activeBuffer, audioContext, editTrim, fadeDuration, pushUndo, onUpdateFile]);
+    }, [activeBuffer, audioContext, editTrim, fadeDuration, onUpdateFile]);
 
     const handleFadeOut = useCallback(() => {
         if (!activeBuffer) return;
@@ -711,7 +686,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         const rangeEnd = hasSelection ? Math.min(activeBuffer.length, Math.ceil(editTrim.end * activeBuffer.length)) : activeBuffer.length;
         const rangeLength = Math.max(0, rangeEnd - rangeStart);
         if (rangeLength <= 0) return;
-        pushUndo("Fade Out");
         const newBuf = audioContext.createBuffer(
             activeBuffer.numberOfChannels, activeBuffer.length, sr
         );
@@ -729,7 +703,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
             }
         }
         onUpdateFile(newBuf);
-    }, [activeBuffer, audioContext, editTrim, fadeDuration, pushUndo, onUpdateFile]);
+    }, [activeBuffer, audioContext, editTrim, fadeDuration, onUpdateFile]);
 
     const handleSaveSelection = useCallback(() => {
         if (!activeBuffer) return;
@@ -779,7 +753,6 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         if (!activeBuffer || !formantFilterSectionEnabled) return;
 
         const hasSelectedRange = editTrim.start > 0.0001 || editTrim.end < 0.9999;
-        pushUndo("Apply Formant Filter");
 
         if (hasSelectedRange) {
             const selectionBuf = AudioUtils.createBufferFromSlice(audioContext, activeBuffer, editTrim.start, editTrim.end);
@@ -808,7 +781,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
         const processed = await renderFormantOnly(activeBuffer);
         if (processed) onUpdateFile(processed);
-    }, [activeBuffer, audioContext, editTrim, formantFilterSectionEnabled, onUpdateFile, pushUndo, renderFormantOnly]);
+    }, [activeBuffer, audioContext, editTrim, formantFilterSectionEnabled, onUpdateFile, renderFormantOnly]);
 
     const stopPlayback = useCallback(() => {
         if (sourceRef.current) { try { sourceRef.current.stop(); } catch (e) { } sourceRef.current = null; }
@@ -956,6 +929,21 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
         };
     }, [isPlaying, isPaused, activeBuffer, renderStudioAudio, audioContext, editTrim, setPlayheadImmediate]);
 
+    useEffect(() => {
+        if (!isActive) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
+            const target = e.target as HTMLElement | null;
+            const tag = target?.tagName?.toLowerCase();
+            if (target && (target.isContentEditable || tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button')) return;
+            if (document.querySelector('[role="dialog"]')) return;
+            e.preventDefault();
+            void togglePlay('all');
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isActive, togglePlay]);
+
     const updatePlayhead = useCallback(() => {
         if (!isPlaying || !activeBuffer) return;
         const elapsed = audioContext.currentTime - startTimeRef.current;
@@ -1070,24 +1058,26 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
             if (e.button === 2) {
                 e.preventDefault();
                 if (hitIdx > 0 && hitIdx < volumeKeyframes.length - 1) {
-                    pushUndo('Delete Gain Keyframe');
-                    setVolumeKeyframes(prev => prev.filter((_, i) => i !== hitIdx));
+                    const before = volumeKeyframes.map(k => ({ ...k }));
+                    const after = before.filter((_, i) => i !== hitIdx);
+                    setVolumeKeyframes(after);
+                    onCommitCustomHistory?.(
+                        () => setVolumeKeyframes(before.map(k => ({ ...k }))),
+                        () => setVolumeKeyframes(after.map(k => ({ ...k }))),
+                    );
                 }
                 return;
             }
 
             const addPoint = e.shiftKey || e.pointerType === 'touch';
             if (hitIdx !== -1 || addPoint) {
+                const before = volumeKeyframes.map(k => ({ ...k }));
+                let latest = before.map(k => ({ ...k }));
                 let targetIdx = hitIdx;
                 if (hitIdx === -1 && addPoint) {
-                    pushUndo('Add Gain Keyframe');
-                    setVolumeKeyframes(prev => {
-                        const next = [...prev, { t: xPct, v: vFromY }].sort((a, b) => a.t - b.t);
-                        targetIdx = next.findIndex(p => Math.abs(p.t - xPct) < 1e-6 && Math.abs(p.v - vFromY) < 1e-6);
-                        return next;
-                    });
-                } else {
-                    pushUndo('Move Gain Keyframe');
+                    latest = [...before, { t: xPct, v: vFromY }].sort((a, b) => a.t - b.t);
+                    targetIdx = latest.findIndex(p => Math.abs(p.t - xPct) < 1e-6 && Math.abs(p.v - vFromY) < 1e-6);
+                    setVolumeKeyframes(latest);
                 }
 
                 const move = (me: PointerEvent) => {
@@ -1106,6 +1096,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                         const maxT = isLast ? 1 : next[targetIdx + 1].t - 0.001;
                         const nextT = isFirst ? 0 : isLast ? 1 : Math.max(minT, Math.min(maxT, curXPct));
                         next[targetIdx] = { t: nextT, v: curV };
+                        latest = next.map(k => ({ ...k }));
                         return next;
                     });
                 };
@@ -1113,6 +1104,14 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 const up = () => {
                     window.removeEventListener('pointermove', move);
                     window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+                    const changed = latest.length !== before.length || latest.some((k, i) => Math.abs(k.t - before[i].t) > 1e-6 || Math.abs(k.v - before[i].v) > 1e-6);
+                    if (changed) {
+                        const after = latest.map(k => ({ ...k }));
+                        onCommitCustomHistory?.(
+                            () => setVolumeKeyframes(before.map(k => ({ ...k }))),
+                            () => setVolumeKeyframes(after.map(k => ({ ...k }))),
+                        );
+                    }
                 };
 
                 window.addEventListener('pointermove', move);
@@ -1144,7 +1143,7 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
 
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
-    }, [showAutomation, volumeKeyframes, pushUndo, activeBuffer, setPlayheadImmediate]);
+    }, [showAutomation, volumeKeyframes, onCommitCustomHistory, activeBuffer, setPlayheadImmediate]);
 
     const formatTime = (sec: number) => {
         const m = Math.floor(sec / 60), s = Math.floor(sec % 60), ms = Math.floor((sec % 1) * 1000);
@@ -1167,8 +1166,8 @@ const StudioTab: React.FC<StudioTabProps> = ({ audioContext, activeFile, files, 
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 pb-4 flex-shrink-0">
                     <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto custom-scrollbar pb-1">
                         <div className="flex shrink-0 whitespace-nowrap bg-slate-100 p-1 rounded-lg gap-1 border border-slate-200 shadow-sm">
-                            <button onClick={handleUndo} disabled={undoStack.length === 0} title={text.undo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Undo2 size={16} /></button>
-                            <button onClick={handleRedo} disabled={redoStack.length === 0} title={text.redo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Redo2 size={16} /></button>
+                            <button onClick={handleUndo} disabled={!canGlobalUndo} title={text.undo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Undo2 size={16} /></button>
+                            <button onClick={handleRedo} disabled={!canGlobalRedo} title={text.redo} className="p-1.5 hover:bg-white rounded text-slate-900 disabled:opacity-30"><Redo2 size={16} /></button>
                             <div className="w-px h-4 bg-slate-300 mx-1"></div>
                             <button onClick={() => togglePlay('all')} className={`px-3 py-1.5 rounded-md text-xs font-black flex items-center gap-2 transition-all ${isPlaying ? 'bg-white shadow text-slate-900' : 'hover:bg-white text-slate-600'}`}>{isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />} {isPlaying ? text.pause : text.play}</button>
                             <button onClick={handleStop} className="px-3 py-1.5 rounded-md text-xs font-black flex items-center gap-2 hover:bg-white text-red-500 transition-colors font-black"><Square size={14} fill="currentColor" /> {text.stop}</button>

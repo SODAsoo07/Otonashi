@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Search, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { useAppFeedback } from '../../contexts/AppFeedbackContext';
 import { AudioFile } from '../../types';
 import {
   consonantLengthFactor,
@@ -231,6 +232,14 @@ const TEXT = {
       clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음', seam: '이음새',
       'source-not-sustained': '지속 구간 부족', 'source-unpitched': '음높이 없음',
     } as Record<string, string>,
+    gridSearchPlaceholder: '음절 검색 (예: か, 가, ka)...',
+    gridFilterAll: '전체',
+    gridFilterIssues: '문제',
+    gridFilterEdited: '편집됨',
+    gridNoMatch: '조건에 맞는 칸이 없습니다.',
+    gridKeyboardHint: '방향키 이동 · Space 재생/정지 · Esc 해제',
+    showAllIssues: (n: number) => `이슈 ${n}개 모두 보기`,
+    showFewerIssues: '간략히 보기',
   },
   en: {
     title: 'Easy Mode',
@@ -389,6 +398,14 @@ const TEXT = {
       clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel', seam: 'Seam',
       'source-not-sustained': 'No steady part', 'source-unpitched': 'No pitch',
     } as Record<string, string>,
+    gridSearchPlaceholder: 'Search cells (e.g. か, 가, ka)...',
+    gridFilterAll: 'All',
+    gridFilterIssues: 'Issues',
+    gridFilterEdited: 'Edited',
+    gridNoMatch: 'No cells match the current filter.',
+    gridKeyboardHint: 'Arrows navigate · Space play/stop · Esc clear',
+    showAllIssues: (n: number) => `Show all ${n} issues`,
+    showFewerIssues: 'Show fewer',
   },
   ja: {
     title: '簡単モード',
@@ -547,6 +564,14 @@ const TEXT = {
       clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音', seam: 'つなぎ目',
       'source-not-sustained': '持続部なし', 'source-unpitched': '音高なし',
     } as Record<string, string>,
+    gridSearchPlaceholder: '音節を検索 (例: か, 가, ka)...',
+    gridFilterAll: 'すべて',
+    gridFilterIssues: '問題あり',
+    gridFilterEdited: '編集済み',
+    gridNoMatch: '条件に一致するマスがありません。',
+    gridKeyboardHint: '矢印キー移動 · Space 再生/停止 · Esc 解除',
+    showAllIssues: (n: number) => `全 ${n} 件を表示`,
+    showFewerIssues: '折りたたむ',
   },
 } as const;
 
@@ -669,6 +694,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
 
 const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
   const { language } = useLanguage();
+  const feedback = useAppFeedback();
   const text = TEXT[language];
   const { settings } = recipe;
   const synthClientRef = useRef<EasySynthClient | null>(null);
@@ -732,6 +758,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [gridSearch, setGridSearch] = useState('');
+  const [gridFilter, setGridFilter] = useState<'all' | 'issues' | 'edited'>('all');
+  const [showAllIssues, setShowAllIssues] = useState(false);
   // 음원 점검 panel open / folded, remembered in this browser.
   const [checkOpen, setCheckOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('otonashi-easy-check-open') !== '0'; } catch { return true; }
@@ -1444,7 +1473,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         if (!result) return;
         setBank(result);
       }
-      if (result.check.errors > 0 && !window.confirm(text.exportWithErrors(result.check.errors))) return;
+      if (result.check.errors > 0 && !(await feedback.confirm({ message: text.exportWithErrors(result.check.errors), danger: true }))) return;
       const folderName = settings.name || `otonashi-${format}`;
       let files = null;
       try {
@@ -1498,8 +1527,157 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   );
   const o: EntryOverride = (selected && settings.overrides[selected]) || {};
   const bankIssues = (bank?.check.issues ?? []).filter(i => !i.alias);
+  const aliasIssues = (bank?.check.issues ?? []).filter(i => Boolean(i.alias));
   const pitchLabel = PITCH_OPTIONS.find(p => Math.abs(p.hz - settings.targetHz) < 0.5)?.label ?? `${settings.targetHz.toFixed(1)} Hz`;
   const outdated = recipe.rendererVersion !== EASY_RENDERER_VERSION;
+
+  const issueCellCount = useMemo(
+    () => bankEntries.filter(e => (issuesByAlias.get(e.alias)?.length ?? 0) > 0).length,
+    [bankEntries, issuesByAlias],
+  );
+  const editedCellCount = useMemo(
+    () => bankEntries.filter(e => Boolean(settings.overrides[e.alias])).length,
+    [bankEntries, settings.overrides],
+  );
+
+  const normalizedGridSearch = gridSearch.trim().toLowerCase();
+  const matchesCellFilter = useCallback((entry: TandokuEntry) => {
+    if (gridFilter === 'issues' && (issuesByAlias.get(entry.alias)?.length ?? 0) === 0) return false;
+    if (gridFilter === 'edited' && !settings.overrides[entry.alias]) return false;
+    if (normalizedGridSearch) {
+      const hay = `${entry.alias} ${entry.label ?? ''} ${entry.roman}`.toLowerCase();
+      if (!hay.includes(normalizedGridSearch)) return false;
+    }
+    return true;
+  }, [gridFilter, issuesByAlias, normalizedGridSearch, settings.overrides]);
+
+  const isFilteringGrid = gridFilter !== 'all' || normalizedGridSearch.length > 0;
+  const visibleGrid = useMemo(() => {
+    if (!isFilteringGrid) return grid;
+    return grid
+      .map(rowItem => ({
+        ...rowItem,
+        cells: rowItem.cells.map(cell => (cell && matchesCellFilter(cell) ? cell : null)),
+      }))
+      .filter(rowItem => rowItem.cells.some(c => c !== null));
+  }, [grid, isFilteringGrid, matchesCellFilter]);
+
+  const keyboardStateRef = useRef({
+    playing,
+    renderingPhrase,
+    selected,
+    selectedEntry,
+    selectedAliases,
+    prepared,
+    visibleGrid,
+    gridOpen,
+    playCell,
+    playTestPhrase,
+    stop,
+  });
+  keyboardStateRef.current = {
+    playing,
+    renderingPhrase,
+    selected,
+    selectedEntry,
+    selectedAliases,
+    prepared,
+    visibleGrid,
+    gridOpen,
+    playCell,
+    playTestPhrase,
+    stop,
+  };
+
+  useEffect(() => {
+    if (!isActive || importModalOpen || otoSplitOpen || rangePicker !== null || qualityHelpOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (target && (target.isContentEditable || tag === 'input' || tag === 'textarea' || tag === 'select')) return;
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const cur = keyboardStateRef.current;
+      if (e.code === 'Space') {
+        if (tag === 'button') return;
+        if (!cur.prepared) return;
+        e.preventDefault();
+        if (cur.playing || cur.renderingPhrase) {
+          cur.stop();
+        } else if (cur.selectedEntry) {
+          cur.playCell(cur.selectedEntry);
+        } else {
+          void cur.playTestPhrase();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (cur.playing || cur.renderingPhrase) {
+          e.preventDefault();
+          cur.stop();
+        } else if (cur.selectedAliases.length > 0 || cur.selected) {
+          e.preventDefault();
+          setSelectedAliases([]);
+          setSelected(null);
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (!cur.prepared || !cur.gridOpen || cur.visibleGrid.length === 0) return;
+        const rows = cur.visibleGrid;
+        let curRowIdx = -1;
+        let curColIdx = -1;
+        if (cur.selected) {
+          for (let r = 0; r < rows.length; r++) {
+            const c = rows[r].cells.findIndex(cell => cell?.alias === cur.selected);
+            if (c !== -1) { curRowIdx = r; curColIdx = c; break; }
+          }
+        }
+        let nextEntry: TandokuEntry | null = null;
+        if (curRowIdx === -1) {
+          for (const row of rows) {
+            const first = row.cells.find((cell): cell is TandokuEntry => cell !== null);
+            if (first) { nextEntry = first; break; }
+          }
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const flat: TandokuEntry[] = [];
+          for (const row of rows) {
+            for (const cell of row.cells) {
+              if (cell) flat.push(cell);
+            }
+          }
+          const idx = flat.findIndex(cell => cell.alias === cur.selected);
+          if (idx !== -1 && flat.length > 0) {
+            const delta = e.key === 'ArrowRight' ? 1 : -1;
+            nextEntry = flat[(idx + delta + flat.length) % flat.length];
+          }
+        } else {
+          const delta = e.key === 'ArrowDown' ? 1 : -1;
+          for (let step = 1; step <= rows.length; step++) {
+            const r = (curRowIdx + delta * step + rows.length) % rows.length;
+            const candidate = rows[r].cells[curColIdx];
+            if (candidate) { nextEntry = candidate; break; }
+            const nearest = rows[r].cells
+              .map((cell, idx) => (cell ? { cell, dist: Math.abs(idx - curColIdx) } : null))
+              .filter((x): x is { cell: TandokuEntry; dist: number } => x !== null)
+              .sort((a, b) => a.dist - b.dist)[0];
+            if (nearest) { nextEntry = nearest.cell; break; }
+          }
+        }
+        if (nextEntry) {
+          e.preventDefault();
+          setSelected(nextEntry.alias);
+          setSelectedAliases([nextEntry.alias]);
+          cur.playCell(nextEntry);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isActive, importModalOpen, otoSplitOpen, rangePicker, qualityHelpOpen]);
 
   return (
     <div data-testid="easy-mode-screen" className="flex-1 p-6 flex flex-col gap-5 overflow-y-auto custom-scrollbar font-sans">
@@ -1567,6 +1745,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <input
               ref={uploadRef}
               type="file"
+              multiple
               accept=".wav,.mp3,audio/*"
               className="hidden"
               onChange={async e => {
@@ -1908,6 +2087,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   onClick={() => {
                     setSelected(null);
                     setSelectedAliases([]);
+                    setGridSearch('');
+                    setGridFilter('all');
                     const nextAdapter = getLanguageAdapter(l);
                     const nextFormat = nextAdapter.resolveFormat(recipe.format);
                     const currentDefault = langAdapter.defaultBankName(format);
@@ -2133,7 +2314,53 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   </div>
                 )}
               </div>
-              {gridOpen && grid.map(({ row, label, cells }) => {
+                {gridOpen && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2">
+                    <div className="relative flex min-w-[150px] flex-1 items-center">
+                      <Search size={12} className="pointer-events-none absolute left-2.5 text-slate-400" />
+                      <input
+                        data-testid="easy-grid-search"
+                        type="text"
+                        value={gridSearch}
+                        onChange={e => setGridSearch(e.target.value)}
+                        placeholder={text.gridSearchPlaceholder}
+                        className="w-full rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-6 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-400"
+                      />
+                      {gridSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setGridSearch('')}
+                          className="absolute right-1.5 rounded p-0.5 text-slate-400 hover:text-slate-600"
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
+                      {([
+                        { id: 'all', label: text.gridFilterAll, count: null },
+                        { id: 'issues', label: text.gridFilterIssues, count: issueCellCount },
+                        { id: 'edited', label: text.gridFilterEdited, count: editedCellCount },
+                      ] as const).map(item => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`easy-grid-filter-${item.id}`}
+                          aria-pressed={gridFilter === item.id}
+                          onClick={() => setGridFilter(item.id)}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-black transition-colors ${gridFilter === item.id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                        >
+                          {item.label}{item.count !== null && item.count > 0 ? ` (${item.count})` : ''}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="hidden lg:inline text-[10px] font-bold text-slate-400">{text.gridKeyboardHint}</span>
+                  </div>
+                )}
+              {gridOpen && visibleGrid.length === 0 && (
+                <p data-testid="easy-grid-empty" className="py-6 text-center text-xs font-bold text-slate-400">{text.gridNoMatch}</p>
+              )}
+              {gridOpen && visibleGrid.map(({ row, label, cells }) => {
                 const rowEntries = cells.filter((c): c is TandokuEntry => c !== null);
                 const rowAllSelected = rowEntries.length > 0 && rowEntries.every(c => selectedSet.has(c.alias));
                 return (
@@ -2295,12 +2522,42 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 {i.message.includes('[') ? i.message : (text.sourceNotice[i.code] ?? i.message)}
               </p>
             ))}
-            {checkOpen && (bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
-              <button key={k} onClick={() => { setSelected(i.alias!); setSelectedAliases([i.alias!]); }} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
-                {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
-                <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
-              </button>
-            ))}
+            {checkOpen && aliasIssues.length > 0 && (
+              <div className="space-y-1">
+                <div className="max-h-56 space-y-1 overflow-y-auto pr-1 custom-scrollbar">
+                  {(showAllIssues ? aliasIssues : aliasIssues.slice(0, 8)).map((i, k) => (
+                    <button
+                      key={k}
+                      onClick={() => {
+                        setSelected(i.alias!);
+                        setSelectedAliases([i.alias!]);
+                        if (!gridOpen) setGridOpen(true);
+                        if (isFilteringGrid) {
+                          setGridSearch('');
+                          setGridFilter('all');
+                        }
+                        const target = bankEntries.find(e => e.alias === i.alias);
+                        if (target) playCell(target);
+                      }}
+                      className={`flex w-full gap-1.5 rounded-md px-1 py-0.5 text-left text-[10px] font-bold leading-snug hover:bg-slate-50 ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}
+                    >
+                      {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
+                      <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
+                    </button>
+                  ))}
+                </div>
+                {aliasIssues.length > 8 && (
+                  <button
+                    type="button"
+                    data-testid="easy-check-show-all"
+                    onClick={() => setShowAllIssues(v => !v)}
+                    className="text-[10px] font-black text-indigo-600 hover:underline"
+                  >
+                    {showAllIssues ? text.showFewerIssues : text.showAllIssues(aliasIssues.length)}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div>
           {selectedEntries.length > 1 && prepared ? (() => {

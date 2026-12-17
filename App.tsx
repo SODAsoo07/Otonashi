@@ -1,5 +1,5 @@
 ﻿import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
-import { Activity, AudioLines, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Mic2, MoreVertical, Redo2, Undo2, Upload, User, Volume2, Wand2, X } from 'lucide-react';
+import { Activity, AudioLines, Check, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Loader2, Mic2, MoreVertical, Redo2, Undo2, Upload, Volume2, Wand2, X } from 'lucide-react';
 import type JSZip from 'jszip';
 import FileRack from './components/FileRack';
 import HelpModal from './components/HelpModal';
@@ -17,6 +17,7 @@ import { resamplePcm, UTAU_SAMPLE_RATE } from './packages/engine-renderer/src/ut
 import type { ConsonantSpec } from './packages/engine-renderer/src/consonant/types';
 import { withoutBankConsonant } from './packages/engine-renderer/src/voicebank/build';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
+import { AppFeedbackProvider, useAppFeedback } from './contexts/AppFeedbackContext';
 import { AudioFile, UIConfig } from './types';
 import { LANGUAGE_LABELS } from './utils/translations';
 import { useIsMobile } from './utils/useIsMobile';
@@ -62,10 +63,17 @@ import {
 
 type TabId = ProjectTabId;
 type AppMode = ProjectAppMode;
-type HistoryState = {
-    files: AudioFile[];
-    activeFileId: string | null;
-};
+type HistoryState =
+    | {
+        kind?: 'files';
+        files: AudioFile[];
+        activeFileId: string | null;
+    }
+    | {
+        kind: 'custom';
+        undo: () => void;
+        redo: () => void;
+    };
 type TabHistory = {
     undo: HistoryState[];
     redo: HistoryState[];
@@ -116,15 +124,27 @@ const APP_TEXT = {
             sim: '성도',
             vocoder: '보코더',
         },
-        undo: '현재 탭 작업 되돌리기',
-        redo: '현재 탭 작업 다시 실행',
-        exportProject: '프로젝트 저장',
+        undo: '현재 탭 작업 되돌리기 (Ctrl+Z)',
+        redo: '현재 탭 작업 다시 실행 (Ctrl+Shift+Z / Ctrl+Y)',
+        exportProject: '프로젝트 저장 (Ctrl+S)',
         importProject: '프로젝트 열기',
+        autosaveSaving: '자동 저장 중...',
+        autosavePending: '변경됨',
+        autosaveSaved: (time: string) => `자동 저장됨 ${time}`,
+        help: '사용 가이드',
         projectSaveError: '프로젝트를 저장하는 중 오류가 발생했습니다.',
         projectLoadError: '프로젝트를 불러오는 중 오류가 발생했습니다.',
         projectTooLarge: '프로젝트 크기가 안전 한도를 초과했습니다.',
         projectInvalidFormat: '유효한 OTONASHI 프로젝트 파일(.otz / .json)이 아닙니다.',
         projectMissingAudio: (count: number) => `프로젝트를 불러왔지만 오디오 파일 ${count}개를 찾을 수 없어 제외되었습니다.`,
+        projectSavedToast: '프로젝트(.otz)를 저장했습니다.',
+        projectLoadedToast: '프로젝트를 불러왔습니다.',
+        uploadTooMany: (max: number) => `파일이 너무 많습니다. 한 번에 최대 ${max}개까지 업로드할 수 있습니다.`,
+        uploadTooLarge: '업로드 총 용량이 안전 한도를 초과했습니다. 파일 크기를 줄여 주세요.',
+        uploadSkipped: (count: number) => `오디오 파일 ${count}개는 용량 초과 또는 형식 오류로 건너뛰었습니다.`,
+        saveToRackTitle: '보관함에 저장',
+        saveToRackPrompt: '보관함에 저장할 파일 이름을 입력하세요.',
+        savedToRackToast: (name: string) => `보관함에 「${name}」을(를) 저장했습니다.`,
     },
     en: {
         subtitle: 'Augmented Vocal-Tract & Nasal Simulator',
@@ -136,15 +156,27 @@ const APP_TEXT = {
             sim: 'Vocal Tract',
             vocoder: 'Vocoder',
         },
-        undo: 'Undo current tab',
-        redo: 'Redo current tab',
-        exportProject: 'Save project',
+        undo: 'Undo current tab (Ctrl+Z)',
+        redo: 'Redo current tab (Ctrl+Shift+Z / Ctrl+Y)',
+        exportProject: 'Save project (Ctrl+S)',
         importProject: 'Open project',
+        autosaveSaving: 'Autosaving...',
+        autosavePending: 'Unsaved',
+        autosaveSaved: (time: string) => `Autosaved ${time}`,
+        help: 'Guide',
         projectSaveError: 'An error occurred while saving the project.',
         projectLoadError: 'An error occurred while loading the project.',
         projectTooLarge: 'The project exceeds the safe size limit.',
         projectInvalidFormat: 'This file is not a valid OTONASHI project (.otz / .json).',
         projectMissingAudio: (count: number) => `Project loaded, but ${count} audio file(s) were missing from the archive.`,
+        projectSavedToast: 'Project (.otz) saved.',
+        projectLoadedToast: 'Project loaded.',
+        uploadTooMany: (max: number) => `Too many files. Please upload up to ${max} files at once.`,
+        uploadTooLarge: 'Upload size exceeds the safe limit. Please reduce the total file size.',
+        uploadSkipped: (count: number) => `Skipped ${count} audio file(s) due to size limit or unsupported format.`,
+        saveToRackTitle: 'Save to Rack',
+        saveToRackPrompt: 'Enter a file name to save in the rack.',
+        savedToRackToast: (name: string) => `Saved "${name}" to the file rack.`,
     },
     ja: {
         subtitle: 'Augmented Vocal-Tract & Nasal Simulator',
@@ -156,20 +188,33 @@ const APP_TEXT = {
             sim: '声道',
             vocoder: 'ボコーダー',
         },
-        undo: '現在のタブを元に戻す',
-        redo: '現在のタブをやり直す',
-        exportProject: 'プロジェクトを保存',
+        undo: '現在のタブを元に戻す (Ctrl+Z)',
+        redo: '現在のタブをやり直す (Ctrl+Shift+Z / Ctrl+Y)',
+        exportProject: 'プロジェクトを保存 (Ctrl+S)',
         importProject: 'プロジェクトを開く',
+        autosaveSaving: '自動保存中...',
+        autosavePending: '未保存',
+        autosaveSaved: (time: string) => `自動保存 ${time}`,
+        help: 'ガイド',
         projectSaveError: 'プロジェクトの保存中にエラーが発生しました。',
         projectLoadError: 'プロジェクトの読み込み中にエラーが発生しました。',
         projectTooLarge: 'プロジェクトのサイズが安全上限を超えています。',
         projectInvalidFormat: '有効な OTONASHI プロジェクトファイル (.otz / .json) ではありません。',
         projectMissingAudio: (count: number) => `プロジェクトを読み込みましたが、${count} 件の音声ファイルが見つかりませんでした。`,
+        projectSavedToast: 'プロジェクト (.otz) を保存しました。',
+        projectLoadedToast: 'プロジェクトを読み込みました。',
+        uploadTooMany: (max: number) => `ファイル数が多すぎます。一度に最大 ${max} 件までアップロードできます。`,
+        uploadTooLarge: 'アップロード合計サイズが安全上限を超えています。ファイルサイズを減らしてください。',
+        uploadSkipped: (count: number) => `${count} 件の音声ファイルはサイズ超過または形式エラーのためスキップしました。`,
+        saveToRackTitle: 'ラックに保存',
+        saveToRackPrompt: 'ラックに保存するファイル名を入力してください。',
+        savedToRackToast: (name: string) => `ラックに「${name}」を保存しました。`,
     },
 } as const;
 
 const AppContent: React.FC = () => {
     const { language, cycleLanguage } = useLanguage();
+    const feedback = useAppFeedback();
     const text = APP_TEXT[language];
     const [audioContext] = useState(() => new (window.AudioContext || (window as any).webkitAudioContext)());
     const [files, setFiles] = useState<AudioFile[]>([]);
@@ -258,6 +303,9 @@ const AppContent: React.FC = () => {
     const [projectImportSeq, setProjectImportSeq] = useState(0);
     const lastProjectImportSeqRef = useRef(0);
     const [isProjectBusy, setIsProjectBusy] = useState(false);
+    const [autosaveState, setAutosaveState] = useState<'idle' | 'pending' | 'saving' | 'saved'>('idle');
+    const [lastAutosavedAt, setLastAutosavedAt] = useState<number | null>(null);
+    const exportProjectRef = useRef<() => Promise<void>>(async () => {});
     const [advancedRevision, setAdvancedRevision] = useState(0);
     const notifyAdvancedStateChange = useCallback(() => {
         setAdvancedRevision(v => v + 1);
@@ -314,7 +362,7 @@ const AppContent: React.FC = () => {
     const commitHistory = useCallback((currentFiles: AudioFile[], currentActiveFileId: string | null, targetTab: TabId = activeTab) => {
         setTabHistories(prev => {
             const tabHistory = prev[targetTab];
-            const nextUndo = [...tabHistory.undo.slice(-(maxHistorySteps - 1)), { files: [...currentFiles], activeFileId: currentActiveFileId }];
+            const nextUndo: HistoryState[] = [...tabHistory.undo.slice(-(maxHistorySteps - 1)), { kind: 'files', files: [...currentFiles], activeFileId: currentActiveFileId }];
             return {
                 ...prev,
                 [targetTab]: {
@@ -325,6 +373,20 @@ const AppContent: React.FC = () => {
         });
     }, [activeTab, maxHistorySteps]);
 
+    const commitCustomHistory = useCallback((undo: () => void, redo: () => void, targetTab: TabId = 'editor') => {
+        setTabHistories(prev => {
+            const tabHistory = prev[targetTab];
+            const nextUndo: HistoryState[] = [...tabHistory.undo.slice(-(maxHistorySteps - 1)), { kind: 'custom', undo, redo }];
+            return {
+                ...prev,
+                [targetTab]: {
+                    undo: nextUndo,
+                    redo: [],
+                },
+            };
+        });
+    }, [maxHistorySteps]);
+
     const handleGlobalUndo = useCallback(() => {
         // In easy mode, undo is easy mode's own (not the rack's: that removed the source file).
         if (appMode === 'easy') { stepEasyHistory('undo'); return; }
@@ -332,13 +394,28 @@ const AppContent: React.FC = () => {
         if (!currentHistory || currentHistory.undo.length === 0) return;
         const prevState = currentHistory.undo[currentHistory.undo.length - 1];
 
+        if (prevState.kind === 'custom') {
+            setTabHistories(prev => {
+                const history = prev[activeTab];
+                return {
+                    ...prev,
+                    [activeTab]: {
+                        undo: history.undo.slice(0, -1),
+                        redo: [...history.redo, prevState],
+                    },
+                };
+            });
+            prevState.undo();
+            return;
+        }
+
         setTabHistories(prev => {
             const history = prev[activeTab];
             return {
                 ...prev,
                 [activeTab]: {
                     undo: history.undo.slice(0, -1),
-                    redo: [...history.redo, { files: [...files], activeFileId }],
+                    redo: [...history.redo, { kind: 'files', files: [...files], activeFileId }],
                 },
             };
         });
@@ -352,12 +429,27 @@ const AppContent: React.FC = () => {
         if (!currentHistory || currentHistory.redo.length === 0) return;
         const nextState = currentHistory.redo[currentHistory.redo.length - 1];
 
+        if (nextState.kind === 'custom') {
+            setTabHistories(prev => {
+                const history = prev[activeTab];
+                return {
+                    ...prev,
+                    [activeTab]: {
+                        undo: [...history.undo, nextState],
+                        redo: history.redo.slice(0, -1),
+                    },
+                };
+            });
+            nextState.redo();
+            return;
+        }
+
         setTabHistories(prev => {
             const history = prev[activeTab];
             return {
                 ...prev,
                 [activeTab]: {
-                    undo: [...history.undo, { files: [...files], activeFileId }],
+                    undo: [...history.undo, { kind: 'files', files: [...files], activeFileId }],
                     redo: history.redo.slice(0, -1),
                 },
             };
@@ -630,11 +722,22 @@ const AppContent: React.FC = () => {
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (!(e.ctrlKey || e.metaKey)) return;
+            const key = e.key.toLowerCase();
+            if (key === 's' && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                void exportProjectRef.current();
+                return;
+            }
             const target = e.target as HTMLElement | null;
             const tagName = target?.tagName?.toLowerCase();
             const isTextInput = !!target && (target.isContentEditable || tagName === 'input' || tagName === 'textarea' || tagName === 'select');
             if (isTextInput) return;
-            if (e.key.toLowerCase() !== 'z') return;
+            if (key === 'y' && !e.shiftKey) {
+                e.preventDefault();
+                handleGlobalRedo();
+                return;
+            }
+            if (key !== 'z') return;
             e.preventDefault();
             if (e.shiftKey) handleGlobalRedo();
             else handleGlobalUndo();
@@ -688,6 +791,7 @@ const AppContent: React.FC = () => {
         const sigAtStart = autosaveSignatureRef.current;
         autosaveInFlightRef.current = true;
         autosaveQueuedRef.current = false;
+        setAutosaveState('saving');
         try {
             const manifest = buildPackedProjectManifest();
             const audioInputs = files.map(f => ({
@@ -705,9 +809,14 @@ const AppContent: React.FC = () => {
             }
             if (autosaveEpochRef.current === epochAtStart) {
                 lastAutosaveSignatureRef.current = sigAtStart;
+                setLastAutosavedAt(Date.now());
+                setAutosaveState('saved');
             }
         } catch (err) {
             console.warn('Autosave failed', err);
+            if (autosaveEpochRef.current === epochAtStart) {
+                setAutosaveState('pending');
+            }
         } finally {
             autosaveInFlightRef.current = false;
             if (autosaveQueuedRef.current && autosaveEpochRef.current === epochAtStart && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
@@ -722,10 +831,12 @@ const AppContent: React.FC = () => {
         if (projectImportSeq !== lastProjectImportSeqRef.current) {
             lastProjectImportSeqRef.current = projectImportSeq;
             lastAutosaveSignatureRef.current = autosaveSignature;
+            setAutosaveState('idle');
             return;
         }
         if (autosaveBlocked) return;
         if (lastAutosaveSignatureRef.current === autosaveSignature) return;
+        setAutosaveState('pending');
         if (autosaveTimerRef.current) {
             window.clearTimeout(autosaveTimerRef.current);
         }
@@ -773,15 +884,15 @@ const AppContent: React.FC = () => {
             // so closing within 10s of recovery never loses the recovered session.
             setPendingRecoveryTs(null);
             if (missingNames.length > 0) {
-                alert(text.projectMissingAudio(missingNames.length));
+                feedback.toast(text.projectMissingAudio(missingNames.length), 'warning', 6000);
             }
         } catch (err) {
             console.warn('Failed to recover autosave', err);
-            alert(text.projectLoadError);
+            feedback.toast(text.projectLoadError, 'error');
         } finally {
             setIsRecovering(false);
         }
-    }, [applyAutosavePayload, text]);
+    }, [applyAutosavePayload, feedback, text]);
 
     const handleDiscardAutosave = useCallback(() => {
         autosaveEpochRef.current += 1;
@@ -792,39 +903,52 @@ const AppContent: React.FC = () => {
 
     const handleFileUpload = async (filesToUpload: FileList | File[]) => {
         await ensureAudioContext();
-        commitHistory(files, activeFileId);
-        const nextFiles = [...files];
         const incoming = Array.from(filesToUpload);
+        if (incoming.length === 0) return;
         if (incoming.length > MAX_UPLOAD_FILES) {
-            alert(`Too many files. Please upload up to ${MAX_UPLOAD_FILES} files at once.`);
+            feedback.toast(text.uploadTooMany(MAX_UPLOAD_FILES), 'warning');
             return;
         }
 
         const totalBytes = incoming.reduce((sum, f) => sum + (f?.size ?? 0), 0);
         if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
-            alert('Upload size is too large. Please reduce the total file size.');
+            feedback.toast(text.uploadTooLarge, 'warning');
             return;
         }
 
+        const decoded: AudioFile[] = [];
+        let skippedCount = 0;
         for (const file of incoming) {
-            if (file.size === 0) continue;
+            if (file.size === 0) {
+                skippedCount++;
+                continue;
+            }
             if (file.size > MAX_FILE_BYTES) {
                 console.warn('Skipping oversized file', file.name);
+                skippedCount++;
                 continue;
             }
             try {
                 const arrayBuffer = await file.arrayBuffer();
                 const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-                nextFiles.push({
+                decoded.push({
                     id: Math.random().toString(36).substr(2, 9),
                     name: file.name,
                     buffer: audioBuffer,
                 });
             } catch (err) {
                 console.error('Decoding failed', err);
+                skippedCount++;
             }
         }
 
+        if (skippedCount > 0) {
+            feedback.toast(text.uploadSkipped(skippedCount), 'warning', 5000);
+        }
+        if (decoded.length === 0) return;
+
+        commitHistory(files, activeFileId);
+        const nextFiles = [...files, ...decoded];
         setFiles(nextFiles);
         if (!activeFileId && nextFiles.length > 0) {
             setActiveFileId(nextFiles[0].id);
@@ -837,17 +961,19 @@ const AppContent: React.FC = () => {
         try {
             const blob = await buildPackedProjectBlob();
             triggerBlobDownload(blob, `otonashi_project_${Date.now()}.otz`);
+            feedback.toast(text.projectSavedToast, 'success');
         } catch (err) {
             console.error('Project export failed', err);
             if (err instanceof ProjectStorageError && (err.code === 'PROJECT_TOO_LARGE' || err.code === 'TOO_MANY_ENTRIES' || err.code === 'ENTRY_TOO_LARGE' || err.code === 'TOTAL_UNCOMPRESSED_TOO_LARGE')) {
-                alert(text.projectTooLarge);
+                feedback.toast(text.projectTooLarge, 'error');
             } else {
-                alert(text.projectSaveError);
+                feedback.toast(text.projectSaveError, 'error');
             }
         } finally {
             setIsProjectBusy(false);
         }
     };
+    exportProjectRef.current = handleProjectExport;
 
     const handleProjectImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -857,12 +983,12 @@ const AppContent: React.FC = () => {
             return;
         }
         if (file.size === 0) {
-            alert(text.projectInvalidFormat);
+            feedback.toast(text.projectInvalidFormat, 'error');
             e.target.value = '';
             return;
         }
         if (file.size > MAX_PROJECT_BYTES) {
-            alert(text.projectTooLarge);
+            feedback.toast(text.projectTooLarge, 'error');
             e.target.value = '';
             return;
         }
@@ -874,27 +1000,30 @@ const AppContent: React.FC = () => {
                 const { manifest, zip } = await readPackedManifestOnly(arrayBuffer);
                 const missingNames = await applyPackedProjectData(manifest, zip);
                 if (missingNames.length > 0) {
-                    alert(text.projectMissingAudio(missingNames.length));
+                    feedback.toast(text.projectMissingAudio(missingNames.length), 'warning', 6000);
+                } else {
+                    feedback.toast(text.projectLoadedToast, 'success');
                 }
             } else {
                 const decodedText = new TextDecoder('utf-8').decode(arrayBuffer);
                 const data = JSON.parse(decodedText) as unknown;
                 await applyLegacyProjectData(data);
+                feedback.toast(text.projectLoadedToast, 'success');
             }
         } catch (err) {
             console.error('Project import failed', err);
             if (err instanceof ProjectStorageError) {
                 if (err.code === 'PROJECT_TOO_LARGE' || err.code === 'TOO_MANY_ENTRIES' || err.code === 'ENTRY_TOO_LARGE' || err.code === 'TOTAL_UNCOMPRESSED_TOO_LARGE') {
-                    alert(text.projectTooLarge);
+                    feedback.toast(text.projectTooLarge, 'error');
                 } else if (err.code === 'INVALID_MANIFEST' || err.code === 'INVALID_LEGACY_PROJECT' || err.code === 'INVALID_AUDIO_PAYLOAD') {
-                    alert(text.projectInvalidFormat);
+                    feedback.toast(text.projectInvalidFormat, 'error');
                 } else {
-                    alert(text.projectLoadError);
+                    feedback.toast(text.projectLoadError, 'error');
                 }
             } else if (err instanceof SyntaxError) {
-                alert(text.projectInvalidFormat);
+                feedback.toast(text.projectInvalidFormat, 'error');
             } else {
-                alert(text.projectLoadError);
+                feedback.toast(text.projectLoadError, 'error');
             }
         } finally {
             setIsProjectBusy(false);
@@ -902,24 +1031,30 @@ const AppContent: React.FC = () => {
         }
     };
 
-    const addToRack = (buffer: AudioBuffer, name: string) => {
-        commitHistory(files, activeFileId);
+    const addToRack = async (buffer: AudioBuffer, name: string, options?: { skipPrompt?: boolean }): Promise<string | null> => {
         const suggested = `${name}_${fileCounter.toString().padStart(3, '0')}`;
-        const input = window.prompt(language === 'ko'
-            ? '보관함에 저장할 파일 이름을 입력하세요.'
-            : language === 'ja'
-                ? 'ラックに保存するファイル名を入力してください。'
-                : 'Enter a file name to save in the rack.', suggested);
-        if (input === null) return null;
-        const finalName = input.trim() || suggested;
+        let finalName = suggested;
+        if (!options?.skipPrompt) {
+            const input = await feedback.prompt({
+                title: text.saveToRackTitle,
+                message: text.saveToRackPrompt,
+                defaultValue: suggested,
+            });
+            if (input === null) return null;
+            finalName = input.trim() || suggested;
+        }
         const newFile = {
             id: Math.random().toString(36).substr(2, 9),
             name: finalName,
             buffer,
         };
+        commitHistory(files, activeFileId);
         setFiles(prev => [...prev, newFile]);
         setActiveFileId(newFile.id);
         setFileCounter(prev => prev + 1);
+        if (!options?.skipPrompt) {
+            feedback.toast(text.savedToRackToast(finalName), 'success', 2800);
+        }
         return newFile.id;
     };
 
@@ -957,15 +1092,15 @@ const AppContent: React.FC = () => {
         setAppMode('easy');
     };
 
-    const sendSimToStudio = (buffer: AudioBuffer, name: string) => {
-        const id = addToRack(buffer, name);
+    const sendSimToStudio = async (buffer: AudioBuffer, name: string) => {
+        const id = await addToRack(buffer, name);
         if (!id) return;
         setActiveFileId(id);
         setActiveTab('editor');
     };
 
-    const sendSimToVocoder = (buffer: AudioBuffer, name: string) => {
-        const id = addToRack(buffer, name);
+    const sendSimToVocoder = async (buffer: AudioBuffer, name: string) => {
+        const id = await addToRack(buffer, name);
         if (!id) return;
         setActiveTab('vocoder');
     };
@@ -982,6 +1117,34 @@ const AppContent: React.FC = () => {
             setActiveFileId(null);
         }
     };
+
+    const removeFiles = (ids: string[]) => {
+        if (ids.length === 0) return;
+        const drop = new Set(ids);
+        commitHistory(files, activeFileId);
+        setFiles(prev => prev.filter(file => !drop.has(file.id)));
+        if (activeFileId && drop.has(activeFileId)) {
+            setActiveFileId(null);
+        }
+    };
+
+    const referencedFileIds = useMemo(() => {
+        const refs = new Set<string>();
+        if (activeFileId) refs.add(activeFileId);
+        if (bakeRequest?.fileId) refs.add(bakeRequest.fileId);
+        if (easyRecipe.vowelSourceId) refs.add(easyRecipe.vowelSourceId);
+        if (easyRecipe.consonantSourceId) refs.add(easyRecipe.consonantSourceId);
+        for (const id of Object.values(easyRecipe.vowelSources ?? {})) {
+            if (typeof id === 'string' && id) refs.add(id);
+        }
+        for (const id of Object.values(easyRecipe.consonantSources ?? {})) {
+            if (typeof id === 'string' && id) refs.add(id);
+        }
+        for (const ov of Object.values(easyRecipe.settings.overrides ?? {}) as Array<{ baked?: { fileId?: string } } | undefined>) {
+            if (ov?.baked?.fileId) refs.add(ov.baked.fileId);
+        }
+        return refs;
+    }, [activeFileId, bakeRequest, easyRecipe]);
 
     const renameFile = (id: string, newName: string) => {
         commitHistory(files, activeFileId);
@@ -1154,19 +1317,36 @@ const AppContent: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-0.5 border border-slate-200">
                         <button disabled={isProjectBusy} onClick={handleProjectExport} title={text.exportProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all disabled:opacity-40">
-                            <Download size={16} />
+                            {isProjectBusy ? <Loader2 size={16} className="animate-spin text-indigo-500" /> : <Download size={16} />}
                         </button>
                         <button disabled={isProjectBusy} onClick={() => fileInputRef.current?.click()} title={text.importProject} className="p-1.5 text-slate-500 hover:bg-white hover:dynamic-primary-text rounded-md transition-all disabled:opacity-40">
                             <Upload size={16} />
                         </button>
                         <input ref={fileInputRef} type="file" accept=".otz,.json,application/zip,application/octet-stream,application/json" className="hidden" onChange={handleProjectImport} />
                     </div>
-                    <button onClick={() => setShowHelp(true)} className="text-slate-400 hover:text-slate-600 transition-colors">
+                    {autosaveState !== 'idle' && (
+                        <span
+                            data-testid="autosave-status"
+                            className={`hidden xl:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                autosaveState === 'saving'
+                                    ? 'border-indigo-200 bg-indigo-50 text-indigo-600'
+                                    : autosaveState === 'saved'
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        : 'border-slate-200 bg-slate-100 text-slate-500'
+                            }`}
+                        >
+                            {autosaveState === 'saving' ? (
+                                <><Loader2 size={11} className="animate-spin" /> {text.autosaveSaving}</>
+                            ) : autosaveState === 'saved' && lastAutosavedAt ? (
+                                <><Check size={11} /> {text.autosaveSaved(new Date(lastAutosavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</>
+                            ) : (
+                                text.autosavePending
+                            )}
+                        </span>
+                    )}
+                    <button onClick={() => setShowHelp(true)} title={text.help} aria-label={text.help} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors">
                         <HelpCircle size={20} />
                     </button>
-                    <div className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center">
-                        <User size={20} className="text-slate-400" />
-                    </div>
                 </div>
             </header>
             )}
@@ -1182,10 +1362,14 @@ const AppContent: React.FC = () => {
                                     handleFileUpload={e => e.target.files && handleFileUpload(e.target.files)}
                                     handleFilesDrop={handleFileUpload}
                                     removeFile={removeFile}
+                                    removeFiles={removeFiles}
+                                    referencedFileIds={referencedFileIds}
                                     renameFile={renameFile}
                                     isOpen
                                     toggleOpen={() => setIsRackDrawerOpen(false)}
                                     width={0}
+                                    audioContext={audioContext}
+                                    monitorGainValue={monitorGainValue}
                                     variant="drawer"
                                 />
                             </div>
@@ -1200,10 +1384,14 @@ const AppContent: React.FC = () => {
                     handleFileUpload={e => e.target.files && handleFileUpload(e.target.files)}
                     handleFilesDrop={handleFileUpload}
                     removeFile={removeFile}
+                    removeFiles={removeFiles}
+                    referencedFileIds={referencedFileIds}
                     renameFile={renameFile}
                     isOpen={isRackOpen}
                     toggleOpen={() => setIsRackOpen(!isRackOpen)}
                     width={isRackOpen ? uiConfig.sidebarWidth : 48}
+                    audioContext={audioContext}
+                    monitorGainValue={monitorGainValue}
                 />
                 )}
 
@@ -1341,7 +1529,23 @@ const AppContent: React.FC = () => {
                     }>
                     {mountedTabs.editor && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}>
-                        <StudioTab audioContext={audioContext} activeFile={activeFile} files={files} onUpdateFile={updateFile} onAddToRack={addToRack} setActiveFileId={setActiveFileId} isActive={appMode === 'advanced' && activeTab === 'editor'} monitorGainValue={monitorGainValue} projectHandleRef={studioHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
+                        <StudioTab
+                            audioContext={audioContext}
+                            activeFile={activeFile}
+                            files={files}
+                            onUpdateFile={updateFile}
+                            onAddToRack={addToRack}
+                            setActiveFileId={setActiveFileId}
+                            isActive={appMode === 'advanced' && activeTab === 'editor'}
+                            monitorGainValue={monitorGainValue}
+                            projectHandleRef={studioHandleRef.current}
+                            onProjectStateChange={notifyAdvancedStateChange}
+                            canGlobalUndo={tabHistories.editor.undo.length > 0}
+                            canGlobalRedo={tabHistories.editor.redo.length > 0}
+                            onGlobalUndo={handleGlobalUndo}
+                            onGlobalRedo={handleGlobalRedo}
+                            onCommitCustomHistory={(undo, redo) => commitCustomHistory(undo, redo, 'editor')}
+                        />
                     </div>
                     )}
                     {mountedTabs.generator && (
@@ -1445,7 +1649,7 @@ const AppContent: React.FC = () => {
             )}
             {showHelp &&<HelpModal onClose={() => setShowHelp(false)} />}
             {pendingRecoveryTs !== null && (
-                <div className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+                <div role="dialog" aria-modal="true" className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
                     <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
                         <h3 className="text-base font-black text-slate-800">
                             {language === 'ko' ? '자동 저장된 작업을 발견했습니다' : language === 'ja' ? '自動保存された作業が見つかりました' : 'Autosaved session found'}
@@ -1483,7 +1687,9 @@ const AppContent: React.FC = () => {
 
 const App: React.FC = () => (
     <LanguageProvider>
-        <AppContent />
+        <AppFeedbackProvider>
+            <AppContent />
+        </AppFeedbackProvider>
     </LanguageProvider>
 );
 
