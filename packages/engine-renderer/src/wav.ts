@@ -1,3 +1,4 @@
+import { createPrng } from './oscillator.js';
 import type { PcmBuffer } from './types.js';
 
 function writeString(view: DataView, offset: number, value: string): void {
@@ -36,11 +37,20 @@ export function encodeWav16(pcm: PcmBuffer): Uint8Array {
   writeString(view, 36, 'data');
   view.setUint32(40, dataBytes, true);
 
+  // Deterministic ±1 LSB TPDF dithering on non-silent samples eliminates correlated quantization
+  // distortion on fade-outs and quiet aspiration tails while keeping digital silence bit-exact 0
+  // and preserving byte-for-byte deterministic voicebank exports.
+  const prng = createPrng(0x5eed1601);
   let offset = 44;
   for (let i = 0; i < samples; i += 1) {
     for (let ch = 0; ch < channelCount; ch += 1) {
       const value = clampSample(pcm.channels[ch][i]);
-      const intValue = value < 0 ? Math.round(value * 32768) : Math.round(value * 32767);
+      let intValue = 0;
+      if (Math.abs(value) > 1e-6) {
+        const tpdf = prng.nextFloat() - prng.nextFloat(); // triangular [-1, +1] LSB
+        const scaled = (value < 0 ? value * 32768 : value * 32767) + tpdf;
+        intValue = Math.max(-32768, Math.min(32767, Math.round(scaled)));
+      }
       view.setInt16(offset, intValue, true);
       offset += 2;
     }

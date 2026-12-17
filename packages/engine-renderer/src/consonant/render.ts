@@ -105,21 +105,46 @@ function normalizeRms(x: Float32Array, targetDb: number): Float32Array {
 }
 
 /**
- * Glottal source: differentiated Rosenberg pulses at f0 (the derivative stands in for lip
- * radiation). One continuous signal for the whole consonant so voicing has no phase jumps.
+ * Glottal source: band-limited differentiated Rosenberg/LF pulses at f0 (the derivative stands in
+ * for lip radiation). Uses PolyBLEP suppression on the glottal closure discontinuity plus a gentle
+ * 1-pole LF return-phase low-pass (~4.8 kHz) so high pitches avoid Nyquist foldback aliasing and
+ * metallic buzzing while keeping rich F1-F4 harmonics and rock-steady F0 periodicity.
  */
 export function glottalSource(length: number, f0: number, sampleRate: number): Float32Array {
   const out = new Float32Array(length);
   const open = 0.4;
   const close = 0.16;
-  let prev = 0;
+  const closeEnd = open + close;
+  const dt = Math.max(1e-6, f0 / sampleRate);
+  const openPeak = (0.5 * Math.PI) / open;
+  const closeStep = Math.PI / (2 * close);
+  const lpCutoff = Math.min(sampleRate * 0.42, 4800);
+  const alpha = 1 - Math.exp((-2 * Math.PI * lpCutoff) / sampleRate);
+  let lpState = 0;
+  let phase = 0;
   for (let i = 0; i < length; i++) {
-    const phase = ((i * f0) / sampleRate) % 1;
-    let g = 0;
-    if (phase < open) g = 0.5 * (1 - Math.cos((Math.PI * phase) / open));
-    else if (phase < open + close) g = Math.cos((Math.PI * (phase - open)) / (2 * close));
-    out[i] = g - prev;
-    prev = g;
+    let d = 0;
+    if (phase < open) {
+      d = openPeak * Math.sin((Math.PI * phase) / open);
+    } else if (phase < closeEnd) {
+      d = -closeStep * Math.sin((Math.PI * (phase - open)) / (2 * close));
+    }
+    // PolyBLEP on the +closeStep derivative jump at glottal closure (phase = closeEnd).
+    let dist = phase - closeEnd;
+    if (dist > 0.5) dist -= 1;
+    else if (dist < -0.5) dist += 1;
+    if (dist > -dt && dist < 0) {
+      const t = dist / dt + 1;
+      d += closeStep * 0.5 * t * t;
+    } else if (dist >= 0 && dist < dt) {
+      const t = dist / dt;
+      d -= closeStep * 0.5 * (1 - t) * (1 - t);
+    }
+    const raw = d * dt;
+    lpState += alpha * (raw - lpState);
+    out[i] = lpState;
+    phase += dt;
+    if (phase >= 1) phase -= 1;
   }
   return out;
 }
@@ -231,6 +256,10 @@ function renderVoicing(seg: VoicingSegment, sh: Shared, start: number, n: number
   const bws = seg.nasal ? [100, vowel.b2 * 2, vowel.b3 * 2] : [vowel.b1, vowel.b2, vowel.b3];
   const gains = seg.nasal ? [1, dbToGain(-20), dbToGain(-26)] : [1, dbToGain(-6), dbToGain(-12)];
   const rs = target.map((hz, k) => new Resonator(sr, hz, bws[k]));
+  // Acoustic nasal antiformant (oral-cavity side-branch zero around 900 Hz for bilabial /m/, ~1350 Hz for alveolar/velar /n,ng,N/).
+  const nasalNotch = seg.nasal
+    ? new BiquadFilter(createBiquadCoefficients('peaking', target[1] < 1200 ? 900 : 1350, 2.4, sr, -8.0))
+    : null;
   const src = sh.voiceAt(start, n);
   const out = new Float32Array(n);
   const block = 32;
@@ -241,6 +270,7 @@ function renderVoicing(seg: VoicingSegment, sh: Shared, start: number, n: number
     }
     let v = 0;
     for (let k = 0; k < 3; k++) v += gains[k] * rs[k].process(src[i]);
+    if (nasalNotch) v = nasalNotch.process(v);
     if (seg.dip) v *= 1 - 0.7 * Math.pow(Math.sin((Math.PI * i) / Math.max(1, n - 1)), 2);
     out[i] = v;
   }
@@ -291,10 +321,30 @@ export function renderConsonant(spec: ConsonantSpec, ctx: ConsonantRenderContext
   const shared: Shared = { ctx, noiseAt, voiceAt };
   const samples = new Float32Array(total);
   const segments: RenderedSegment[] = [];
+  const blendSamples = msToSamples(2.5, sr);
   let cursor = 0;
   spec.segments.forEach((seg, k) => {
     const n = lengths[k];
-    samples.set(renderSegment(seg, shared, cursor, n), cursor);
+    const nextSeg = spec.segments[k + 1];
+    // Smoothly overlap non-closure boundaries (e.g. burst -> aspiration/voicing, frication -> voicing)
+    // by 2.5 ms without shifting segment timing or smearing silent closures into sharp burst onsets.
+    const canBlendTail = Boolean(
+      nextSeg
+      && seg.kind !== 'closure'
+      && nextSeg.kind !== 'closure'
+      && blendSamples >= 4
+      && lengths[k + 1] > blendSamples,
+    );
+    const extra = canBlendTail ? Math.min(blendSamples, total - (cursor + n)) : 0;
+    const rendered = renderSegment(seg, shared, cursor, n + extra);
+    if (extra > 0) {
+      for (let i = 0; i < extra; i++) {
+        rendered[n + i] *= 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / (extra + 1)));
+      }
+    }
+    for (let i = 0; i < rendered.length && cursor + i < total; i++) {
+      samples[cursor + i] += rendered[i];
+    }
     segments.push({ kind: seg.kind, startSample: cursor, endSample: cursor + n });
     cursor += n;
   });

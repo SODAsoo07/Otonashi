@@ -2,8 +2,10 @@ import { Resonator, glottalSource } from '../consonant/render.js';
 import type { VowelFormants } from '../consonant/types.js';
 import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
 import { powerSpectrum } from '../fft.js';
-import { pitchShiftFormantPreservingPcm, pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
+import { cepstralLogEnvelope, pitchShiftFormantPreservingPcm, pitchShiftLengthPreservingPcm, wsolaStretch } from '../pitchShift.js';
+import { psolaPitchShift } from '../psola.js';
 import type { SourceAnalysis } from './analysis.js';
+import { aWeightedOffsetDb } from './loudness.js';
 import { flattenPitch, type FlattenResult } from './texture.js';
 
 /**
@@ -27,8 +29,23 @@ export interface PreparedVowelSource {
 export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalysis, targetHz: number, options: { flattenPitch?: boolean } = {}): PreparedVowelSource {
   const sr = analysis.sampleRate;
   const ratio = analysis.f0 ? Math.max(0.25, Math.min(4, targetHz / analysis.f0)) : 1;
+  const steadySlice = samples.subarray(analysis.stableStart, analysis.stableEnd);
+  // TD-PSOLA is ideal for harmonically rich voices/instruments (preserves formants and HF harmonics
+  // without resampling coloration), whereas sparse/inharmonic objects (e.g. a ringing cup or sine)
+  // keep cleaner partial purity under WSOLA + band-limited resampling without PSOLA sidebands.
+  const usePsola = Boolean(
+    analysis.f0
+    && Math.abs(ratio - 1) >= 0.01
+    && ratio >= 0.5
+    && ratio <= 2.2
+    && analyzeVowelTimbre(steadySlice, sr, analysis.f0).richness >= 0.35,
+  );
   const shift = (x: Float32Array) => {
     if (Math.abs(ratio - 1) < 0.01) return x.slice();
+    if (usePsola && analysis.f0) {
+      const psola = psolaPitchShift(x, sr, analysis.f0, targetHz);
+      if (psola) return psola;
+    }
     // Preserve formants/spectral envelope on large pitch shifts (> ~5 semitones, e.g. A4->C4 or C5->C4)
     // so vowels never turn artificially dark/low-timbre or chipmunk-like when pitch-matched to targetHz.
     if (ratio < 0.75 || ratio > 1.35) {
@@ -50,7 +67,7 @@ export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalys
   }
   return {
     sampleRate: sr,
-    loop: trimToSeamlessLoop(flattenEnvelope(loop, sr), sr, targetHz),
+    loop: trimToSeamlessLoop(flattenEnvelope(loop, sr), sr, targetHz, usePsola),
     attack: shift(samples.subarray(analysis.start, analysis.stableStart)),
     tail: flattenEnvelope(tail, sr),
     f0: targetHz,
@@ -215,6 +232,12 @@ export const AIR_BYPASS_GAIN = 0.88;
  */
 export const STEADY_VALLEY_DRY_FLOOR = 0.04;
 
+/** Dominant local formant peak detected in the source loop relative to its own macro spectral tilt. */
+export interface SourceFormantPeak {
+  hz: number;
+  excessDb: number;
+}
+
 /** Cached spectral profile of a vowel loop used to adapt Klatt processing to the source's natural timbre. */
 export interface VowelTimbreProfile {
   /**
@@ -224,6 +247,10 @@ export interface VowelTimbreProfile {
   richness: number;
   /** Macro spectral tilt in dB: 10*log10(power(1100..3500 Hz) / power(150..850 Hz)), clamped to [-30, 12]. */
   tiltDb: number;
+  /** Up to 2 dominant local formant bumps in 250-2900 Hz above the source's own tilt line. */
+  sourcePeaks: SourceFormantPeak[];
+  /** A-weighted perceptual loudness offset of the source loop (dB relative to unweighted RMS). */
+  aWeightedDb: number;
 }
 
 const timbreCache = new WeakMap<Float32Array, VowelTimbreProfile>();
@@ -235,7 +262,7 @@ const timbreCache = new WeakMap<Float32Array, VowelTimbreProfile>();
 export function analyzeVowelTimbre(loop: Float32Array, sampleRate: number, f0: number): VowelTimbreProfile {
   const hit = timbreCache.get(loop);
   if (hit) return hit;
-  const fallback: VowelTimbreProfile = { richness: 0, tiltDb: -10 };
+  const fallback: VowelTimbreProfile = { richness: 0, tiltDb: -10, sourcePeaks: [], aWeightedDb: -6 };
   if (loop.length < 32 || sampleRate <= 0) return fallback;
 
   const fftSize = 2048;
@@ -318,9 +345,64 @@ export function analyzeVowelTimbre(loop: Float32Array, sampleRate: number, f0: n
   const hiMidPower = bandPower(1100, 3500);
   const tiltDb = Math.max(-30, Math.min(12, 10 * Math.log10((hiMidPower + 1e-24) / (lowPower + 1e-24))));
 
+  // Detect up to 2 dominant local formant bumps in 250..2900 Hz relative to the source's own
+  // log-frequency spectral tilt line, so single-path EQ can gently de-color an original vowel
+  // (e.g. /a/ -> /i/) without erasing the voice's natural macro brightness or HF air.
+  const sourcePeaks: SourceFormantPeak[] = [];
+  const richness = effectiveCoverage * harmonicity;
+  if (richness >= SINGLE_PATH_RICHNESS) {
+    const order = Math.max(14, Math.min(64, Math.floor((sampleRate / Math.max(safeF0, 90)) * 0.65)));
+    const envNat = cepstralLogEnvelope(ps, fftSize, order);
+    const dbPerNat = 20 / Math.LN10;
+    const loBin = Math.max(2, Math.floor(220 / binHz));
+    const hiBin = Math.min(envNat.length - 2, Math.ceil(3400 / binHz));
+    let sumX = 0;
+    let sumY = 0;
+    let sumXX = 0;
+    let sumXY = 0;
+    let cnt = 0;
+    for (let k = loBin; k <= hiBin; k++) {
+      const x = Math.log2(k * binHz);
+      const y = envNat[k] * dbPerNat;
+      sumX += x;
+      sumY += y;
+      sumXX += x * x;
+      sumXY += x * y;
+      cnt += 1;
+    }
+    const denom = cnt * sumXX - sumX * sumX;
+    if (cnt >= 8 && Math.abs(denom) > 1e-9) {
+      const slope = (cnt * sumXY - sumX * sumY) / denom;
+      const intercept = (sumY - slope * sumX) / cnt;
+      const resid = new Float64Array(envNat.length);
+      for (let k = loBin; k <= hiBin; k++) {
+        const trend = intercept + slope * Math.log2(k * binHz);
+        resid[k] = envNat[k] * dbPerNat - trend;
+      }
+      const pkLo = Math.max(loBin + 1, Math.floor(250 / binHz));
+      const pkHi = Math.min(hiBin - 1, Math.ceil(2900 / binHz));
+      const candidates: SourceFormantPeak[] = [];
+      for (let k = pkLo; k <= pkHi; k++) {
+        const v = resid[k];
+        if (v > 2.5 && v >= resid[k - 1] && v >= resid[k + 1]) {
+          candidates.push({ hz: k * binHz, excessDb: v });
+        }
+      }
+      candidates.sort((a, b) => b.excessDb - a.excessDb);
+      for (const c of candidates) {
+        if (sourcePeaks.length >= 2) break;
+        if (sourcePeaks.every(p => Math.abs(p.hz - c.hz) >= 350)) {
+          sourcePeaks.push(c);
+        }
+      }
+    }
+  }
+
   const profile: VowelTimbreProfile = {
-    richness: effectiveCoverage * harmonicity,
+    richness,
     tiltDb,
+    sourcePeaks,
+    aWeightedDb: aWeightedOffsetDb(loop, sampleRate),
   };
   timbreCache.set(loop, profile);
   return profile;
@@ -575,6 +657,7 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
         offGlideFrom,
         offGlideLen,
         sr,
+        timbre.sourcePeaks,
       );
       if (o.toFormants) {
         const from = Math.min(length, atkLen);
@@ -766,8 +849,8 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
       // morph the off-glide tail into the same single-path EQ timbre used by the standalone off-glide vowel
       // so VC/VV joins on the off-glide have zero seam discontinuity.
       if (o.toFormants && o.toSource && o.toSource !== source && offGlideLen > 16) {
-        const toRichness = analyzeVowelTimbre(o.toSource.loop, sr, o.toSource.f0).richness;
-        if (toRichness >= SINGLE_PATH_RICHNESS) {
+        const toTimbre = analyzeVowelTimbre(o.toSource.loop, sr, o.toSource.f0);
+        if (toTimbre.richness >= SINGLE_PATH_RICHNESS) {
           const singlePathBoost = (base: number) => {
             const boostTo = Math.max(base, 0.55);
             return (i: number): number => {
@@ -788,6 +871,7 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
             offGlideFrom,
             offGlideLen,
             sr,
+            toTimbre.sourcePeaks,
           );
           const refStart = Math.min(length - 1, offGlideFrom + offGlideLen);
           let outSq = 0;
@@ -807,19 +891,29 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     }
   }
 
-  // Edges: short fade-in (unless the source attack is used) and a 30 ms fade-out.
+  // Edges: smooth raised-cosine fade-in (unless the source attack is used) and fade-out.
   const fadeIn = o.withAttack ? 0 : Math.min(Math.floor(length / 2), Math.round(sr * (o.fadeInMs ?? 5) / 1000));
   const fadeOut = Math.min(Math.round(sr * (o.fadeOutMs ?? 30) / 1000), Math.floor(length / 2));
-  for (let i = 0; i < fadeIn; i++) out[i] *= i / fadeIn;
-  for (let i = 0; i < fadeOut; i++) out[length - 1 - i] *= i / fadeOut;
+  for (let i = 0; i < fadeIn; i++) out[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeIn));
+  for (let i = 0; i < fadeOut; i++) out[length - 1 - i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeOut));
 
   // Loudness of the steady part (after the attack / transition) sets the output level.
+  // Apply gentle A-weighted perceptual compensation (clamped to ±2 dB) when formant shaping is active
+  // so dark vowels (u/o) and bright vowels (i/e) sit at balanced perceived loudness across melodies.
   const from = Math.min(length - 1, Math.max(attack.length, Math.round(sr * 0.06)));
+  const steadyEnd = Math.max(from + 1, length - fadeOut);
   let sum = 0;
-  for (let i = from; i < length - fadeOut; i++) sum += out[i] * out[i];
-  const rms = Math.sqrt(sum / Math.max(1, length - fadeOut - from));
+  for (let i = from; i < steadyEnd; i++) sum += out[i] * out[i];
+  const rms = Math.sqrt(sum / Math.max(1, steadyEnd - from));
   if (rms > 1e-9) {
-    const g = Math.pow(10, o.rmsDb / 20) / rms;
+    let targetDb = o.rmsDb;
+    if (wetAmount > 0 && !rawDirect && steadyEnd - from >= Math.round(sr * 0.04)) {
+      const refA = analyzeVowelTimbre(source.loop, sr, source.f0).aWeightedDb;
+      const outA = aWeightedOffsetDb(out.subarray(from, steadyEnd), sr);
+      const compDb = Math.max(-2.0, Math.min(2.0, -0.45 * (outA - refA)));
+      targetDb += compDb;
+    }
+    const g = Math.pow(10, targetDb / 20) / rms;
     for (let i = 0; i < length; i++) out[i] *= g;
   }
   return out;
@@ -927,6 +1021,7 @@ function renderSinglePathFormantVowel(
   offGlideFrom: number,
   offGlideLen: number,
   sr: number,
+  sourcePeaks: readonly SourceFormantPeak[] = [],
 ): Float32Array {
   const length = dry.length;
   const out = new Float32Array(length);
@@ -934,6 +1029,8 @@ function renderSinglePathFormantVowel(
   const endFrom = length - endTransition;
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
+  const eqDe0 = sourcePeaks[0] ? new BiquadFilter(createBiquadCoefficients('peaking', sourcePeaks[0].hz, 2.6, sr, 0)) : null;
+  const eqDe1 = sourcePeaks[1] ? new BiquadFilter(createBiquadCoefficients('peaking', sourcePeaks[1].hz, 2.6, sr, 0)) : null;
   const eqF1 = new BiquadFilter(createBiquadCoefficients('peaking', f.f1, 2.5, sr, 0));
   const eqF2 = new BiquadFilter(createBiquadCoefficients('peaking', f.f2, 4.0, sr, 0));
   const eqF3 = new BiquadFilter(createBiquadCoefficients('peaking', f.f3, 4.5, sr, 0));
@@ -946,6 +1043,22 @@ function renderSinglePathFormantVowel(
     const safeF1 = Math.max(180, Math.min(1300, f1));
     const safeF2 = Math.max(safeF1 + 180, Math.min(3200, f2));
     const safeF3 = Math.max(safeF2 + 220, Math.min(sr * 0.42, f3));
+
+    // Gently attenuate the source recording's own local formant peaks when they sit away from the
+    // target vowel's F1-F3 (preventing original /a/ or /i/ bleed when morphing to a different vowel).
+    const applyDePeak = (filter: BiquadFilter | null, peak: SourceFormantPeak | undefined) => {
+      if (!filter || !peak) return;
+      const dist1 = Math.abs(peak.hz - safeF1) / safeF1;
+      const dist2 = Math.abs(peak.hz - safeF2) / safeF2;
+      const dist3 = Math.abs(peak.hz - safeF3) / safeF3;
+      const minDist = Math.min(dist1, dist2, dist3);
+      // Smoothly fade the de-formant cut to 0 when the source peak already matches a target formant.
+      const keepCut = clamp01((minDist - 0.14) / 0.22);
+      const cutDb = -Math.min(8.0, peak.excessDb * 0.65) * keepCut * w;
+      filter.setCoefficients(createBiquadCoefficients('peaking', peak.hz, 2.6, sr, cutDb));
+    };
+    applyDePeak(eqDe0, sourcePeaks[0]);
+    applyDePeak(eqDe1, sourcePeaks[1]);
 
     const q1 = Math.max(1.8, Math.min(5.2, safeF1 / Math.max(60, f.b1 * 1.70)));
     const q2 = Math.max(2.8, Math.min(7.5, safeF2 / Math.max(75, f.b2 * 1.65)));
@@ -1049,6 +1162,8 @@ function renderSinglePathFormantVowel(
       }
     }
     let v = dry[i];
+    if (eqDe0) v = eqDe0.process(v);
+    if (eqDe1) v = eqDe1.process(v);
     v = eqSub.process(v);
     v = eqV1.process(v);
     v = eqV2.process(v);

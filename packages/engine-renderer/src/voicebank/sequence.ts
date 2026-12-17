@@ -3,6 +3,7 @@ import { glottalSource, renderConsonant } from '../consonant/render.js';
 import type { ConsonantSpec, VowelFormants } from '../consonant/types.js';
 import { JAPANESE_VOWEL_FORMANTS, type JapaneseVowel } from '../consonant/vowels.js';
 import { wsolaStretch } from '../pitchShift.js';
+import { removeDcOffsetInPlace, softLimitPeaksInPlace } from '../utauPcm.js';
 import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
@@ -169,7 +170,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     }
     return ctx.materialNoise;
   };
-  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind']; bakedJoinMs?: number }> = [];
+  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind']; bakedJoinMs?: number; voicedTail?: boolean }> = [];
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
   // Korean vowels (`korean`) use Korean shapes on the Korean calibration; other vowels with their
   // own `formants` take no tract.
@@ -344,7 +345,13 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       }
       // Into a recorded vowel: the consonant's end fades over the join.
       if (next?.kind === 'vowel' && next.recording) crossfadeOut(r.samples, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
-      pieces.push({ samples: r.samples, overlap, label: ph.id, kind: 'consonant' });
+      const lastSeg = spec.segments[spec.segments.length - 1];
+      const voicedTail = Boolean(
+        lastSeg
+        && (lastSeg.kind === 'voicing'
+          || (lastSeg.kind === 'frication' && (lastSeg.voiceBarDb !== null || lastSeg.voicingDepth > 0.2))),
+      );
+      pieces.push({ samples: r.samples, overlap, label: ph.id, kind: 'consonant', voicedTail });
       return;
     }
     const afterVoiced = voicedKind(prev);
@@ -352,13 +359,18 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const spec = findConsonantPreset('N')!;
       const nasalSrc = ctx.vowelSources?.['n'] ?? ctx.vowelSource;
       const total = ph.ms + (afterVoiced ? VV_OVERLAP_MS : 0);
-      const scaled: ConsonantSpec = { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: total })) };
+      const alignPadMs = afterVoiced && pieces.length > 0 ? 16 : 0;
+      const scaled: ConsonantSpec = { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: total + alignPadMs })) };
       const r = renderConsonant(scaled, {
         sampleRate: sr, vowel: scaleF(JAPANESE_VOWEL_FORMANTS.u), f0: nasalSrc.f0, vowelRmsDb: ctx.vowelRmsDb, seed,
       }, { voice: voiceFor(nasalSrc) });
-      if (afterVoiced) crossfadeIn(r.samples, ms(VV_OVERLAP_MS));
-      if (voicedKind(next)) crossfadeOut(r.samples, ms(VV_OVERLAP_MS));
-      pieces.push({ samples: r.samples, overlap: afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: 'N', kind: 'moraic-nasal' });
+      let samples = r.samples;
+      if (afterVoiced && pieces.length > 0) {
+        const targetLen = Math.max(1, ms(total));
+        samples = phaseAlignAndCrossfade(pieces[pieces.length - 1].samples, samples, targetLen, ms(VV_OVERLAP_MS), nasalSrc.f0, sr, false);
+      }
+      if (voicedKind(next)) crossfadeOut(samples, ms(VV_OVERLAP_MS));
+      pieces.push({ samples, overlap: afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: 'N', kind: 'moraic-nasal', voicedTail: true });
       return;
     }
     const afterConsonant = prev?.kind === 'consonant';
@@ -401,9 +413,12 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const toSource = diphthongOffKey ? ctx.vowelSources?.[diphthongOffKey] : undefined;
     const overlapMs = afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0;
     const targetDurMs = ph.ms + overlapMs;
-    const vvAlignPadMs = directVvIn ? 16 : 0;
+    const prevPieceRef = pieces.length > 0 ? pieces[pieces.length - 1] : null;
+    const voicedConsonantIn = Boolean(afterConsonant && !prevBakedJoinMs && prevPieceRef?.voicedTail);
+    const alignSeamIn = Boolean(prevPieceRef && (directVvIn || voicedConsonantIn || prev?.kind === 'moraic-nasal'));
+    const alignPadMs = alignSeamIn ? 16 : 0;
     let samples = renderVowel(vSrc, {
-      durationMs: targetDurMs + vvAlignPadMs,
+      durationMs: targetDurMs + alignPadMs,
       formants: scaleF(ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel]),
       level: ctx.level,
       material: ctx.material,
@@ -419,44 +434,22 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       endLocusF3: endLocus?.f3 ? endLocus.f3 * fs : undefined,
       endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
       withAttack: !afterConsonant && !afterVoiced,
-      fadeInMs: directVvIn ? 0 : afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
-      fadeOutMs: directVvOut ? 0 : voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
+      fadeInMs: alignSeamIn ? 0 : afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
+      fadeOutMs: directVvOut || next?.kind === 'moraic-nasal' ? 0 : voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
       loopOffset: ctx.fixedLoopStart ? 0 : seed % Math.max(1, vSrc.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
       formantsAt: tractOf(ph) ? shiftedFormantsAt(scaledAt(tractFormantsAt(ph, tractOf(ph)!)), overlapMs) : undefined,
     });
-    if (directVvIn && pieces.length > 0) {
-      const prevPiece = pieces[pieces.length - 1].samples;
+    if (alignSeamIn && prevPieceRef) {
       const targetLen = Math.max(1, Math.round((targetDurMs / 1000) * sr));
-      const ov = Math.min(ms(VV_OVERLAP_MS), prevPiece.length, targetLen);
-      const maxLag = Math.min(Math.round(sr / Math.max(65, vSrc.f0)), Math.max(0, samples.length - targetLen));
-      let bestLag = 0;
-      const alignWin = Math.min(ov, Math.max(32, Math.round(sr / Math.max(65, vSrc.f0))));
-      if (maxLag > 0 && alignWin >= 32 && prevPiece.length >= ov) {
-        const prevStart = prevPiece.length - ov;
-        let bestDot = -Infinity;
-        for (let lag = 0; lag <= maxLag; lag++) {
-          let dot = 0;
-          for (let k = 0; k < alignWin; k += 2) {
-            dot += prevPiece[prevStart + k] * samples[lag + k];
-          }
-          if (dot > bestDot) {
-            bestDot = dot;
-            bestLag = lag;
-          }
-        }
-      }
-      samples = samples.slice(bestLag, bestLag + targetLen);
-      // Equal-power cosine/sine crossfade directly between the two original vowel WAVs.
-      const prevStart = prevPiece.length - ov;
-      for (let i = 0; i < ov; i++) {
-        const p = (i + 1) / (ov + 1);
-        prevPiece[prevStart + i] *= Math.cos((p * Math.PI) / 2);
-        samples[i] *= Math.sin((p * Math.PI) / 2);
-      }
+      const ov = ms(overlapMs);
+      // When `prev` already applied its own fade-out (e.g. moraic-nasal -> vowel), only scale `samples`
+      // after phase alignment; otherwise apply correlation-compensated crossfade to both sides.
+      const prevAlreadyFaded = prev?.kind === 'moraic-nasal';
+      samples = phaseAlignAndCrossfade(prevPieceRef.samples, samples, targetLen, ov, vSrc.f0, sr, prevAlreadyFaded);
     }
-    pieces.push({ samples, overlap: afterConsonant ? ms(consonantOverlapMs) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowelKey ?? ph.vowel, kind: 'vowel' });
+    pieces.push({ samples, overlap: afterConsonant ? ms(consonantOverlapMs) : afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: ph.vowelKey ?? ph.vowel, kind: 'vowel', voicedTail: true });
   });
 
   // Lay pieces end to end; a vowel after a consonant starts `overlap` early and is summed in.
@@ -470,6 +463,13 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     for (let i = 0; i < p.samples.length && at + i < out.length; i++) out[at + i] += p.samples[i];
     phonemes.push({ label: p.label, kind: p.kind, start: cursor, end: at + p.samples.length });
     cursor = at + p.samples.length;
+  }
+  // Clean subsonic/DC drift and tame brief plosive/summed spikes on synthesized lines while leaving
+  // "File as is" recorded-vowel lines sample-identical.
+  const hasRecordedVowel = line.some(p => p.kind === 'vowel' && Boolean(p.recording));
+  if (!hasRecordedVowel) {
+    removeDcOffsetInPlace(out, sr, 22);
+    softLimitPeaksInPlace(out, -1.5, 3.0);
   }
   return { samples: out, sampleRate: sr, phonemes };
 }
@@ -506,14 +506,112 @@ function shiftedFormantsAt(at: FormantsAt, leadMs: number): FormantsAt {
   return ms => at(ms - leadMs);
 }
 
-/** Linear fade over the first / last `n` samples, for crossfading overlapped pieces. */
+/** Raised-cosine fade over the first / last `n` samples, for smooth click-free crossfades. */
 function crossfadeIn(x: Float32Array, n: number): void {
   const m = Math.min(n, x.length);
-  for (let i = 0; i < m; i++) x[i] *= i / m;
+  for (let i = 0; i < m; i++) x[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / m));
 }
 function crossfadeOut(x: Float32Array, n: number): void {
   const m = Math.min(n, x.length);
-  for (let i = 0; i < m; i++) x[x.length - 1 - i] *= i / m;
+  for (let i = 0; i < m; i++) x[x.length - 1 - i] *= 0.5 * (1 - Math.cos((Math.PI * i) / m));
+}
+
+/**
+ * Phase-aligns `nextSamples` to the tail of `prevPiece` over up to 1 pitch period using normalized
+ * cross-correlation, slices it to `targetLen`, and applies a correlation-compensated equal-power
+ * crossfade (`1 / sqrt(a^2 + b^2 + 2*a*b*rho)`) so voiced C-V, V-N, and V-V seams never dip or comb.
+ */
+function phaseAlignAndCrossfade(
+  prevPiece: Float32Array,
+  nextSamples: Float32Array,
+  targetLen: number,
+  overlapSamples: number,
+  f0: number,
+  sr: number,
+  prevAlreadyFaded: boolean,
+): Float32Array {
+  const ov = Math.min(overlapSamples, prevPiece.length, targetLen);
+  const maxLag = Math.min(Math.round(sr / Math.max(65, f0)), Math.max(0, nextSamples.length - targetLen));
+  let bestLag = 0;
+  const alignWin = Math.min(ov, Math.max(32, Math.round(sr / Math.max(65, f0))));
+  if (maxLag > 0 && alignWin >= 32 && prevPiece.length >= ov) {
+    const prevStart = prevPiece.length - ov;
+    let ePrev = 0;
+    for (let k = 0; k < alignWin; k += 2) {
+      const v = prevPiece[prevStart + k];
+      ePrev += v * v;
+    }
+    if (ePrev > 1e-12) {
+      let bestScore = -Infinity;
+      for (let lag = 0; lag <= maxLag; lag += 2) {
+        let dot = 0;
+        let eNext = 0;
+        for (let k = 0; k < alignWin; k += 2) {
+          const a = prevPiece[prevStart + k];
+          const b = nextSamples[lag + k];
+          dot += a * b;
+          eNext += b * b;
+        }
+        const score = dot / Math.sqrt(ePrev * eNext + 1e-12);
+        if (score > bestScore) {
+          bestScore = score;
+          bestLag = lag;
+        }
+      }
+      const fLo = Math.max(0, bestLag - 2);
+      const fHi = Math.min(maxLag, bestLag + 2);
+      let ePrevFine = 0;
+      for (let k = 0; k < alignWin; k++) {
+        const v = prevPiece[prevStart + k];
+        ePrevFine += v * v;
+      }
+      bestScore = -Infinity;
+      for (let lag = fLo; lag <= fHi; lag++) {
+        let dot = 0;
+        let eNext = 0;
+        for (let k = 0; k < alignWin; k++) {
+          const a = prevPiece[prevStart + k];
+          const b = nextSamples[lag + k];
+          dot += a * b;
+          eNext += b * b;
+        }
+        const score = dot / Math.sqrt(ePrevFine * eNext + 1e-12);
+        if (score > bestScore) {
+          bestScore = score;
+          bestLag = lag;
+        }
+      }
+    }
+  }
+  const aligned = nextSamples.slice(bestLag, bestLag + targetLen);
+  if (ov <= 1) return aligned;
+
+  const prevStart = prevPiece.length - ov;
+  if (prevAlreadyFaded) {
+    crossfadeIn(aligned, ov);
+    return aligned;
+  }
+
+  let dot = 0;
+  let e1 = 0;
+  let e2 = 0;
+  for (let i = 0; i < ov; i++) {
+    const x = prevPiece[prevStart + i];
+    const y = aligned[i];
+    dot += x * y;
+    e1 += x * x;
+    e2 += y * y;
+  }
+  const rho = e1 > 1e-12 && e2 > 1e-12 ? Math.max(0, Math.min(1, dot / Math.sqrt(e1 * e2))) : 0;
+  for (let i = 0; i < ov; i++) {
+    const p = (i + 1) / (ov + 1);
+    const a = Math.cos((p * Math.PI) / 2);
+    const b = Math.sin((p * Math.PI) / 2);
+    const norm = Math.sqrt(a * a + b * b + 2 * a * b * rho);
+    prevPiece[prevStart + i] *= a / norm;
+    aligned[i] *= b / norm;
+  }
+  return aligned;
 }
 
 /**

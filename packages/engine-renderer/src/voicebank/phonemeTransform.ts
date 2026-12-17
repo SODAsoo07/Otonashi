@@ -1,3 +1,4 @@
+import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
 import type { VowelFormants } from '../consonant/types.js';
 import { fft } from '../fft.js';
 import { wsolaStretch } from '../pitchShift.js';
@@ -165,68 +166,78 @@ export function deriveConsonantPcm(
     working = wsolaStretch(samples, sampleRate, 1.22);
   }
 
-  const fftSize = 1024;
-  const half = fftSize / 2;
-  const binHz = sampleRate / fftSize;
-  const gain = new Float64Array(half + 1);
-  gain[0] = 1;
+  // Minimum-phase biquad filter chains preserve crisp plosive/affricate/tense attacks with zero
+  // STFT pre-ringing while delivering the same acoustic place/manner spectral shaping.
+  const bq = (type: 'highpass' | 'lowpass' | 'peaking' | 'lowshelf' | 'highshelf', freq: number, q: number, gainDb = 0) =>
+    new BiquadFilter(createBiquadCoefficients(type, Math.min(sampleRate * 0.45, Math.max(20, freq)), q, sampleRate, gainDb));
 
-  for (let k = 1; k <= half; k++) {
-    const hz = k * binHz;
-    let db = 0;
-    switch (kind) {
-      case 'tense':
-        db = hz > 1800 && hz < 6500 ? 2.5 : hz < 400 ? -2.0 : 0;
-        break;
-      case 'aspirated':
-        db = 3.0 * gauss(hz, 2800, 1200) - (hz < 350 ? 3.0 : 0);
-        break;
-      case 'lenis':
-        db = hz > 4500 ? -3.5 : 1.0 * gauss(hz, 900, 500);
-        break;
-      case 'dental-fricative':
-        // Soften sharp sibilant 5-9 kHz into gentle broadband dental friction (th).
-        db = -9.5 * gauss(hz, 6500, 1800) + 3.0 * gauss(hz, 2600, 1100) - (hz < 700 ? 4.0 : 0);
-        break;
-      case 'voiced-dental':
-        db = 2.5 * gauss(hz, 320, 220) + 2.0 * gauss(hz, 2400, 1000) - 8.0 * gauss(hz, 6200, 1800);
-        break;
-      case 'labiodental-unvoiced':
-        db = (hz < 800 ? -7.5 : 0) + 3.0 * gauss(hz, 3800, 1800);
-        break;
-      case 'labiodental-voiced':
-        db = 2.5 * gauss(hz, 280, 180) + 3.0 * gauss(hz, 3400, 1500) - 4.0 * gauss(hz, 7500, 1800);
-        break;
-      case 'postalveolar-voiced':
-        db = 4.0 * gauss(hz, 3000, 950) + 2.0 * gauss(hz, 300, 180) - 5.5 * gauss(hz, 7200, 1600);
-        break;
-      case 'sibilant-voiced':
-        db = 3.0 * gauss(hz, 280, 160) + 2.0 * gauss(hz, 5200, 1400);
-        break;
-      case 'affricate-ts':
-        db = 2.5 * gauss(hz, 5600, 1600) - (hz < 600 ? 4.0 : 0);
-        break;
-      case 'palatal-fricative':
-        db = 4.0 * gauss(hz, 3600, 1100) - (hz < 900 ? 6.0 : 0);
-        break;
-      case 'lateral':
-        db = 3.0 * gauss(hz, 380, 220) + 1.5 * gauss(hz, 1200, 450) - (hz > 2800 ? 6.5 : 0);
-        break;
-      case 'rhotic':
-        // Lower F3 emphasis (1.5-2.0 kHz) characteristic of English /r/.
-        db = 5.0 * gauss(hz, 1700, 420) - (hz > 4000 ? 6.0 : 0);
-        break;
-      case 'velar-nasal':
-        db = 3.5 * gauss(hz, 280, 180) - (hz > 1400 ? 8.5 : 0);
-        break;
-    }
-    gain[k] = Math.pow(10, Math.max(-12, Math.min(9, db)) / 20);
+  const filters: BiquadFilter[] = [];
+  switch (kind) {
+    case 'tense':
+      filters.push(bq('lowshelf', 400, 0.7, -2.5), bq('peaking', 3600, 0.9, 2.8));
+      break;
+    case 'aspirated':
+      filters.push(bq('lowshelf', 350, 0.7, -3.5), bq('peaking', 2800, 0.9, 3.2));
+      break;
+    case 'lenis':
+      filters.push(bq('highshelf', 4500, 0.7, -3.8), bq('peaking', 900, 0.9, 1.2));
+      break;
+    case 'dental-fricative':
+      // Soften sharp sibilant 5-9 kHz into gentle broadband dental friction (th).
+      filters.push(bq('lowshelf', 700, 0.7, -4.0), bq('peaking', 2600, 1.0, 3.2), bq('peaking', 6500, 1.2, -9.5));
+      break;
+    case 'voiced-dental':
+      filters.push(bq('peaking', 320, 1.0, 2.5), bq('peaking', 2400, 1.0, 2.2), bq('peaking', 6200, 1.2, -8.0));
+      break;
+    case 'labiodental-unvoiced':
+      filters.push(bq('lowshelf', 800, 0.7, -7.5), bq('peaking', 3800, 0.85, 3.2));
+      break;
+    case 'labiodental-voiced':
+      filters.push(bq('peaking', 280, 1.0, 2.5), bq('peaking', 3400, 0.9, 2.5), bq('peaking', 7500, 1.2, -4.5));
+      break;
+    case 'postalveolar-voiced':
+      filters.push(bq('peaking', 300, 1.0, 2.2), bq('peaking', 3000, 1.2, 4.2), bq('peaking', 7200, 1.2, -5.5));
+      break;
+    case 'sibilant-voiced':
+      filters.push(bq('peaking', 280, 1.0, 3.0), bq('peaking', 5200, 1.2, 2.5));
+      break;
+    case 'affricate-ts':
+      filters.push(bq('lowshelf', 600, 0.7, -4.0), bq('peaking', 5600, 1.1, 2.8));
+      break;
+    case 'palatal-fricative':
+      filters.push(bq('lowshelf', 900, 0.7, -6.0), bq('peaking', 3600, 1.2, 4.2));
+      break;
+    case 'lateral':
+      filters.push(bq('peaking', 380, 1.0, 3.0), bq('peaking', 1200, 1.1, 1.5), bq('highshelf', 2800, 0.7, -6.5));
+      break;
+    case 'rhotic':
+      // Lower F3 emphasis (1.5-2.0 kHz) characteristic of English /r/.
+      filters.push(bq('peaking', 1700, 1.8, 5.2), bq('highshelf', 4000, 0.7, -6.0));
+      break;
+    case 'velar-nasal':
+      filters.push(bq('peaking', 280, 1.0, 3.5), bq('highshelf', 1400, 0.7, -8.5));
+      break;
   }
 
-  const out = applySpectralCurve(working, gain, fftSize);
+  const out = new Float32Array(working.length);
+  let inSq = 0;
+  let outSq = 0;
+  for (let i = 0; i < working.length; i++) {
+    let v = working[i];
+    inSq += v * v;
+    for (let f = 0; f < filters.length; f++) v = filters[f].process(v);
+    out[i] = v;
+    outSq += v * v;
+  }
+  const inRms = Math.sqrt(inSq / Math.max(1, working.length));
+  const outRms = Math.sqrt(outSq / Math.max(1, out.length));
+  if (inRms > 1e-6 && outRms > 1e-6) {
+    const scale = Math.min(3.5, inRms / outRms);
+    for (let i = 0; i < out.length; i++) out[i] *= scale;
+  }
   const fade = Math.min(Math.round(sampleRate * 0.003), Math.floor(out.length / 4));
   for (let i = 0; i < fade; i++) {
-    const w = i / fade;
+    const w = 0.5 * (1 - Math.cos((Math.PI * i) / fade));
     out[i] *= w;
     out[out.length - 1 - i] *= w;
   }

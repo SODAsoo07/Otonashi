@@ -293,3 +293,123 @@ export function psolaSynthesize(
 
   return out;
 }
+
+/**
+ * Time-aligned, length-preserving TD-PSOLA pitch shift for preparing voicebank sources.
+ * Unlike ping-pong `psolaSynthesize`, each synthesis epoch reads from the source pitch mark
+ * closest to the same timeline position `synPos`, preserving the original time-varying decay
+ * and attack envelope while keeping formants anchored at their original frequencies.
+ *
+ * Returns `null` when the source is unpitched, too short, or outside the clean PSOLA ratio range,
+ * allowing callers to fall back to WSOLA/cepstral shifting.
+ */
+export function psolaPitchShift(
+  samples: Float32Array,
+  sampleRate: number,
+  sourceF0: number,
+  targetF0: number,
+): Float32Array | null {
+  if (!(sourceF0 >= 50 && sourceF0 <= 1200) || !(targetF0 >= 50 && targetF0 <= 1400)) return null;
+  const ratio = targetF0 / sourceF0;
+  if (Math.abs(ratio - 1) < 0.01) return samples.slice();
+  if (ratio < 0.5 || ratio > 2.2) return null;
+
+  const analysis = extractPitchMarks(samples, sampleRate, sourceF0);
+  if (!analysis || analysis.meanCorrelation < 0.58) return null;
+
+  const { marks, sourcePeriod } = analysis;
+  const outLength = samples.length;
+  const srcT = Math.max(16, Math.round(sourcePeriod));
+  const synPeriod = sampleRate / targetF0;
+  const out = new Float32Array(outLength);
+  const weight = new Float32Array(outLength);
+
+  // Use 2 * srcT Hann window on upward shifts (exact formant preservation) and gently widen up to
+  // 1.35 * srcT on downward shifts so consecutive grains keep smooth overlap without amplitude dips.
+  const baseHalf = synPeriod > srcT
+    ? Math.round(Math.min(synPeriod * 0.95, srcT * 1.35))
+    : srcT;
+  const baseWinLen = baseHalf * 2 + 1;
+  const baseWin = new Float32Array(baseWinLen);
+  for (let j = 0; j < baseWinLen; j++) {
+    baseWin[j] = 0.5 * (1 - Math.cos((2 * Math.PI * j) / (baseWinLen - 1)));
+  }
+
+  let markCursor = 0;
+  let synPos = marks[0] % synPeriod;
+  while (synPos < outLength + baseHalf) {
+    while (
+      markCursor + 1 < marks.length
+      && Math.abs(marks[markCursor + 1] - synPos) <= Math.abs(marks[markCursor] - synPos)
+    ) {
+      markCursor += 1;
+    }
+    const mark = marks[markCursor];
+    const maxAvail = Math.max(0, Math.floor(Math.min(mark - 1, samples.length - 2 - mark)));
+    const halfW = Math.min(maxAvail, baseHalf);
+
+    const center = Math.floor(synPos);
+    const synFrac = synPos - center;
+    const readOrigin = mark - halfW - synFrac;
+    const readBaseInt = Math.floor(readOrigin);
+    const rf = readOrigin - readBaseInt;
+    const oneMinusRf = 1 - rf;
+
+    if (halfW === baseHalf) {
+      const startOut = center - baseHalf;
+      const jFrom = Math.max(0, -startOut);
+      const jTo = Math.min(baseWinLen - 1, outLength - 1 - startOut);
+      for (let j = jFrom; j <= jTo; j++) {
+        const w = baseWin[j];
+        const sIdx = readBaseInt + j;
+        const sVal = sIdx >= 0 && sIdx + 1 < samples.length
+          ? samples[sIdx] * oneMinusRf + samples[sIdx + 1] * rf
+          : samples[Math.max(0, Math.min(samples.length - 1, sIdx))];
+        out[startOut + j] += sVal * w;
+        weight[startOut + j] += w;
+      }
+    } else if (halfW >= 8) {
+      const winLen = halfW * 2 + 1;
+      const invSpan = (2 * Math.PI) / (winLen - 1);
+      const startOut = center - halfW;
+      const jFrom = Math.max(0, -startOut);
+      const jTo = Math.min(winLen - 1, outLength - 1 - startOut);
+      for (let j = jFrom; j <= jTo; j++) {
+        const w = 0.5 * (1 - Math.cos(j * invSpan));
+        const sIdx = readBaseInt + j;
+        const sVal = sIdx >= 0 && sIdx + 1 < samples.length
+          ? samples[sIdx] * oneMinusRf + samples[sIdx + 1] * rf
+          : samples[Math.max(0, Math.min(samples.length - 1, sIdx))];
+        out[startOut + j] += sVal * w;
+        weight[startOut + j] += w;
+      }
+    }
+
+    synPos += synPeriod;
+  }
+
+  // Smooth COLA normalization across the full buffer (protects against any overlap density ripple).
+  for (let i = 0; i < outLength; i++) {
+    if (weight[i] > 0.08) {
+      out[i] /= weight[i];
+    } else {
+      out[i] = samples[i];
+    }
+  }
+
+  // Preserve exact overall RMS relative to the input.
+  let inSq = 0;
+  let outSq = 0;
+  for (let i = 0; i < outLength; i++) {
+    inSq += samples[i] * samples[i];
+    outSq += out[i] * out[i];
+  }
+  const inRms = Math.sqrt(inSq / Math.max(1, outLength));
+  const outRms = Math.sqrt(outSq / Math.max(1, outLength));
+  if (inRms > 1e-6 && outRms > 1e-6) {
+    const scale = Math.min(3, Math.max(0.33, inRms / outRms));
+    for (let i = 0; i < outLength; i++) out[i] *= scale;
+  }
+
+  return out;
+}

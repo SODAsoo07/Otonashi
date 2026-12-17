@@ -81,16 +81,56 @@ function wsolaStretchSingle(input: Float32Array, sampleRate: number, stretch: nu
     let pos = Math.min(nominal, lastStart);
     if (k > 0) {
       // The input that naturally follows the previous grain is the template to match.
+      // Normalized cross-correlation (coarse stride-2 + fine 1-sample search) keeps phase locking
+      // invariant to amplitude decay/vibrato so grains never pull toward louder off-phase peaks.
       const natural = Math.min(prev + synthesisHop, lastStart);
       const from = Math.max(0, nominal - tolerance);
       const to = Math.min(lastStart, nominal + tolerance);
-      let best = -Infinity;
-      for (let candidate = from; candidate <= to; candidate++) {
-        let corr = 0;
-        for (let i = 0; i < synthesisHop; i += 2) corr += input[candidate + i] * input[natural + i];
-        if (corr > best) {
-          best = corr;
-          pos = candidate;
+      let eNatCoarse = 0;
+      for (let i = 0; i < synthesisHop; i += 2) {
+        const v = input[natural + i];
+        eNatCoarse += v * v;
+      }
+      if (eNatCoarse > 1e-12) {
+        let best = -Infinity;
+        let bestPos = pos;
+        for (let candidate = from; candidate <= to; candidate += 2) {
+          let dot = 0;
+          let eCand = 0;
+          for (let i = 0; i < synthesisHop; i += 2) {
+            const a = input[candidate + i];
+            const b = input[natural + i];
+            dot += a * b;
+            eCand += a * a;
+          }
+          const score = dot / Math.sqrt(eNatCoarse * eCand + 1e-12);
+          if (score > best) {
+            best = score;
+            bestPos = candidate;
+          }
+        }
+        const fFrom = Math.max(from, bestPos - 3);
+        const fTo = Math.min(to, bestPos + 3);
+        let eNatFine = 0;
+        for (let i = 0; i < synthesisHop; i++) {
+          const v = input[natural + i];
+          eNatFine += v * v;
+        }
+        best = -Infinity;
+        for (let candidate = fFrom; candidate <= fTo; candidate++) {
+          let dot = 0;
+          let eCand = 0;
+          for (let i = 0; i < synthesisHop; i++) {
+            const a = input[candidate + i];
+            const b = input[natural + i];
+            dot += a * b;
+            eCand += a * a;
+          }
+          const score = dot / Math.sqrt(eNatFine * eCand + 1e-12);
+          if (score > best) {
+            best = score;
+            pos = candidate;
+          }
         }
       }
     }
@@ -111,7 +151,7 @@ function wsolaStretchSingle(input: Float32Array, sampleRate: number, stretch: nu
  * Computes a smooth log-magnitude spectral envelope (bins 0..fftSize/2) via raised-cosine
  * cepstral liftering, capturing formants and object resonances without tracking pitch harmonics.
  */
-function cepstralLogEnvelope(powerSpec: Float64Array, fftSize: number, lifteringOrder: number): Float64Array {
+export function cepstralLogEnvelope(powerSpec: Float64Array, fftSize: number, lifteringOrder: number): Float64Array {
   const half = fftSize / 2;
   let maxP = 0;
   for (let k = 0; k <= half; k++) if (powerSpec[k] > maxP) maxP = powerSpec[k];

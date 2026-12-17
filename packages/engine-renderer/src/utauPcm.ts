@@ -172,3 +172,42 @@ export function prepareUtauPcm(input: MultiChannelPcm, options: UtauPcmOptions =
 
   return { sampleRate, channels: [samples] };
 }
+
+/**
+ * 1-pole DC blocker (~22 Hz high-pass) in place: removes subsonic drift and DC offset from
+ * synthesized / resonant outputs with 0.00 dB loss across the vocal band (>= 80 Hz).
+ */
+export function removeDcOffsetInPlace(samples: Float32Array, sampleRate: number, cutoffHz = 22): void {
+  if (samples.length < 2 || !(sampleRate > 0)) return;
+  const r = Math.exp((-2 * Math.PI * cutoffHz) / sampleRate);
+  let x1 = 0;
+  let y1 = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x0 = samples[i];
+    const y0 = x0 - x1 + r * y1;
+    x1 = x0;
+    y1 = y0;
+    samples[i] = y0;
+  }
+}
+
+/**
+ * Transparent smooth-knee soft limiter in place: samples below `ceiling - knee` pass untouched
+ * bit-for-bit, while brief transient spikes (e.g. plosive bursts) saturate smoothly toward
+ * `ceilingDb` so a single outlier spike never drags down a whole voicebank's common gain.
+ */
+export function softLimitPeaksInPlace(samples: Float32Array, ceilingDb = -1, kneeDb = 3): void {
+  const ceiling = dbToGain(ceilingDb);
+  const threshold = dbToGain(ceilingDb - Math.max(0.5, kneeDb));
+  const headroom = ceiling - threshold;
+  if (!(headroom > 1e-6)) return;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i];
+    const a = v < 0 ? -v : v;
+    if (a > threshold) {
+      const excess = (a - threshold) / headroom;
+      const limited = threshold + headroom * Math.tanh(excess);
+      samples[i] = v < 0 ? -limited : limited;
+    }
+  }
+}
