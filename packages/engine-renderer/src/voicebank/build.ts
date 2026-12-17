@@ -203,6 +203,8 @@ export interface TandokuSettings {
   consonantGainDb?: number;
   /** How per-consonant WAV sources are used: 'texture' (Klatt shaping, default) or 'clip' (direct splice). */
   consonantSourceMode?: 'texture' | 'clip';
+  /** Raw Direct (Zero-Glottal / Dry-First) mode: disables synthetic glottal pulses and the 80 ms TRANSITION_WET Klatt burst. */
+  rawVowelDirect?: boolean;
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
   /**
@@ -376,6 +378,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     materialNoise: prepared.materialNoise,
     level: o.level ?? settings.level,
     material: settings.material,
+    rawVowelDirect: settings.rawVowelDirect,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
@@ -485,8 +488,8 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
     phonemes: r.phonemes,
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
-  })), prepared.analysis);
-  const extraIssues = validateExtraVowelSources(prepared);
+  })), prepared.analysis, { vowelMode: settings.vowelMode, tailLengthSamples: prepared.vowelSource.tail.length });
+  const extraIssues = validateExtraVowelSources(prepared, settings.vowelMode);
   const issues = [...baseCheck.issues, ...extraIssues];
   const check: VoicebankCheck = {
     errors: issues.filter(i => i.severity === 'error').length,

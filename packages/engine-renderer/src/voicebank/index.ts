@@ -1,5 +1,6 @@
 export * from './analysis.js';
 export * from './arpasing.js';
+export * from './autoFix.js';
 export * from './bake.js';
 export * from './build.js';
 export * from './check.js';

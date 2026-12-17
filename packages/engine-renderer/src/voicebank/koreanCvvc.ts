@@ -179,7 +179,7 @@ function vowelReferences(prepared: PreparedTandoku, settings: TandokuSettings, g
       { kind: 'rest', ms: 50 },
     ], {
       vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, materialNoise: prepared.materialNoise,
-      level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
+      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts,
       formantScale: settings.formantScale, consonantLevelDb: consonantLevelDb(prepared, settings, settings.level), seed: settings.seed,
     });
@@ -205,7 +205,7 @@ export async function buildKoreanCvvcVoicebankAsync(
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
       vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, consonantClipScale: consonantLengthFactor(settings, settings.level), materialNoise: prepared.materialNoise,
-      level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
+      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
       consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, settings.level),
@@ -269,8 +269,8 @@ export async function buildKoreanCvvcVoicebankAsync(
     alias: r.entry.alias, samples: r.samples, sampleRate: SR, phonemes: r.phonemes,
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? r.entry.coda?.spec.family ?? null,
     oto: r.oto,
-  })), prepared.analysis);
-  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared)];
+  })), prepared.analysis, { vowelMode: settings.vowelMode, tailLengthSamples: prepared.vowelSource.tail.length });
+  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared, settings.vowelMode)];
   for (const r of [
     ...lines.flatMap(l => l.otos.map(o => ({ oto: o.oto, samples: l.samples }))),
     ...cc.oto.map(o => ({ oto: o, samples: cc.wavs.find(w => w.stem === o.filename.slice(0, -4))!.samples })),

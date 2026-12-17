@@ -1,9 +1,10 @@
+import { detectYinPitch } from '../pitch.js';
 import { pitchShiftFormantPreservingPcm } from '../pitchShift.js';
 import { UTAU_SAMPLE_RATE, resamplePcm } from '../utauPcm.js';
 import { analyzeSource, type SourceAnalysis } from './analysis.js';
 import type { CheckIssue } from './check.js';
 import { materialTintedNoise } from './texture.js';
-import { prepareVowelSource, type PreparedVowelSource } from './vowel.js';
+import { prepareVowelSource, type PreparedVowelSource, type VowelMode } from './vowel.js';
 
 /** Raw mono PCM input before resampling/analysis. */
 export interface MonoAudioSource {
@@ -167,6 +168,104 @@ export function prepareSingleVowelSource(
 }
 
 /**
+ * Cross-vowel octave-outlier correction for multi-vowel banks (>= 3 unique auto-detected vowels):
+ * if a single vowel's auto-detected F0 jumped to ~2x, ~3x, or ~0.5x of the bank's median F0
+ * (a classic octave error that makes that vowel shift down into a dark monster-like voice),
+ * fold it back to the bank's octave and re-prepare only that outlier buffer.
+ */
+function foldCrossVowelOctaveOutliers(
+  defaultEntry: PreparedVowelSourceEntry,
+  defaultSrc: MonoAudioSource,
+  vowelSources: Record<string, PreparedVowelSourceEntry>,
+  extraVowelSources: ExtraVowelSources | undefined,
+  options: SourcePrepareOptions,
+  hasConsonant: boolean,
+  flatten: boolean,
+): PreparedVowelSourceEntry {
+  if (!extraVowelSources) return defaultEntry;
+  const autoByBuf = new Map<Float32Array, { src: MonoAudioSource; entry: PreparedVowelSourceEntry; f0: number | null }>();
+  if (!(options.sourceHz && options.sourceHz > 0)) {
+    autoByBuf.set(defaultSrc.samples, { src: defaultSrc, entry: defaultEntry, f0: defaultEntry.detectedF0 });
+  }
+  for (const [vKey, src] of Object.entries(extraVowelSources)) {
+    if (!src || src.samples.length === 0) continue;
+    const manualHz = options.vowelSourceHz?.[vKey];
+    if (manualHz && manualHz > 0) continue;
+    const entry = vowelSources[vKey];
+    if (!entry) continue;
+    if (!autoByBuf.has(src.samples)) {
+      autoByBuf.set(src.samples, { src, entry, f0: entry.detectedF0 });
+    }
+  }
+  const pitchedF0s = [...autoByBuf.values()]
+    .map(v => v.f0)
+    .filter((f): f is number => f !== null && f > 0)
+    .sort((a, b) => a - b);
+  if (pitchedF0s.length < 3) return defaultEntry;
+
+  const medianF0 = pitchedF0s[Math.floor(pitchedF0s.length / 2)];
+  const fixedByBuf = new Map<Float32Array, PreparedVowelSourceEntry>();
+
+  for (const [buf, item] of autoByBuf.entries()) {
+    let folded: number | null = null;
+    if (item.f0 !== null && item.f0 > 0) {
+      const r = item.f0 / medianF0;
+      if (r >= 1.82 && r <= 2.2) folded = item.f0 / 2;
+      else if (r >= 2.75 && r <= 3.25) folded = item.f0 / 3;
+      else if (r >= 0.45 && r <= 0.55) folded = item.f0 * 2;
+      else if (r > 1.35 || r < 0.74) {
+        // Non-octave harmonic lock (e.g. 1.5x fifth / 0.67x): re-check strictly around bank medianF0.
+        const samples = toUtauRate(item.src);
+        const steady = samples.subarray(item.entry.analysis.stableStart, item.entry.analysis.stableEnd);
+        const rescued = detectYinPitch(steady, UTAU_SAMPLE_RATE, {
+          minHz: Math.max(50, medianF0 * 0.75),
+          maxHz: Math.min(1200, medianF0 * 1.33),
+          threshold: 0.24,
+        });
+        if (rescued !== null) folded = rescued;
+      }
+    } else {
+      // Single vowel missed global YIN (e.g. breathy/quiet): attempt targeted YIN strictly around bank medianF0
+      // so a pitched vowel never falls through unshifted and beats against glottalSource/PSOLA.
+      const samples = toUtauRate(item.src);
+      const steady = samples.subarray(item.entry.analysis.stableStart, item.entry.analysis.stableEnd);
+      const rescued = detectYinPitch(steady, UTAU_SAMPLE_RATE, {
+        minHz: Math.max(50, medianF0 * 0.72),
+        maxHz: Math.min(1200, medianF0 * 1.38),
+        threshold: 0.28,
+      });
+      if (rescued !== null) folded = rescued;
+    }
+    if (folded !== null && folded >= 50 && folded <= 1200) {
+      const samples = toUtauRate(item.src);
+      const analysis = { ...item.entry.analysis, f0: folded };
+      const vowelSource = prepareVowelSource(samples, analysis, options.targetHz, { flattenPitch: flatten });
+      fixedByBuf.set(buf, {
+        key: item.entry.key,
+        analysis,
+        detectedF0: folded,
+        vowelSource,
+        materialNoise: hasConsonant
+          ? undefined
+          : materialTintedNoise(vowelSource.tail.length ? vowelSource.tail : vowelSource.loop, vowelSource.sampleRate),
+      });
+    }
+  }
+  if (fixedByBuf.size === 0) return defaultEntry;
+
+  let nextDefault = defaultEntry;
+  if (!(options.sourceHz && options.sourceHz > 0) && fixedByBuf.has(defaultSrc.samples)) {
+    nextDefault = { ...fixedByBuf.get(defaultSrc.samples)!, key: 'default' };
+  }
+  for (const [vKey, src] of Object.entries(extraVowelSources)) {
+    if (!src || (options.vowelSourceHz?.[vKey] ?? 0) > 0) continue;
+    const fixed = fixedByBuf.get(src.samples);
+    if (fixed) vowelSources[vKey] = { ...fixed, key: vKey };
+  }
+  return nextDefault;
+}
+
+/**
  * Prepares the default vowel source, optional per-vowel overrides, and optional consonant source.
  * Identical PCM buffers with identical pitch settings are analysed and pitch-shifted only once.
  */
@@ -242,8 +341,18 @@ export function prepareVoicebankSources(
     }
   }
 
-  return {
+  const finalDefaultEntry = foldCrossVowelOctaveOutliers(
     defaultEntry,
+    defaultVowel,
+    vowelSources,
+    extraVowelSources,
+    options,
+    hasConsonant,
+    flatten,
+  );
+
+  return {
+    defaultEntry: finalDefaultEntry,
     vowelSources,
     consonantNoise,
     consonantNoises,
@@ -368,8 +477,18 @@ export async function prepareVoicebankSourcesAsync(
   }
   if (asyncOptions.signal?.cancelled) return null;
 
-  return {
+  const finalDefaultEntry = foldCrossVowelOctaveOutliers(
     defaultEntry,
+    defaultVowel,
+    vowelSources,
+    extraVowelSources,
+    options,
+    hasConsonant,
+    flatten,
+  );
+
+  return {
+    defaultEntry: finalDefaultEntry,
     vowelSources,
     consonantNoise,
     consonantNoises,
@@ -459,14 +578,17 @@ export function hasCustomVowelSource(prepared: VowelSourceContainer, vowelKey?: 
  * Validates any additional per-vowel sources beyond the default (which `checkVoicebank` checks),
  * flagging unpitched or non-sustained custom vowel files without duplicating identical sources.
  */
-export function validateExtraVowelSources(prepared: VowelSourceContainer): CheckIssue[] {
+export function validateExtraVowelSources(prepared: VowelSourceContainer, vowelMode?: VowelMode): CheckIssue[] {
   if (!prepared.vowelSources) return [];
   const issues: CheckIssue[] = [];
   const seen = new Set<PreparedVowelSource>([prepared.vowelSource]);
   for (const [key, entry] of Object.entries(prepared.vowelSources)) {
     if (seen.has(entry.vowelSource)) continue;
     seen.add(entry.vowelSource);
-    if (!entry.analysis.sustained) {
+    const stretchCoversTail =
+      vowelMode === 'stretch'
+      && entry.vowelSource.tail.length >= Math.round(entry.vowelSource.sampleRate * 0.08);
+    if (!entry.analysis.sustained && !stretchCoversTail) {
       issues.push({
         severity: 'warning',
         code: 'source-not-sustained',

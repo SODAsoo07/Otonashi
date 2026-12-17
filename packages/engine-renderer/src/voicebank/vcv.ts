@@ -214,7 +214,10 @@ export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: Tan
   }));
   const oto = lines.flatMap(l => l.otos.map(o => o.oto));
 
-  const issues: CheckIssue[] = [...checkVoicebank([], prepared.analysis).issues, ...validateExtraVowelSources(prepared)];
+  const issues: CheckIssue[] = [
+    ...checkVoicebank([], prepared.analysis, { vowelMode: settings.vowelMode, tailLengthSamples: prepared.vowelSource.tail.length }).issues,
+    ...validateExtraVowelSources(prepared, settings.vowelMode),
+  ];
   const lineIssues: Record<string, CheckIssue[]> = {};
   const add = (line: string, issue: CheckIssue) => {
     issues.push(issue);

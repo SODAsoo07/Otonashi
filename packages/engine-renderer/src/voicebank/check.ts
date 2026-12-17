@@ -4,6 +4,7 @@ import { LEVEL_RATIO_RANGE } from './japanese.js';
 import { otoProblems, type OtoEntry } from './oto.js';
 import type { PhonemeBoundary } from './sequence.js';
 import type { SourceAnalysis } from './analysis.js';
+import type { VowelMode } from './vowel.js';
 
 /**
  * 음원 점검 (voicebank check): what would make the exported bank fail or sound wrong in
@@ -22,12 +23,32 @@ export type CheckCode =
   /** CVVC: a VC/VV alias's vowel does not match the same vowel in the CV files. */
   | 'seam';
 
+export interface CheckIssueMetrics {
+  /** For `level-ratio`: measured consonant-to-vowel RMS ratio (dB) and expected [lo, hi] range. */
+  ratioDb?: number;
+  expectedRangeDb?: [number, number];
+  /** For `short-vowel`: measured vowel duration in ms. */
+  vowelMs?: number;
+  /** For `seam`: measured level difference (dB) and spectral distance at the join. */
+  levelDiffDb?: number;
+  spectrumDistance?: number;
+}
+
 export interface CheckIssue {
   severity: 'error' | 'warning';
   code: CheckCode;
   /** Entry alias, or undefined for bank-wide issues. */
   alias?: string;
   message: string;
+  /** Optional structured measurements enabling safe automatic remediation in Easy Mode. */
+  metrics?: CheckIssueMetrics;
+}
+
+export interface CheckVoicebankOptions {
+  /** Current bank vowel mode; when 'stretch' covers a >= 80 ms tail, short-loop warnings do not apply. */
+  vowelMode?: VowelMode;
+  /** Prepared vowel tail length in samples (used with `vowelMode === 'stretch'`). */
+  tailLengthSamples?: number;
 }
 
 export interface VoicebankCheck {
@@ -67,9 +88,13 @@ function audibleRmsDb(x: Float32Array, sampleRate: number): number {
   return n > 0 ? 10 * Math.log10(sum / n) : -120;
 }
 
-export function checkVoicebank(entries: CheckedEntry[], analysis: SourceAnalysis): VoicebankCheck {
+export function checkVoicebank(entries: CheckedEntry[], analysis: SourceAnalysis, options?: CheckVoicebankOptions): VoicebankCheck {
   const issues: CheckIssue[] = [];
-  if (!analysis.sustained) {
+  const stretchCoversTail =
+    options?.vowelMode === 'stretch'
+    && options.tailLengthSamples !== undefined
+    && options.tailLengthSamples >= Math.round(analysis.sampleRate * 0.08);
+  if (!analysis.sustained && !stretchCoversTail) {
     issues.push({ severity: 'warning', code: 'source-not-sustained', message: 'The vowel source has no steady part longer than 80 ms; vowels are looped from a very short stretch.' });
   }
   if (analysis.f0 === null) {
@@ -94,14 +119,28 @@ export function checkVoicebank(entries: CheckedEntry[], analysis: SourceAnalysis
     const vowelDb = dbRms(vowel);
     if (vowelDb < -40) issues.push({ severity: 'error', code: 'silent', alias: e.alias, message: `Vowel is nearly silent (${vowelDb.toFixed(1)} dBFS).` });
     const vowelMs = ((voiced.end - voiced.start) / e.sampleRate) * 1000;
-    if (vowelMs < 200) issues.push({ severity: 'warning', code: 'short-vowel', alias: e.alias, message: `Vowel is ${vowelMs.toFixed(0)} ms; resamplers need room to stretch.` });
+    if (vowelMs < 200) {
+      issues.push({
+        severity: 'warning',
+        code: 'short-vowel',
+        alias: e.alias,
+        message: `Vowel is ${vowelMs.toFixed(0)} ms; resamplers need room to stretch.`,
+        metrics: { vowelMs },
+      });
+    }
 
     const consonant = e.phonemes.find(p => p.kind === 'consonant');
     if (consonant && e.family) {
       const ratio = audibleRmsDb(e.samples.subarray(consonant.start, consonant.end), e.sampleRate) - vowelDb;
       const [lo, hi] = LEVEL_RATIO_RANGE[e.family];
       if (ratio < lo || ratio > hi) {
-        issues.push({ severity: 'warning', code: 'level-ratio', alias: e.alias, message: `Consonant is ${ratio.toFixed(1)} dB against the vowel (expected ${lo} to ${hi} dB).` });
+        issues.push({
+          severity: 'warning',
+          code: 'level-ratio',
+          alias: e.alias,
+          message: `Consonant is ${ratio.toFixed(1)} dB against the vowel (expected ${lo} to ${hi} dB).`,
+          metrics: { ratioDb: ratio, expectedRangeDb: [lo, hi] },
+        });
       }
     }
 
@@ -163,6 +202,7 @@ export function checkSeams(samples: SeamSample[]): CheckIssue[] {
         code: 'seam',
         alias: s.alias,
         message: `Vowel differs from the CV files at the join (${levelDiff >= 0 ? '+' : ''}${levelDiff.toFixed(1)} dB, spectrum distance ${distance.toFixed(1)}).`,
+        metrics: { levelDiffDb: levelDiff, spectrumDistance: distance },
       });
     }
   }

@@ -54,6 +54,7 @@ import {
   newSegment,
   powerSpectrum,
   sourceFormantRichness,
+  computeVoicebankAutoFix,
   type CvSynthSettings,
 } from '../packages/engine-renderer/src/index.js';
 
@@ -1109,6 +1110,70 @@ console.log('slider 5 de-Klatt: adaptive pulses, HF air bypass, spectral tilt & 
     for (let i = 0; i < feats.length; i++) for (let j = i + 1; j < feats.length; j++) minDist = Math.min(minDist, spectrumDistance(feats[i], feats[j]));
     check(f2Contrast > 12 && minDist > 5, `step 5 maintains vowel clarity on ${label} source (い/う F2 +${f2Contrast.toFixed(1)} dB, closest vowel pair ${minDist.toFixed(1)})`);
   }
+}
+
+console.log('Easy Mode automatic warning remediation (autoFix)');
+{
+  const saEntry = JAPANESE_TANDOKU.find(e => e.alias === 'さ')!;
+  const subset = [JAPANESE_TANDOKU.find(e => e.alias === 'あ')!, saEntry];
+
+  // 1. level-ratio warning auto-fixed back into healthy range, unless user manually edited the cell
+  const loudSaSettings: TandokuSettings = { ...settings, overrides: { さ: { consonantGainDb: 18 } } };
+  const loudBank = buildTandokuVoicebank(prepared, loudSaSettings, subset);
+  const ratioWarn = loudBank.check.issues.find(i => i.code === 'level-ratio' && i.alias === 'さ');
+  check(Boolean(ratioWarn && ratioWarn.metrics?.ratioDb !== undefined), 'extreme consonant gain triggers level-ratio warning with structured metrics');
+
+  const skippedManual = computeVoicebankAutoFix(loudBank.check, loudSaSettings, prepared, { consonantGainAliases: new Set(['さ']) });
+  check(!skippedManual.changed, 'auto-fix respects manual cell consonantGainDb edit');
+
+  const fixedLevel = computeVoicebankAutoFix(loudBank.check, loudSaSettings, prepared);
+  check(fixedLevel.changed && fixedLevel.summary.levelRatioFixed === 1, `auto-fix adjusts さ consonantGainDb (${loudSaSettings.overrides.さ?.consonantGainDb} -> ${fixedLevel.settings.overrides.さ?.consonantGainDb ?? 0} dB)`);
+  const rebuiltLevel = buildTandokuVoicebank(prepared, fixedLevel.settings, subset);
+  check(!rebuiltLevel.check.issues.some(i => i.code === 'level-ratio'), `rebuilt bank has 0 level-ratio warnings (${rebuiltLevel.check.warnings} total warnings)`);
+
+  // 2. short-vowel warning auto-fixed to safe duration (>= 260 ms)
+  const shortSettings: TandokuSettings = { ...settings, vowelMs: 140 };
+  const shortBank = buildTandokuVoicebank(prepared, shortSettings, subset);
+  check(shortBank.check.issues.some(i => i.code === 'short-vowel'), '140 ms vowel triggers short-vowel warning');
+  const fixedShort = computeVoicebankAutoFix(shortBank.check, shortSettings, prepared);
+  check(fixedShort.changed && fixedShort.settings.vowelMs >= 260, `auto-fix expands short vowelMs (${shortSettings.vowelMs} -> ${fixedShort.settings.vowelMs} ms)`);
+  const rebuiltShort = buildTandokuVoicebank(prepared, fixedShort.settings, subset);
+  check(!rebuiltShort.check.issues.some(i => i.code === 'short-vowel'), 'rebuilt bank clears all short-vowel warnings');
+
+  // 3. source-not-sustained: rapidly decaying sound (steady < 80 ms, audible tail >= 80 ms) switches to stretch mode and clears warning; 10 ms click does not
+  const decayingSrc: MonoSource = (() => {
+    const n = Math.round(SR * 0.4);
+    const x = new Float32Array(n);
+    for (let i = 0; i < Math.round(SR * 0.25); i++) {
+      const t = i / SR;
+      x[i + 2000] = Math.sin(2 * Math.PI * 220 * t) * Math.exp(-t * 32) * 0.6;
+    }
+    return { samples: x, sampleRate: SR };
+  })();
+  const pDecay = prepareTandoku(decayingSrc, undefined, settings);
+  const decayBank = buildTandokuVoicebank(pDecay, settings, subset);
+  check(!pDecay.analysis.sustained && decayBank.check.issues.some(i => i.code === 'source-not-sustained'), 'rapidly decaying source triggers source-not-sustained in loop mode');
+  const fixedDecay = computeVoicebankAutoFix(decayBank.check, settings, pDecay);
+  check(fixedDecay.changed && fixedDecay.summary.stretchEnabled && fixedDecay.settings.vowelMode === 'stretch', 'auto-fix switches stretchable decaying source to stretch mode');
+  const rebuiltDecay = buildTandokuVoicebank(pDecay, fixedDecay.settings, subset);
+  check(!rebuiltDecay.check.issues.some(i => i.code === 'source-not-sustained'), 'stretch mode clears source-not-sustained warning when tail >= 80 ms');
+
+  const pClick = prepareTandoku(clickSource(), undefined, settings);
+  const clickBank2 = buildTandokuVoicebank(pClick, settings, subset);
+  const fixedClick = computeVoicebankAutoFix(clickBank2.check, settings, pClick);
+  check(!fixedClick.summary.stretchEnabled, 'tiny 10 ms click (tail < 80 ms) is not switched to stretch mode');
+
+  // 4. source-unpitched is never auto-guessed
+  const unpitchedSrc: MonoSource = (() => {
+    const x = new Float32Array(Math.round(SR * 0.6));
+    let s = 42;
+    for (let i = 0; i < x.length; i++) x[i] = (((s = (s * 16807) % 2147483647) / 2147483647) * 2 - 1) * 0.2;
+    return { samples: x, sampleRate: SR };
+  })();
+  const pHiss = prepareTandoku(unpitchedSrc, undefined, settings);
+  const hissBank = buildTandokuVoicebank(pHiss, settings, subset);
+  const fixedHiss = computeVoicebankAutoFix(hissBank.check, settings, pHiss);
+  check(hissBank.check.issues.some(i => i.code === 'source-unpitched') && fixedHiss.settings.sourceHz === settings.sourceHz, 'source-unpitched is left for the user rather than guessed');
 }
 
 if (failures > 0) {

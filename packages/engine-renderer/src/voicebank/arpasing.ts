@@ -1,5 +1,6 @@
 import type { ConsonantSpec } from '../consonant/types.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
+import type { BakedEntry } from './bake.js';
 import {
   consonantLengthFactor,
   consonantLevelDb,
@@ -312,6 +313,7 @@ export function renderArpasingLine(
   line: ArpasingLine,
   settings: TandokuSettings,
   index: number,
+  baked?: Record<string, BakedEntry>,
 ): RenderedArpasingLine {
   const r = renderPhonemeSequence(arpasingLinePhonemes(line, settings), {
     vowelSource: prepared.vowelSource,
@@ -320,11 +322,13 @@ export function renderArpasingLine(
     consonantNoise: prepared.consonantNoise,
     consonantNoises: prepared.consonantNoises,
     consonantClips: prepared.consonantClips,
+    bakedCvs: baked,
     consonantSourceMode: settings.consonantSourceMode,
     consonantClipScale: consonantLengthFactor(settings, settings.level),
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,
+    rawVowelDirect: settings.rawVowelDirect,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
@@ -540,6 +544,7 @@ export function englishVowelReferences(
       vowelSources,
       level: settings.level,
       material: settings.material,
+      rawVowelDirect: settings.rawVowelDirect,
       vowelRmsDb: settings.vowelRmsDb,
       vowelMode: settings.vowelMode,
       englishVowelTracts: withTract ? settings.englishVowelTracts : undefined,
@@ -575,14 +580,17 @@ export function englishVowelReferences(
 
 export interface ArpasingBuildOptions extends BuildOptions {
   reclist?: ArpasingLine[];
+  /** Optional preserved original CV recordings reused on overlapping CV pairs inside recording lines. */
+  baked?: Record<string, BakedEntry>;
 }
 
 export function buildArpasingVoicebank(
   prepared: PreparedTandoku,
   settings: TandokuSettings,
   reclist: ArpasingLine[] = arpasingReclist(),
+  baked?: Record<string, BakedEntry>,
 ): ArpasingBuildResult {
-  const rendered = reclist.map((line, i) => renderArpasingLine(prepared, line, settings, i));
+  const rendered = reclist.map((line, i) => renderArpasingLine(prepared, line, settings, i, baked));
   return assembleArpasing(prepared, settings, reclist, rendered);
 }
 
@@ -595,7 +603,7 @@ export async function buildArpasingVoicebankAsync(
   const reclist = options.reclist ?? arpasingReclist();
   const rendered = await renderSliced(
     reclist,
-    (line, i) => renderArpasingLine(prepared, line, settings, i),
+    (line, i) => renderArpasingLine(prepared, line, settings, i, options.baked),
     options,
     0,
     reclist.length,
@@ -629,8 +637,8 @@ function assembleArpasing(
   const oto = lines.flatMap(l => l.otos.map(o => o.oto));
 
   const issues: CheckIssue[] = [
-    ...checkVoicebank([], prepared.analysis).issues,
-    ...validateExtraVowelSources(prepared),
+    ...checkVoicebank([], prepared.analysis, { vowelMode: settings.vowelMode, tailLengthSamples: prepared.vowelSource.tail.length }).issues,
+    ...validateExtraVowelSources(prepared, settings.vowelMode),
   ];
   const lineIssues: Record<string, CheckIssue[]> = {};
   const add = (lineName: string, issue: CheckIssue) => {

@@ -251,6 +251,7 @@ export function renderCvvcLine(prepared: PreparedTandoku, line: CvvcLine, settin
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,
+    rawVowelDirect: settings.rawVowelDirect,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
@@ -288,7 +289,7 @@ export function bankVowelReferences(prepared: PreparedTandoku, settings: Tandoku
       { kind: 'rest', ms: 50 },
       v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, vowelKey: v, ms: 1500 },
       { kind: 'rest', ms: 50 },
-    ], { vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), level: settings.level, material: settings.material, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
+    ], { vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
     const voiced = r.phonemes[1];
     // Skip the source attack (a vowel after silence starts with it) and the fade-out.
     const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));
@@ -358,8 +359,8 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
     phonemes: r.phonemes,
     family: cellConsonantSpec(r.entry, settings.overrides[r.entry.alias])?.family ?? null,
     oto: r.oto,
-  })), prepared.analysis);
-  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared)];
+  })), prepared.analysis, { vowelMode: settings.vowelMode, tailLengthSamples: prepared.vowelSource.tail.length });
+  const issues: CheckIssue[] = [...cvCheck.issues, ...validateExtraVowelSources(prepared, settings.vowelMode)];
   for (const l of lines) {
     let linePeak = 0;
     for (const v of l.samples) linePeak = Math.max(linePeak, Math.abs(v));

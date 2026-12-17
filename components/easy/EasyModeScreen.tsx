@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -25,6 +25,7 @@ import { twinkleTestPhrase } from '../../packages/engine-renderer/src/voicebank/
 import { EasySynthClient } from '../../utils/easySynthAsync';
 import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
+import { computeVoicebankAutoFix, mergeAutoFixSummaries, type AutoFixSummary } from '../../packages/engine-renderer/src/voicebank/autoFix';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
@@ -105,8 +106,8 @@ const TEXT = {
     testPhraseStop: '테스트 노래 정지',
     testPhraseRendering: '노래 합성 중...',
     clarityBalance: '개성 ↔ 발음 명료도 밸런스',
-    clarityBalanceHint: '모음 강도·소재 강도·자음 길이·자음 세기를 한 번에 조절합니다. 1은 무타우 원본 개성 최우선, 5는 발음 명료도 최우선입니다.',
-    clarityLevels: ['개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
+    clarityBalanceHint: '모음 강도·소재 강도·자음 길이·자음 세기를 한 번에 조절합니다. 0은 인공 성대 펄스·Klatt 없이 원본 음원 그대로 직통 출력, 1~5는 개성에서 명료도 순으로 조절합니다.',
+    clarityLevels: ['원본 직통 (Klatt 0)', '개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
     clarityCustom: '사용자 지정',
     qualityGuideButton: '품질 확인 가이드',
     clearAllBaked: (n: number) => `구운 칸 ${n}개 모두 해제`,
@@ -182,10 +183,27 @@ const TEXT = {
     checkOk: '문제 없음',
     errors: (n: number) => `오류 ${n}`,
     warnings: (n: number) => `경고 ${n}`,
+    autoFixedNotice: (s: AutoFixSummary) => {
+      const parts: string[] = [];
+      if (s.levelRatioFixed > 0) parts.push(`자음 레벨 ${s.levelRatioFixed}칸`);
+      if (s.shortVowelFixed > 0) parts.push(`짧은 모음 ${s.shortVowelFixed}칸`);
+      if (s.stretchEnabled) parts.push('통째로 늘리기 전환');
+      if (s.seamFixed > 0) parts.push(`이음새 ${s.seamFixed}줄`);
+      return `자동 보정됨: ${parts.join(' · ')}`;
+    },
     exportWithErrors: (n: number) => `음원 점검 오류가 ${n}개 있습니다. 그래도 내보낼까요?`,
     rowPlay: '행 듣기',
     cell: '선택한 칸',
-    cellHint: '칸을 누르면 바로 들어볼 수 있습니다.',
+    cellHint: '칸을 누르면 바로 듣습니다. (Ctrl/Shift+클릭 또는 다중 선택으로 여러 칸 일괄 편집)',
+    multiSelectMode: '다중 선택',
+    selectAllCells: '전체 선택',
+    clearSelection: '선택 해제',
+    selectRow: '이 행 전체 선택/해제',
+    bulkCellsTitle: (n: number) => `선택한 칸 (${n}개 일괄 편집)`,
+    bulkMixed: '혼합',
+    bulkSkippedBaked: (n: number) => `구운 칸 ${n}개는 일괄 슬라이더에서 제외됩니다.`,
+    bulkReroll: '선택 칸 다시 뽑기',
+    bulkReset: '선택 칸 초기화',
     quickListen: '바로 듣기',
     consonantLength: '자음 길이',
     consonantStrength: '자음 세기',
@@ -246,8 +264,8 @@ const TEXT = {
     testPhraseStop: 'Stop test phrase',
     testPhraseRendering: 'Rendering song...',
     clarityBalance: 'Character <-> Clarity balance',
-    clarityBalanceHint: 'Adjusts vowel strength, material strength, consonant length, and consonant gain together. 1 preserves raw inanimate character; 5 maximizes pronunciation clarity.',
-    clarityLevels: ['Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
+    clarityBalanceHint: 'Adjusts vowel strength, material strength, consonant length, and consonant gain together. 0 outputs raw original WAVs directly with zero Klatt/glottal synthesis; 1–5 balance character to clarity.',
+    clarityLevels: ['Raw direct (No Klatt)', 'Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
     clarityCustom: 'Custom',
     qualityGuideButton: 'Quality guide',
     clearAllBaked: (n: number) => `Unbake all ${n} cells`,
@@ -323,10 +341,27 @@ const TEXT = {
     checkOk: 'No problems',
     errors: (n: number) => `${n} error${n === 1 ? '' : 's'}`,
     warnings: (n: number) => `${n} warning${n === 1 ? '' : 's'}`,
+    autoFixedNotice: (s: AutoFixSummary) => {
+      const parts: string[] = [];
+      if (s.levelRatioFixed > 0) parts.push(`consonant level (${s.levelRatioFixed})`);
+      if (s.shortVowelFixed > 0) parts.push(`short vowel (${s.shortVowelFixed})`);
+      if (s.stretchEnabled) parts.push('stretch mode');
+      if (s.seamFixed > 0) parts.push(`seam (${s.seamFixed})`);
+      return `Auto-fixed: ${parts.join(' · ')}`;
+    },
     exportWithErrors: (n: number) => `The voicebank check found ${n} error(s). Export anyway?`,
     rowPlay: 'Play row',
     cell: 'Selected cell',
-    cellHint: 'Click a cell to hear it right away.',
+    cellHint: 'Click a cell to hear it. (Ctrl/Shift+click or Multi-select to bulk-edit multiple cells)',
+    multiSelectMode: 'Multi-select',
+    selectAllCells: 'Select all',
+    clearSelection: 'Clear',
+    selectRow: 'Select / deselect row',
+    bulkCellsTitle: (n: number) => `Selected cells (${n})`,
+    bulkMixed: 'Mixed',
+    bulkSkippedBaked: (n: number) => `${n} baked cell(s) are skipped by bulk sliders.`,
+    bulkReroll: 'Re-roll selected',
+    bulkReset: 'Reset selected',
     quickListen: 'Quick listen',
     consonantLength: 'Consonant length',
     consonantStrength: 'Consonant strength',
@@ -387,8 +422,8 @@ const TEXT = {
     testPhraseStop: 'テスト歌唱を停止',
     testPhraseRendering: '歌唱を合成中...',
     clarityBalance: '個性 ↔ 発音明瞭度バランス',
-    clarityBalanceHint: '母音の強さ・素材の強さ・子音の長さ・子音の強さをまとめて調整します。1 は元の素材の個性優先、5 は発音の明瞭さ優先です。',
-    clarityLevels: ['個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
+    clarityBalanceHint: '母音の強さ・素材の強さ・子音の長さ・子音の強さをまとめて調整します。0 は人工声帯パルス・Klatt なしで原音をそのまま直通出力、1〜5 は個性から明瞭さへ調整します。',
+    clarityLevels: ['原音直通 (Klatt 0)', '個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
     clarityCustom: 'カスタム',
     qualityGuideButton: '品質ガイド',
     clearAllBaked: (n: number) => `焼き込み ${n} 件をすべて解除`,
@@ -464,10 +499,27 @@ const TEXT = {
     checkOk: '問題なし',
     errors: (n: number) => `エラー ${n}`,
     warnings: (n: number) => `警告 ${n}`,
+    autoFixedNotice: (s: AutoFixSummary) => {
+      const parts: string[] = [];
+      if (s.levelRatioFixed > 0) parts.push(`子音音量 ${s.levelRatioFixed}件`);
+      if (s.shortVowelFixed > 0) parts.push(`短い母音 ${s.shortVowelFixed}件`);
+      if (s.stretchEnabled) parts.push('ストレッチ切替');
+      if (s.seamFixed > 0) parts.push(`つなぎ目 ${s.seamFixed}行`);
+      return `自動補正済み: ${parts.join(' · ')}`;
+    },
     exportWithErrors: (n: number) => `音源チェックでエラーが ${n} 件あります。それでも書き出しますか？`,
     rowPlay: '行を聴く',
     cell: '選択したマス',
-    cellHint: 'マスを押すとすぐに試聴できます。',
+    cellHint: 'マスを押すとすぐ試聴できます。(Ctrl/Shift+クリックまたは複数選択で一括編集)',
+    multiSelectMode: '複数選択',
+    selectAllCells: '全選択',
+    clearSelection: '選択解除',
+    selectRow: 'この行を全選択/解除',
+    bulkCellsTitle: (n: number) => `選択したマス (${n}件一括編集)`,
+    bulkMixed: '混在',
+    bulkSkippedBaked: (n: number) => `焼き込み済みの ${n} 件は一括スライダーの対象外です。`,
+    bulkReroll: '選択マスを引き直し',
+    bulkReset: '選択マスを初期化',
     quickListen: 'すぐに試聴',
     consonantLength: '子音の長さ',
     consonantStrength: '子音の強さ',
@@ -516,20 +568,23 @@ const CLARITY_BALANCE_PRESETS: ReadonlyArray<{
   material: number;
   consonantLength: number;
   consonantGainDb: number;
+  rawVowelDirect: boolean;
 }> = [
-  { step: 1, level: 1, material: 5, consonantLength: 1.0, consonantGainDb: -2 },
-  { step: 2, level: 2, material: 4, consonantLength: 1.0, consonantGainDb: -1 },
-  { step: 3, level: 3, material: 2, consonantLength: 1.0, consonantGainDb: 0 },
-  { step: 4, level: 4, material: 1, consonantLength: 1.1, consonantGainDb: 1 },
-  { step: 5, level: 5, material: 0, consonantLength: 1.2, consonantGainDb: 2 },
+  { step: 0, level: 0, material: 5, consonantLength: 1.0, consonantGainDb: -2, rawVowelDirect: true },
+  { step: 1, level: 1, material: 5, consonantLength: 1.0, consonantGainDb: -2, rawVowelDirect: false },
+  { step: 2, level: 2, material: 4, consonantLength: 1.0, consonantGainDb: -1, rawVowelDirect: false },
+  { step: 3, level: 3, material: 2, consonantLength: 1.0, consonantGainDb: 0, rawVowelDirect: false },
+  { step: 4, level: 4, material: 1, consonantLength: 1.1, consonantGainDb: 1, rawVowelDirect: false },
+  { step: 5, level: 5, material: 0, consonantLength: 1.2, consonantGainDb: 2, rawVowelDirect: false },
 ];
 
 function matchClarityBalanceStep(s: TandokuSettings): number | null {
   const mat = s.material ?? 5 - s.level;
   const cLen = s.consonantLength ?? 1;
   const cGain = s.consonantGainDb ?? 0;
+  const rawDirect = Boolean(s.rawVowelDirect);
   const hit = CLARITY_BALANCE_PRESETS.find(
-    p => p.level === s.level && p.material === mat && Math.abs(p.consonantLength - cLen) < 0.02 && Math.abs(p.consonantGainDb - cGain) < 0.25,
+    p => p.level === s.level && p.material === mat && p.rawVowelDirect === rawDirect && Math.abs(p.consonantLength - cLen) < 0.02 && Math.abs(p.consonantGainDb - cGain) < 0.25,
   );
   return hit ? hit.step : null;
 }
@@ -650,10 +705,32 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelBulkRef = useRef<HTMLInputElement>(null);
   const consonantBulkRef = useRef<HTMLInputElement>(null);
   const [checking, setChecking] = useState(false);
+  const [autoFixSummary, setAutoFixSummary] = useState<AutoFixSummary | null>(null);
+  const manualEditsRef = useRef<{
+    consonantGainAliases: Set<string>;
+    vowelMsAliases: Set<string>;
+    vowelModeManual: boolean;
+    bankConsonantGainManual: boolean;
+  }>({
+    consonantGainAliases: new Set(),
+    vowelMsAliases: new Set(),
+    vowelModeManual: false,
+    bankConsonantGainManual: false,
+  });
+  const autoFixPassRef = useRef(0);
+  const isAutoFixUpdateRef = useRef(false);
+  const resetManualEdits = () => {
+    manualEditsRef.current.consonantGainAliases.clear();
+    manualEditsRef.current.vowelMsAliases.clear();
+    manualEditsRef.current.vowelModeManual = false;
+    manualEditsRef.current.bankConsonantGainManual = false;
+  };
   const [exporting, setExporting] = useState(false);
   /** Files encoded so far during an export (Korean CVVC has over 400 files). */
   const [exportProgress, setExportProgress] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
   // 음원 점검 panel open / folded, remembered in this browser.
   const [checkOpen, setCheckOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('otonashi-easy-check-open') !== '0'; } catch { return true; }
@@ -716,8 +793,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   // The tract tab keeps the render / live callbacks while it is open; they read the bank as it is
   // now (a change made in easy mode meanwhile is heard there too).
-  const latestRef = useRef({ settings, prepared });
-  latestRef.current = { settings, prepared };
+  const latestRef = useRef({ recipe, settings, prepared });
+  latestRef.current = { recipe, settings, prepared };
 
   const tractSetFor = (vowelSet: 'ja' | 'ko' | 'en') =>
     vowelSet === 'ko' ? KOREAN_TRACT_SET : vowelSet === 'en' ? ENGLISH_TRACT_SET : JAPANESE_TRACT_SET;
@@ -876,14 +953,57 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   const setOverride = (alias: string, patch: Partial<EntryOverride> | null) => {
     const overrides = { ...settings.overrides };
-    if (patch === null) delete overrides[alias];
-    else {
+    if (patch === null) {
+      delete overrides[alias];
+      manualEditsRef.current.consonantGainAliases.delete(alias);
+      manualEditsRef.current.vowelMsAliases.delete(alias);
+    } else {
+      if ('consonantGainDb' in patch) manualEditsRef.current.consonantGainAliases.add(alias);
+      if ('vowelMs' in patch) manualEditsRef.current.vowelMsAliases.add(alias);
       const next: EntryOverride = { ...overrides[alias], ...patch };
       (Object.keys(next) as Array<keyof EntryOverride>).forEach(k => { if (next[k] === undefined) delete next[k]; });
       if (Object.keys(next).length === 0) delete overrides[alias];
       else overrides[alias] = next;
     }
     setSettings({ overrides });
+  };
+
+  /** Applies one override patch (or reset / reroll) across multiple selected cells at once. */
+  const setBulkOverride = (
+    aliases: string[],
+    patch: Partial<EntryOverride> | null | 'reroll',
+    consonantOnly = false,
+  ) => {
+    const entryByAlias = new Map(bankEntries.map(e => [e.alias, e]));
+    const overrides = { ...settings.overrides };
+    let changed = false;
+    for (const alias of aliases) {
+      const entry = entryByAlias.get(alias);
+      if (!entry) continue;
+      const cur = overrides[alias];
+      if (cur?.baked) continue;
+      if (consonantOnly && !entry.consonant) continue;
+      if (patch === null) {
+        manualEditsRef.current.consonantGainAliases.delete(alias);
+        manualEditsRef.current.vowelMsAliases.delete(alias);
+        if (overrides[alias]) {
+          delete overrides[alias];
+          changed = true;
+        }
+      } else if (patch === 'reroll') {
+        overrides[alias] = { ...cur, seed: Math.floor(Math.random() * 1e9) };
+        changed = true;
+      } else {
+        if ('consonantGainDb' in patch) manualEditsRef.current.consonantGainAliases.add(alias);
+        if ('vowelMs' in patch) manualEditsRef.current.vowelMsAliases.add(alias);
+        const next: EntryOverride = { ...cur, ...patch };
+        (Object.keys(next) as Array<keyof EntryOverride>).forEach(k => { if (next[k] === undefined) delete next[k]; });
+        if (Object.keys(next).length === 0) delete overrides[alias];
+        else overrides[alias] = next;
+        changed = true;
+      }
+    }
+    if (changed) setSettings({ overrides });
   };
 
   // A file dropped here becomes the vowel source once the rack has it.
@@ -954,6 +1074,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         if (signal.cancelled) return;
         if (res) {
           preparedIdRef.current = res.preparedId;
+          resetManualEdits();
+          autoFixPassRef.current = 0;
+          setAutoFixSummary(null);
           setPrepared(res.prepared);
           setRuntimeError(null);
         }
@@ -1037,8 +1160,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   };
 
   // Whole bank + 음원 점검, debounced while the user is moving sliders, off the main thread.
+  // Automatically resolves fixable warnings (level-ratio, short-vowel, stretchable short source,
+  // shimmer seams) unless the user manually edited the affected slider.
   useEffect(() => {
     if (!prepared) return;
+    const isAutoPass = isAutoFixUpdateRef.current;
+    isAutoFixUpdateRef.current = false;
+    if (!isAutoPass) {
+      autoFixPassRef.current = 0;
+      setAutoFixSummary(null);
+    }
     setChecking(true);
     const signal = { cancelled: false };
     let activeJobId: number | null = null;
@@ -1048,6 +1179,27 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         if (result) {
           setBank(result);
           setRuntimeError(null);
+          if (result.check.warnings > 0 && autoFixPassRef.current < 2) {
+            const lineNameByAlias = new Map<string, string>();
+            for (const l of result.lines ?? []) {
+              lineNameByAlias.set(l.name, l.name);
+              for (const a of l.aliases) lineNameByAlias.set(a, l.name);
+            }
+            const fix = computeVoicebankAutoFix(
+              result.check,
+              latestRef.current.settings,
+              prepared,
+              manualEditsRef.current,
+              lineNameByAlias,
+            );
+            if (fix.changed) {
+              autoFixPassRef.current += 1;
+              isAutoFixUpdateRef.current = true;
+              setAutoFixSummary(prev => mergeAutoFixSummaries(prev, fix.summary));
+              onRecipeChange({ ...latestRef.current.recipe, settings: fix.settings });
+              return;
+            }
+          }
         }
         setChecking(false);
       }).catch(err => {
@@ -1057,7 +1209,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           setRuntimeError(`${text.errorBuild}: ${msg}`);
         }
       });
-    }, 600);
+    }, isAutoPass ? 50 : 600);
     return () => {
       signal.cancelled = true;
       if (activeJobId !== null) synthClientRef.current?.cancelJob(activeJobId);
@@ -1128,8 +1280,51 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
   const playCell = (entry: TandokuEntry) => {
     setSelected(entry.alias);
+    setSelectedAliases([entry.alias]);
     const r = renderCell(entry);
     if (r) void playSamples(r.samples, entry.alias);
+  };
+
+  const handleCellClick = (entry: TandokuEntry, e: React.MouseEvent) => {
+    if (e.shiftKey && selected) {
+      const idxA = bankEntries.findIndex(x => x.alias === selected);
+      const idxB = bankEntries.findIndex(x => x.alias === entry.alias);
+      if (idxA >= 0 && idxB >= 0) {
+        const [lo, hi] = idxA <= idxB ? [idxA, idxB] : [idxB, idxA];
+        const range = bankEntries.slice(lo, hi + 1).map(x => x.alias);
+        setSelectedAliases(prev => Array.from(new Set(e.ctrlKey || e.metaKey || multiSelectMode ? [...prev, ...range] : range)));
+        setSelected(entry.alias);
+        const r = renderCell(entry);
+        if (r) void playSamples(r.samples, entry.alias);
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey || multiSelectMode) {
+      setSelectedAliases(prev => {
+        const exists = prev.includes(entry.alias);
+        const next = exists ? prev.filter(a => a !== entry.alias) : [...prev, entry.alias];
+        setSelected(exists ? (next[next.length - 1] ?? null) : entry.alias);
+        return next;
+      });
+      const r = renderCell(entry);
+      if (r) void playSamples(r.samples, entry.alias);
+      return;
+    }
+    playCell(entry);
+  };
+
+  const toggleRowSelection = (cells: Array<TandokuEntry | null>) => {
+    const rowAliases = cells.filter((c): c is TandokuEntry => c !== null).map(c => c.alias);
+    if (rowAliases.length === 0) return;
+    setSelectedAliases(prev => {
+      const prevSet = new Set(prev);
+      const allSelected = rowAliases.every(a => prevSet.has(a));
+      const next = allSelected
+        ? prev.filter(a => !rowAliases.includes(a))
+        : Array.from(new Set([...prev, ...rowAliases]));
+      setSelected(allSelected ? (next[next.length - 1] ?? null) : rowAliases[0]);
+      return next;
+    });
   };
 
   const playVowelPreview = (vowelKey: string) => {
@@ -1159,12 +1354,14 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const clarityBalanceStep = matchClarityBalanceStep(settings);
 
   const applyClarityBalance = (step: number) => {
-    const preset = CLARITY_BALANCE_PRESETS[Math.max(0, Math.min(CLARITY_BALANCE_PRESETS.length - 1, step - 1))];
+    const preset = CLARITY_BALANCE_PRESETS.find(p => p.step === step) ?? CLARITY_BALANCE_PRESETS[0];
+    manualEditsRef.current.bankConsonantGainManual = false;
     setSettings({
       level: preset.level,
       material: preset.material === 5 - preset.level ? undefined : preset.material,
       consonantLength: preset.consonantLength === 1 ? undefined : preset.consonantLength,
       consonantGainDb: preset.consonantGainDb === 0 ? undefined : preset.consonantGainDb,
+      rawVowelDirect: preset.rawVowelDirect ? true : undefined,
     });
   };
 
@@ -1180,7 +1377,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setRenderingRow(null);
     setRenderingPhrase(true);
     try {
-      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage);
+      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage, bakedAudio);
       if (r) {
         setRuntimeError(null);
         void playSamples(r.samples, 'test-phrase');
@@ -1293,6 +1490,11 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   };
 
   const selectedEntry = bankEntries.find(e => e.alias === selected) ?? null;
+  const selectedSet = useMemo(() => new Set(selectedAliases), [selectedAliases]);
+  const selectedEntries = useMemo(
+    () => bankEntries.filter(e => selectedSet.has(e.alias)),
+    [bankEntries, selectedSet],
+  );
   const o: EntryOverride = (selected && settings.overrides[selected]) || {};
   const bankIssues = (bank?.check.issues ?? []).filter(i => !i.alias);
   const pitchLabel = PITCH_OPTIONS.find(p => Math.abs(p.hz - settings.targetHz) < 0.5)?.label ?? `${settings.targetHz.toFixed(1)} Hz`;
@@ -1704,6 +1906,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   aria-pressed={bankLanguage === l}
                   onClick={() => {
                     setSelected(null);
+                    setSelectedAliases([]);
                     const nextAdapter = getLanguageAdapter(l);
                     const nextFormat = nextAdapter.resolveFormat(recipe.format);
                     const currentDefault = langAdapter.defaultBankName(format);
@@ -1774,7 +1977,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   key={m}
                   data-testid={`easy-vowel-mode-${m}`}
                   aria-pressed={vowelMode === m}
-                  onClick={() => setSettings({ vowelMode: m })}
+                  onClick={() => {
+                    manualEditsRef.current.vowelModeManual = true;
+                    setSettings({ vowelMode: m });
+                  }}
                   className={`rounded-md py-1.5 text-xs font-black ${vowelMode === m ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   {text.vowelModes[m]}
@@ -1880,23 +2086,71 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <span className="font-bold text-slate-400">({bankEntries.length})</span>
                 </button>
                 {gridOpen && <span className="text-[11px] font-bold text-slate-400">{text.cellHint}</span>}
-                {bakedCount > 0 && (
-                  <button
-                    type="button"
-                    data-testid="easy-clear-all-baked"
-                    onClick={clearAllBaked}
-                    className="ml-auto flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[10px] font-black text-orange-700 hover:bg-orange-100"
-                  >
-                    <Flame size={11} /> {text.clearAllBaked(bakedCount)}
-                  </button>
+                {gridOpen && (
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="easy-multi-select-toggle"
+                      aria-pressed={multiSelectMode}
+                      onClick={() => setMultiSelectMode(v => !v)}
+                      className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-black transition-colors ${multiSelectMode ? 'border-indigo-400 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300'}`}
+                    >
+                      <CheckSquare size={11} /> {text.multiSelectMode}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="easy-select-all-cells"
+                      onClick={() => {
+                        const all = bankEntries.map(e => e.alias);
+                        setSelectedAliases(all);
+                        setSelected(all[0] ?? null);
+                      }}
+                      className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-black text-slate-600 hover:border-indigo-300"
+                    >
+                      {text.selectAllCells}
+                    </button>
+                    {selectedEntries.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="easy-clear-selection"
+                        onClick={() => { setSelectedAliases([]); setSelected(null); }}
+                        className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
+                      >
+                        {text.clearSelection} ({selectedEntries.length})
+                      </button>
+                    )}
+                    {bakedCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="easy-clear-all-baked"
+                        onClick={clearAllBaked}
+                        className="flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-[10px] font-black text-orange-700 hover:bg-orange-100"
+                      >
+                        <Flame size={11} /> {text.clearAllBaked(bakedCount)}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-              {gridOpen && grid.map(({ row, label, cells }) => (
+              {gridOpen && grid.map(({ row, label, cells }) => {
+                const rowEntries = cells.filter((c): c is TandokuEntry => c !== null);
+                const rowAllSelected = rowEntries.length > 0 && rowEntries.every(c => selectedSet.has(c.alias));
+                return (
                 <React.Fragment key={row}>
                 {bankLanguage === 'ko' && row === 'ko-batchim-a' && <p className="pt-2 text-[11px] font-black text-slate-500">{text.batchim}</p>}
                 {bankLanguage === 'en' && row === 'en-V-1' && <p className="pt-1 text-[11px] font-black text-slate-500">{text.englishVowelsLabel}</p>}
                 {bankLanguage === 'en' && row === 'en-p' && <p className="pt-2 text-[11px] font-black text-slate-500">{text.englishConsonantsLabel}</p>}
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid={`easy-row-select-${row}`}
+                    title={text.selectRow}
+                    onClick={() => toggleRowSelection(cells)}
+                    disabled={!prepared}
+                    className={`flex h-9 w-7 shrink-0 items-center justify-center rounded-lg border text-[10px] font-black transition-colors disabled:opacity-40 ${rowAllSelected ? 'border-indigo-400 bg-indigo-600 text-white' : 'border-slate-200 bg-slate-50 text-slate-400 hover:border-indigo-300 hover:text-indigo-600'}`}
+                  >
+                    <CheckSquare size={12} />
+                  </button>
                   <button
                     data-testid={`easy-row-${row}`}
                     title={text.rowPlay}
@@ -1910,15 +2164,15 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                     if (!entry) return <div key={k} className={`h-9 flex-1 ${bankLanguage === 'ko' ? 'min-w-[2.75rem]' : bankLanguage === 'en' ? 'min-w-[3.25rem]' : ''}`} />;
                     const issues = issuesByAlias.get(entry.alias) ?? [];
                     const tone = issues.some(i => i.severity === 'error') ? 'border-rose-400 bg-rose-50' : issues.length > 0 ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white';
-                    const isSel = selected === entry.alias;
+                    const isSel = selectedSet.has(entry.alias) || selected === entry.alias;
                     return (
                       <button
                         key={entry.alias}
                         data-testid={`easy-cell-${entry.roman}`}
-                        onClick={() => playCell(entry)}
+                        onClick={e => handleCellClick(entry, e)}
                         disabled={!prepared}
                         title={entry.label ? entry.alias : undefined}
-                        className={`relative h-9 flex-1 rounded-lg border font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${bankLanguage === 'ko' ? 'min-w-[2.75rem] text-sm' : bankLanguage === 'en' ? 'min-w-[3.25rem] text-xs' : 'text-sm'} ${tone} ${isSel ? 'ring-2 ring-indigo-400' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
+                        className={`relative h-9 flex-1 rounded-lg border font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${bankLanguage === 'ko' ? 'min-w-[2.75rem] text-sm' : bankLanguage === 'en' ? 'min-w-[3.25rem] text-xs' : 'text-sm'} ${tone} ${isSel ? 'ring-2 ring-indigo-500 bg-indigo-50/70' : ''} ${playing === entry.alias ? 'bg-indigo-100' : ''}`}
                       >
                         {entry.label ?? entry.alias}
                         {settings.overrides[entry.alias] && !settings.overrides[entry.alias].baked && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-indigo-500" />}
@@ -1928,7 +2182,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   })}
                 </div>
                 </React.Fragment>
-              ))}
+                );
+              })}
               </div>
             </>
           )}
@@ -2006,6 +2261,12 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 )
               ) : null}
             </div>
+            {checkOpen && autoFixSummary && autoFixSummary.total > 0 && (
+              <p data-testid="easy-autofix-notice" className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2 py-1 text-[10px] font-bold leading-snug text-emerald-700">
+                <Wand2 size={11} className="shrink-0" />
+                {text.autoFixedNotice(autoFixSummary)}
+              </p>
+            )}
             {checkOpen && bankIssues.map((i, idx) => (
               <p key={`${i.code}-${idx}`} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700">
                 <AlertTriangle size={12} className="mt-0.5 shrink-0" />
@@ -2013,14 +2274,137 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               </p>
             ))}
             {checkOpen && (bank?.check.issues ?? []).filter(i => i.alias).slice(0, 8).map((i, k) => (
-              <button key={k} onClick={() => setSelected(i.alias!)} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
+              <button key={k} onClick={() => { setSelected(i.alias!); setSelectedAliases([i.alias!]); }} className={`flex w-full gap-1.5 text-left text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>
                 {i.severity === 'error' ? <XCircle size={12} className="mt-0.5 shrink-0" /> : <AlertTriangle size={12} className="mt-0.5 shrink-0" />}
                 <span><b>{i.alias}</b> {text.codes[i.code] ?? i.code}: {i.message}</span>
               </button>
             ))}
           </div>
           <div>
-          {selectedEntry && prepared ? (
+          {selectedEntries.length > 1 && prepared ? (() => {
+            const editable = selectedEntries.filter(e => !settings.overrides[e.alias]?.baked);
+            const bakedInSel = selectedEntries.length - editable.length;
+            const editableCons = editable.filter(e => Boolean(e.consonant));
+            const shared = <T,>(list: TandokuEntry[], get: (ov: EntryOverride) => T): { mixed: boolean; value: T | undefined } => {
+              if (list.length === 0) return { mixed: false, value: undefined };
+              const first = get(settings.overrides[list[0].alias] ?? {});
+              const same = list.every(e => get(settings.overrides[e.alias] ?? {}) === first);
+              return { mixed: !same, value: first };
+            };
+            const cScale = shared(editableCons, ov => ov.consonantScale ?? 1);
+            const cGain = shared(editableCons, ov => ov.consonantGainDb ?? 0);
+            const cTrans = shared(editableCons, ov => ov.transitionScale ?? 1);
+            const vLevel = shared(editable, ov => ov.level);
+            const vLen = shared(editable, ov => ov.vowelMs ?? settings.vowelMs);
+            const selAliases = selectedEntries.map(e => e.alias);
+            const hasAnyOverride = editable.some(e => Boolean(settings.overrides[e.alias]));
+            const previewLabels = selectedEntries.slice(0, 10).map(e => e.label ?? e.alias).join(', ');
+            return (
+              <div data-testid="easy-bulk-cell-editor" className="space-y-3 rounded-2xl border border-indigo-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-indigo-700">{text.bulkCellsTitle(selectedEntries.length)}</span>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedAliases([]); setSelected(null); }}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-black text-slate-600 hover:bg-slate-100"
+                  >
+                    {text.clearSelection}
+                  </button>
+                </div>
+                <p className="truncate rounded-lg bg-indigo-50/70 px-2.5 py-1 text-[10px] font-bold text-indigo-700">
+                  {previewLabels}{selectedEntries.length > 10 ? ` +${selectedEntries.length - 10}` : ''}
+                </p>
+                {bakedInSel > 0 && (
+                  <p className="flex items-center gap-1.5 text-[10px] font-bold text-orange-700">
+                    <Flame size={11} className="shrink-0" /> {text.bulkSkippedBaked(bakedInSel)}
+                  </p>
+                )}
+                {editableCons.length > 0 && (
+                  <>
+                    <Slider
+                      key={`bulk:clen:${editableCons.length}`}
+                      testId="easy-bulk-consonant-length"
+                      label={text.consonantLength}
+                      value={cScale.value ?? 1}
+                      min={0.5}
+                      max={2}
+                      step={0.05}
+                      display={cScale.mixed ? text.bulkMixed : `x${(cScale.value ?? 1).toFixed(2)}`}
+                      onChange={v => setBulkOverride(selAliases, { consonantScale: v === 1 ? undefined : v }, true)}
+                    />
+                    <Slider
+                      key={`bulk:cgain:${editableCons.length}`}
+                      testId="easy-bulk-consonant-gain"
+                      label={text.consonantStrength}
+                      value={cGain.value ?? 0}
+                      min={-12}
+                      max={12}
+                      step={0.5}
+                      display={cGain.mixed ? text.bulkMixed : `${(cGain.value ?? 0) >= 0 ? '+' : ''}${(cGain.value ?? 0).toFixed(1)} dB`}
+                      onChange={v => setBulkOverride(selAliases, { consonantGainDb: v === 0 ? undefined : v }, true)}
+                    />
+                    <Slider
+                      key={`bulk:trans:${editableCons.length}`}
+                      testId="easy-bulk-transition"
+                      label={text.transition}
+                      value={cTrans.value ?? 1}
+                      min={0.5}
+                      max={2}
+                      step={0.05}
+                      display={cTrans.mixed ? text.bulkMixed : `x${(cTrans.value ?? 1).toFixed(2)}`}
+                      onChange={v => setBulkOverride(selAliases, { transitionScale: v === 1 ? undefined : v }, true)}
+                    />
+                  </>
+                )}
+                {editable.length > 0 && (
+                  <>
+                    <Slider
+                      key={`bulk:vlevel:${editable.length}`}
+                      testId="easy-bulk-vowel-level"
+                      label={text.vowelLevel}
+                      value={vLevel.value ?? settings.level}
+                      min={0}
+                      max={5}
+                      step={1}
+                      display={vLevel.mixed ? text.bulkMixed : (vLevel.value === undefined ? text.followBank : `${vLevel.value} / 5`)}
+                      onChange={v => setBulkOverride(selAliases, { level: v })}
+                    />
+                    <Slider
+                      key={`bulk:vlen:${editable.length}`}
+                      testId="easy-bulk-vowel-length"
+                      label={text.vowelLength}
+                      value={vLen.value ?? settings.vowelMs}
+                      min={250}
+                      max={1200}
+                      step={10}
+                      display={vLen.mixed ? text.bulkMixed : `${vLen.value ?? settings.vowelMs} ms`}
+                      onChange={v => setBulkOverride(selAliases, { vowelMs: v === settings.vowelMs ? undefined : v })}
+                    />
+                  </>
+                )}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="easy-bulk-reroll"
+                    disabled={editable.length === 0}
+                    onClick={() => setBulkOverride(selAliases, 'reroll')}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600 disabled:opacity-40"
+                  >
+                    <Dices size={12} /> {text.bulkReroll}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="easy-bulk-reset"
+                    disabled={!hasAnyOverride}
+                    onClick={() => setBulkOverride(selAliases, null)}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-black text-slate-600 disabled:opacity-40"
+                  >
+                    <RotateCcw size={12} /> {text.bulkReset}
+                  </button>
+                </div>
+              </div>
+            );
+          })() : selectedEntry && prepared ? (
             <div data-testid="easy-cell-editor" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-black text-slate-600">{text.cell}</span>
@@ -2132,21 +2516,21 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <Slider
               testId="easy-clarity-balance"
               label={text.clarityBalance}
-              value={clarityBalanceStep ?? Math.max(1, Math.min(5, settings.level || 1))}
-              min={1}
+              value={clarityBalanceStep ?? (settings.rawVowelDirect ? 0 : Math.max(1, Math.min(5, settings.level || 1)))}
+              min={0}
               max={5}
               step={1}
-              display={clarityBalanceStep ? `${clarityBalanceStep} / 5 · ${text.clarityLevels[clarityBalanceStep - 1]}` : text.clarityCustom}
+              display={clarityBalanceStep !== null ? `${clarityBalanceStep} / 5 · ${text.clarityLevels[clarityBalanceStep]}` : text.clarityCustom}
               onChange={applyClarityBalance}
             />
-            <div className="grid grid-cols-5 gap-1">
+            <div className="grid grid-cols-6 gap-1">
               {CLARITY_BALANCE_PRESETS.map(p => (
                 <button
                   key={p.step}
                   type="button"
                   data-testid={`easy-clarity-step-${p.step}`}
                   onClick={() => applyClarityBalance(p.step)}
-                  title={text.clarityLevels[p.step - 1]}
+                  title={text.clarityLevels[p.step]}
                   className={`rounded-md py-1 text-[10px] font-black transition-colors ${clarityBalanceStep === p.step ? 'bg-indigo-600 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:border-indigo-300'}`}
                 >
                   {p.step}
@@ -2156,10 +2540,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <p className="text-[10px] font-bold leading-snug text-slate-500">{text.clarityBalanceHint}</p>
           </div>
           <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
-            <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v })} />
+            <Slider testId="easy-level" label={text.level} value={settings.level} min={0} max={5} step={1} display={`${settings.level} / 5`} onChange={v => setSettings({ level: v, rawVowelDirect: v > 0 ? undefined : settings.rawVowelDirect })} />
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.levelHint}</p>
             <div className="pt-2">
-              <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v })} />
+              <Slider testId="easy-material" label={text.material} value={settings.material ?? 5 - settings.level} min={0} max={5} step={1} display={`${settings.material ?? 5 - settings.level} / 5${settings.material === undefined ? ` · ${text.materialLinked}` : ''}`} onChange={v => setSettings({ material: v, rawVowelDirect: v < 5 ? undefined : settings.rawVowelDirect })} />
             </div>
             <p className="text-[10px] font-bold leading-snug text-slate-400">{text.materialHint}</p>
             <div className="pt-2">
@@ -2253,7 +2637,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </div>
             <div className="border-t border-slate-100 pt-2 space-y-2">
               <Slider testId="easy-consonant-length" label={text.bankConsonantLength} value={settings.consonantLength ?? 1} min={0.5} max={2} step={0.1} display={`x${(settings.consonantLength ?? 1).toFixed(1)}`} onChange={v => setSettings({ consonantLength: v })} />
-              <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => setSettings({ consonantGainDb: v })} />
+              <Slider testId="easy-consonant-gain" label={text.bankConsonantGain} value={settings.consonantGainDb ?? 0} min={-12} max={12} step={1} display={`${(settings.consonantGainDb ?? 0) > 0 ? '+' : ''}${settings.consonantGainDb ?? 0} dB`} onChange={v => { manualEditsRef.current.bankConsonantGainManual = true; setSettings({ consonantGainDb: v }); }} />
               <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
             </div>
           </div>
@@ -2265,6 +2649,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           recipe={recipe}
           onRegisterAudioBuffers={onRegisterAudioBuffers}
           onApply={next => {
+            resetManualEdits();
             onRecipeChange(next);
             if (Object.keys(next.vowelSources ?? {}).length > 0) setVowelSourcesOpen(true);
             if (Object.keys(next.consonantSources ?? {}).length > 0) setConsonantSourcesOpen(true);
