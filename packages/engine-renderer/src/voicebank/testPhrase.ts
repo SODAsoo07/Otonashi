@@ -19,7 +19,7 @@ import type { VoicebankLanguageId } from './languageAdapter.js';
 import { aWeightedOffsetDb } from './loudness.js';
 import { renderPhonemeSequence, type Phoneme } from './sequence.js';
 import { toMaterialNoiseMap } from './sourceManager.js';
-import { extendLoop, trimToSeamlessLoop, type PreparedVowelSource } from './vowel.js';
+import { extendLoop, sourceFormantRichness, trimToSeamlessLoop, type PreparedVowelSource } from './vowel.js';
 
 /**
  * Built-in singing quality preview: renders one phrase of "Twinkle, Twinkle, Little Star"
@@ -262,20 +262,26 @@ function synthesizeUtauVowelSource(
     return prevF0 + (targetF0 - prevF0) * ease;
   };
 
-  // Primary UTAU TD-PSOLA path on the steady vowel body (`src.loop`).
-  const psolaBody = psolaSynthesize(src.loop, sr, src.f0, outLen, targetF0At);
+  // Primary UTAU TD-PSOLA path on harmonically rich steady vowel bodies (`src.loop`).
+  // Sparse / inharmonic sources (richness < 0.35, e.g. cups, bells, phase-drifting partials)
+  // bypass TD-PSOLA directly to avoid sideband croaking and use formant-preserving STFT instead.
+  const psolaBody = sourceFormantRichness(src) >= 0.35
+    ? psolaSynthesize(src.loop, sr, src.f0, outLen, targetF0At)
+    : null;
   if (psolaBody) {
-    // Keep Fixed attack unshifted (UTAU consonant/onset region stays untouched) or lightly matched if very long.
+    // Omit unshifted 0-semitone `src.attack` on pitch-shifted / portamento notes so vowel-only
+    // syllables ("お", "은", "아", "I") never clash a 0-st attack against a +5..+9 st body.
     return {
       sampleRate: sr,
       loop: psolaBody,
-      attack: src.attack,
+      attack: new Float32Array(0),
       tail: psolaBody,
       f0: targetF0,
     };
   }
 
-  // Fallback for unpitched / noisy sources where pitch marks cannot be locked.
+  // Fallback for sparse / inharmonic / unpitched sources where TD-PSOLA marks cannot lock cleanly.
+  if (semitones === 0) return src;
   const shift = (x: Float32Array) => (x.length >= 64 ? pitchShiftFormantPreservingPcm(x, sr, ratio, src.f0) : x.slice());
   let shiftedLoop: Float32Array;
   if (src.loop.length >= 128) {
@@ -291,7 +297,7 @@ function synthesizeUtauVowelSource(
   return {
     sampleRate: sr,
     loop: shiftedLoop,
-    attack: src.attack,
+    attack: new Float32Array(0),
     tail: shift(src.tail),
     f0: targetF0,
   };
@@ -413,7 +419,8 @@ export function renderTestPhrase(
       rawVowelDirect: settings.rawVowelDirect,
       fixedLoopStart: true,
       vowelRmsDb: settings.vowelRmsDb,
-      vowelMode: settings.vowelMode,
+      // Shifted/portamento PSOLA buffers are already synthesized to full note length; never re-stretch them with WSOLA.
+      vowelMode: (noteSemitones !== 0 || prevSemitones !== null) ? 'loop' : settings.vowelMode,
       vowelTracts: settings.vowelTracts,
       koreanVowelTracts: settings.koreanVowelTracts,
       englishVowelTracts: settings.englishVowelTracts,

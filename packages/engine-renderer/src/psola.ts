@@ -15,6 +15,10 @@ export interface PsolaAnalysis {
   marks: number[];
   sourcePeriod: number;
   meanCorrelation: number;
+  /** Lowest single-period normalized correlation across all extracted marks. */
+  minCorrelation: number;
+  /** Maximum |period_i - sourcePeriod| / sourcePeriod across consecutive marks. */
+  maxJitterRatio: number;
 }
 
 /**
@@ -93,6 +97,8 @@ export function extractPitchMarks(
 
   let corrSum = 0;
   let corrCount = 0;
+  let minCorrelation = Infinity;
+  let maxJitter = 0;
 
   const corrAt = (c: number, stride: number): number => {
     let dot = 0;
@@ -156,6 +162,9 @@ export function extractPitchMarks(
     marks.push(refinedPos);
     corrSum += bestCorr;
     corrCount += 1;
+    if (bestCorr < minCorrelation) minCorrelation = bestCorr;
+    const jitter = Math.abs((refinedPos - curFloat) - period);
+    if (jitter > maxJitter) maxJitter = jitter;
     curFloat = refinedPos;
   }
 
@@ -164,7 +173,13 @@ export function extractPitchMarks(
   // Reject unpitched noise / clicks so the caller falls back cleanly.
   if (meanCorrelation < 0.45) return null;
 
-  return { marks, sourcePeriod: period, meanCorrelation };
+  return {
+    marks,
+    sourcePeriod: period,
+    meanCorrelation,
+    minCorrelation: Number.isFinite(minCorrelation) ? minCorrelation : 0,
+    maxJitterRatio: maxJitter / Math.max(1, period),
+  };
 }
 
 /**
@@ -183,7 +198,17 @@ export function psolaSynthesize(
 ): Float32Array | null {
   if (outLength <= 0) return new Float32Array(0);
   const analysis = extractPitchMarks(samples, sampleRate, sourceF0);
-  if (!analysis) return null;
+  // Require tight, slip-free pitch-mark locking: inharmonic or phase-drifting vowels whose
+  // epochs slip against the anchor template produce croaking/gurgling under TD-PSOLA and sound
+  // much cleaner on the caller's formant-preserving STFT fallback.
+  if (
+    !analysis
+    || analysis.meanCorrelation < 0.86
+    || analysis.minCorrelation < 0.55
+    || analysis.maxJitterRatio > 0.08
+  ) {
+    return null;
+  }
 
   const { marks, sourcePeriod } = analysis;
   const srcT = Math.max(16, Math.round(sourcePeriod));
@@ -273,12 +298,12 @@ export function psolaSynthesize(
     step += 1;
   }
 
-  // Smoothly normalize only edge ramp-in / ramp-out where fewer than 2 grains overlap (no mid-note threshold step).
-  const edgeSpan = Math.min(baseHalf, Math.floor(outLength / 4));
-  for (let i = 0; i < edgeSpan; i++) {
-    if (weight[i] > 0.15 && weight[i] < 0.99) out[i] /= weight[i];
-    const r = outLength - 1 - i;
-    if (r >= edgeSpan && weight[r] > 0.15 && weight[r] < 0.99) out[r] /= weight[r];
+  // Full-buffer smooth COLA normalization eliminates overlap-density ripple at non-integer pitch
+  // ratios (+2/+4/+5/+7/+9 st), portamento glides, and slight real-voice mark jitter.
+  for (let i = 0; i < outLength; i++) {
+    if (weight[i] > 0.08) {
+      out[i] /= weight[i];
+    }
   }
 
   // Match overall steady RMS to input RMS so every melody pitch sits at consistent loudness.
@@ -315,7 +340,14 @@ export function psolaPitchShift(
   if (ratio < 0.5 || ratio > 2.2) return null;
 
   const analysis = extractPitchMarks(samples, sampleRate, sourceF0);
-  if (!analysis || analysis.meanCorrelation < 0.58) return null;
+  if (
+    !analysis
+    || analysis.meanCorrelation < 0.82
+    || analysis.minCorrelation < 0.50
+    || analysis.maxJitterRatio > 0.08
+  ) {
+    return null;
+  }
 
   const { marks, sourcePeriod } = analysis;
   const outLength = samples.length;

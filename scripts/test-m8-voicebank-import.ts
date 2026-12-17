@@ -18,6 +18,7 @@ import {
   buildTandokuVoicebank,
   decodeOtoText,
   detectVoicebankLanguage,
+  detectYinPitch,
   extractVoicebankSources,
   flattenPitch,
   matchFilenameToConsonantKey,
@@ -479,6 +480,41 @@ async function main(): Promise<void> {
       const koPrevBaked = renderTestPhrase(pKoClip, DEFAULT_TANDOKU_SETTINGS, 'ko', koPlan.bakedCv);
       const koDiff = koPrevPlain.samples.some((v, i) => Math.abs(v - (koPrevBaked.samples[i] ?? 0)) > 0.01);
       check(koDiff, 'Korean singing preview splices preserved original CVs when baked entries are provided');
+    }
+
+    // (5) Singing preview gurgle/croak regression guards:
+    // (a) Phase-drifting / inharmonic partial source is rejected by TD-PSOLA strict gate (no croaking sidebands)
+    {
+      const n = Math.round(44100 * 0.45);
+      const drift = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = i / 44100;
+        drift[i] = 0.2 * (
+          Math.sin(2 * Math.PI * 261.63 * t)
+          + 0.85 * Math.sin(2 * Math.PI * (261.63 * 2.02) * t)
+          + 0.45 * Math.sin(2 * Math.PI * (261.63 * 3.01) * t)
+        );
+      }
+      const rejected = psolaSynthesize(drift, 44100, 261.63, Math.round(44100 * 0.7), () => 261.63 * Math.pow(2, 7 / 12));
+      check(rejected === null, 'psolaSynthesize rejects phase-drifting inharmonic source so preview uses clean STFT fallback');
+    }
+
+    // (b) High vowel-only note ("은" +9 st) with a long source attack starts cleanly at melody pitch (no 0-st clash)
+    {
+      const n = Math.round(44100 * 0.5);
+      const longAtk = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = i / 44100;
+        const env = Math.min(1, t / 0.08);
+        longAtk[i] = 0.18 * env * (Math.sin(2 * Math.PI * 261.63 * t) + 0.6 * Math.sin(2 * Math.PI * 523.26 * t) + 0.35 * Math.sin(2 * Math.PI * 784.89 * t));
+      }
+      const pAtk = prepareTandoku({ samples: longAtk, sampleRate: 44100 }, undefined, { ...DEFAULT_TANDOKU_SETTINGS, targetHz: 261.63, level: 0, rawVowelDirect: true });
+      const phrase = renderTestPhrase(pAtk, { ...DEFAULT_TANDOKU_SETTINGS, targetHz: 261.63, level: 0, rawVowelDirect: true }, 'ko');
+      // Beat 5 ("은", +9 st = 440 Hz) starts at 220 + 5*460 = 2520 ms; check +30 ms into the vowel
+      const at = Math.round((2.52 + 0.03) * 44100);
+      const seg = phrase.samples.subarray(at, at + Math.round(0.04 * 44100));
+      const f = detectYinPitch(seg, 44100) ?? 0;
+      check(f > 390 && f < 470, `high vowel-only note ("은" +9st) has no 0-st attack clash (onset f0=${f.toFixed(1)} Hz)`);
     }
   }
 
