@@ -489,6 +489,10 @@ export interface VowelRenderOptions {
    * so `level = 0` outputs 100% pure original WAV and `level > 0` shapes only the original WAV.
    */
   rawDirect?: boolean;
+  /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz; negative softens upper harmonics (falsetto/soft). */
+  tiltDb?: number;
+  /** Airy aspiration noise amount (0..1, bandpass 1.4..7.5 kHz) following the vowel envelope (falsetto breath). */
+  breathiness?: number;
 }
 
 /**
@@ -888,6 +892,100 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
           }
         }
       }
+    }
+  }
+
+  // Optional glottal timbre shaping (falsetto / soft / power voice colors).
+  // Runs after formant synthesis and before edge fades; zero overhead when unset.
+  const tiltDb = o.tiltDb ?? 0;
+  if (Math.abs(tiltDb) >= 0.1) {
+    const hs = new BiquadFilter(createBiquadCoefficients('highshelf', 1100, 0.5, sr, Math.max(-18, Math.min(12, tiltDb))));
+    // Negative tilt (falsetto/soft) also gets a gentle H1 fundamental warmth boost so the tone
+    // becomes hollow and flute-like instead of merely muffled.
+    const ls = tiltDb <= -3
+      ? new BiquadFilter(
+          createBiquadCoefficients(
+            'lowshelf',
+            Math.max(180, Math.min(720, (source.f0 || 261.63) * 1.15)),
+            0.55,
+            sr,
+            Math.min(4.5, Math.abs(tiltDb) * 0.38),
+          ),
+        )
+      : null;
+    const tilted = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      let v = hs.process(out[i]);
+      if (ls) v = ls.process(v);
+      tilted[i] = v;
+    }
+    out = tilted;
+  }
+
+  const breathiness = Math.max(0, Math.min(1, o.breathiness ?? 0));
+  if (breathiness > 0.005) {
+    // Formant-filtered vocal air (1) with attack/release-weighted envelope (3):
+    // - Pink noise shaped by parallel F1/F2/F3 resonators of the active vowel so breath matches the mouth shape.
+    // - Steady body stays ultra-clean (~0.38x) while onset (75 ms) and release (90 ms) carry gentle airy breath.
+    const bpHi = new BiquadFilter(createBiquadCoefficients('highpass', 450, 0.707, sr));
+    const bpLo = new BiquadFilter(createBiquadCoefficients('lowpass', Math.min(sr * 0.4, 4600), 0.707, sr));
+    const f = o.formants;
+    const brF1 = new Resonator(sr, f.f1, Math.max(120, f.b1 * 1.8), 'dc');
+    const brF2 = new Resonator(sr, f.f2, Math.max(160, f.b2 * 1.8), 'dc');
+    const brF3 = new Resonator(sr, f.f3, Math.max(220, f.b3 * 2.0), 'dc');
+
+    let rng = ((o.loopOffset | 0) * 1103515245 + Math.round(source.f0 * 37) + 12345) >>> 0;
+    const nextNoise = () => {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      return (rng / 4294967296) * 2 - 1;
+    };
+    let p0 = 0;
+    let p1 = 0;
+    let p2 = 0;
+    const rawBreath = new Float32Array(length);
+    let breathSq = 0;
+    let env = 0;
+    const envK = Math.exp(-1 / (0.015 * sr));
+    const oneMinusK = 1 - envK;
+    let voiceSq = 0;
+    const onsetSamples = Math.max(1, Math.min(Math.floor(length * 0.45), Math.round(0.075 * sr)));
+    const releaseSamples = Math.max(1, Math.min(Math.floor(length * 0.45), Math.round(0.09 * sr)));
+    const releaseStart = length - releaseSamples;
+
+    for (let i = 0; i < length; i++) {
+      const s = out[i];
+      voiceSq += s * s;
+      env = envK * env + oneMinusK * (s < 0 ? -s : s);
+      const white = nextNoise();
+      p0 = 0.997 * p0 + white * 0.029;
+      p1 = 0.985 * p1 + white * 0.032;
+      p2 = 0.950 * p2 + white * 0.048;
+      const pink = bpLo.process(bpHi.process(p0 + p1 + p2 + white * 0.012));
+      const formanted = brF1.process(pink) * 0.25 + brF2.process(pink) * 0.55 + brF3.process(pink) * 0.45;
+
+      // Attack/release-weighted shape: airy onset & exhale, quiet clean middle.
+      let shape = 0.38;
+      if (i < onsetSamples) {
+        const u = i / onsetSamples;
+        shape = Math.max(shape, 0.38 + (1.85 - 0.38) * (1 - u) * (1 - u));
+      }
+      if (i >= releaseStart) {
+        const u = (i - releaseStart) / releaseSamples;
+        shape = Math.max(shape, 0.38 + (1.55 - 0.38) * u * u);
+      }
+
+      const b = formanted * env * shape;
+      rawBreath[i] = b;
+      breathSq += b * b;
+    }
+    const voiceRms = Math.sqrt(voiceSq / length);
+    const breathRms = Math.sqrt(breathSq / length);
+    if (voiceRms > 1e-7 && breathRms > 1e-9) {
+      // At breathiness=0.28 (falsetto), steady middle sits around ~-35 dB while onset/release blooms gently to ~-22 dB.
+      const airScale = (breathiness * 0.14 * voiceRms) / breathRms;
+      const mixed = out.slice();
+      for (let i = 0; i < length; i++) mixed[i] += rawBreath[i] * airScale;
+      out = mixed;
     }
   }
 

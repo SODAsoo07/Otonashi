@@ -1,6 +1,8 @@
 import { DEFAULT_TANDOKU_SETTINGS, type TandokuSettings } from '../../packages/engine-renderer/src/voicebank/build';
 import type { EasyFormatId, VoicebankLanguageId } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import type { SourceMapping } from '../../packages/engine-renderer/src/voicebank/sourceManager';
+import { normalizeMultiPitchEntries, type MultiPitchConfig, type MultiPitchEntry } from '../../packages/engine-renderer/src/voicebank/prefixMap';
+import { sanitizeTimbreSet, type TimbreSetConfig } from '../../packages/engine-renderer/src/voicebank/timbrePresets';
 import type { ConsonantSpec } from '../../packages/engine-renderer/src/consonant/types';
 import type { JapaneseVowel } from '../../packages/engine-renderer/src/consonant/vowels';
 import type { PhonemeBoundary } from '../../packages/engine-renderer/src/voicebank/sequence';
@@ -112,6 +114,10 @@ export interface EasyRecipe {
   consonantSourceId: string | null;
   /** Optional per-consonant individual WAV sources keyed by language consonant key (e.g. 'k', 's', 'ㄱ', 'sh'). */
   consonantSources?: Record<string, string | null>;
+  /** Optional multi-pitch export settings (generates pitch subfolders + root prefix.map). */
+  multiPitch?: MultiPitchConfig;
+  /** Optional voice color / timbre variation set (Power, Soft, Falsetto, custom presets). */
+  timbreSet?: TimbreSetConfig;
   settings: TandokuSettings;
 }
 
@@ -159,6 +165,26 @@ function sanitizeVowelSourceHz(raw: unknown): Record<string, number | null> | un
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeMultiPitch(raw: unknown): MultiPitchConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Partial<MultiPitchConfig>;
+  if (!Array.isArray(r.pitches)) return undefined;
+  const rawEntries: MultiPitchEntry[] = [];
+  for (const item of r.pitches) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<MultiPitchEntry>;
+    if (typeof e.hz !== 'number' || !Number.isFinite(e.hz)) continue;
+    rawEntries.push({
+      label: typeof e.label === 'string' ? e.label : '',
+      hz: e.hz,
+      ...(typeof e.suffix === 'string' && e.suffix.trim() ? { suffix: e.suffix.trim() } : {}),
+    });
+  }
+  const pitches = normalizeMultiPitchEntries(rawEntries).slice(0, 4);
+  if (pitches.length === 0) return undefined;
+  return { enabled: Boolean(r.enabled) && pitches.length >= 2, pitches };
 }
 
 const finiteNumber = (value: unknown, fallback: number, min?: number, max?: number): number => {
@@ -220,6 +246,8 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
     vowelSources: sanitizeSourceMap(r.vowelSources),
     consonantSourceId: typeof r.consonantSourceId === 'string' ? r.consonantSourceId : null,
     consonantSources: sanitizeSourceMap(r.consonantSources),
+    ...(sanitizeMultiPitch(r.multiPitch) ? { multiPitch: sanitizeMultiPitch(r.multiPitch) } : {}),
+    ...(sanitizeTimbreSet(r.timbreSet) ? { timbreSet: sanitizeTimbreSet(r.timbreSet) } : {}),
     settings,
   };
 }

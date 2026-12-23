@@ -260,6 +260,8 @@ export function renderCvvcLine(
     level: settings.level,
     material: settings.material,
     rawVowelDirect: settings.rawVowelDirect,
+    vowelTiltDb: settings.vowelTiltDb,
+    vowelBreathiness: settings.vowelBreathiness,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,

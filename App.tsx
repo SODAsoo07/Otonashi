@@ -1,5 +1,5 @@
 ﻿import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
-import { Activity, AudioLines, Check, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Loader2, Mic2, MoreVertical, Redo2, Undo2, Upload, Volume2, Wand2, X } from 'lucide-react';
+import { Activity, AudioLines, Check, Combine, Cpu, Download, FolderOpen, Globe, HelpCircle, Loader2, Mic2, MoreVertical, Palette, Redo2, Undo2, Upload, Volume2, Wand2, X } from 'lucide-react';
 import type JSZip from 'jszip';
 import FileRack from './components/FileRack';
 import HelpModal from './components/HelpModal';
@@ -10,6 +10,9 @@ const ConsonantTab = lazy(() => import('./components/ConsonantTab'));
 const AdvancedTractTab = lazy(() => import('./components/AdvancedTractTab'));
 const ConsonantGeneratorTab = lazy(() => import('./components/ConsonantGeneratorTab'));
 const VocoderTab = lazy(() => import('./components/VocoderTab'));
+const TimbrePresetTab = lazy(() => import('./components/TimbrePresetTab'));
+import { DEFAULT_TIMBRE_SET, type TimbrePreset } from './packages/engine-renderer/src/voicebank/timbrePresets';
+import { loadCustomTimbrePresets, saveCustomTimbrePresets } from './utils/timbreStorage';
 import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe, type TractCellEditRequest } from './components/easy/recipe';
 import { sameCellTract } from './packages/engine-renderer/src/voicebank/tractVowel';
 import { alignBakedPhonemes } from './packages/engine-renderer/src/voicebank/bake';
@@ -103,13 +106,14 @@ const createEmptyTabHistories = (): Record<TabId, TabHistory> => ({
     consonant: { undo: [], redo: [] },
     sim: { undo: [], redo: [] },
     vocoder: { undo: [], redo: [] },
+    timbre: { undo: [], redo: [] },
 });
 
 const normalizeTabId = (value: unknown): TabId => {
     // Tabs merged in M0: 'vowel' is now a view of 'sim'; 'misc' (pitch tuning) and 'frq' moved into the studio side panel.
     if (value === 'vowel') return 'sim';
     if (value === 'misc' || value === 'frq') return 'editor';
-    const tabIds: TabId[] = ['editor', 'generator', 'consonant', 'sim', 'vocoder'];
+    const tabIds: TabId[] = ['editor', 'generator', 'consonant', 'sim', 'vocoder', 'timbre'];
     return tabIds.includes(value as TabId) ? value as TabId : 'editor';
 };
 
@@ -123,6 +127,7 @@ const APP_TEXT = {
             consonant: '자모음 합성기',
             sim: '성도',
             vocoder: '보코더',
+            timbre: '음색 프리셋',
         },
         undo: '현재 탭 작업 되돌리기 (Ctrl+Z)',
         redo: '현재 탭 작업 다시 실행 (Ctrl+Shift+Z / Ctrl+Y)',
@@ -155,6 +160,7 @@ const APP_TEXT = {
             consonant: 'C-V Mixer',
             sim: 'Vocal Tract',
             vocoder: 'Vocoder',
+            timbre: 'Timbres',
         },
         undo: 'Undo current tab (Ctrl+Z)',
         redo: 'Redo current tab (Ctrl+Shift+Z / Ctrl+Y)',
@@ -187,6 +193,7 @@ const APP_TEXT = {
             consonant: 'C-V ミキサー',
             sim: '声道',
             vocoder: 'ボコーダー',
+            timbre: '音色',
         },
         undo: '現在のタブを元に戻す (Ctrl+Z)',
         redo: '現在のタブをやり直す (Ctrl+Shift+Z / Ctrl+Y)',
@@ -355,6 +362,7 @@ const AppContent: React.FC = () => {
         { id: 'consonant', label: text.tabs.consonant, Icon: Combine },
         { id: 'sim', label: text.tabs.sim, Icon: Mic2 },
         { id: 'vocoder', label: text.tabs.vocoder, Icon: Cpu },
+        { id: 'timbre', label: text.tabs.timbre, Icon: Palette },
     ];
     const activeTabHistory = tabHistories[activeTab];
 
@@ -1497,6 +1505,10 @@ const AppContent: React.FC = () => {
                                 setActiveTab('sim');
                                 setAppMode('advanced');
                             }}
+                            onOpenTimbreEditor={() => {
+                                setActiveTab('timbre');
+                                setAppMode('advanced');
+                            }}
                             isActive={appMode === 'easy'}
                             monitorGainValue={monitorGainValue}
                         />
@@ -1625,6 +1637,33 @@ const AppContent: React.FC = () => {
                     {mountedTabs.vocoder && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
                         <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} projectHandleRef={vocoderHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
+                    </div>
+                    )}
+                    {mountedTabs.timbre && (
+                    <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'timbre' ? 'flex' : 'none' }}>
+                        <TimbrePresetTab
+                            audioContext={audioContext}
+                            files={files}
+                            recipe={easyRecipe}
+                            customPresets={easyRecipe.timbreSet?.customPresets ?? loadCustomTimbrePresets()}
+                            onCustomPresetsChange={(nextPresets: TimbrePreset[]) => {
+                                saveCustomTimbrePresets(nextPresets);
+                                const cur = easyRecipe.timbreSet ?? { ...DEFAULT_TIMBRE_SET };
+                                const validIds = new Set(['power', 'soft', 'falsetto', ...nextPresets.map(p => p.id)]);
+                                setEasyRecipe({
+                                    ...easyRecipe,
+                                    timbreSet: {
+                                        ...cur,
+                                        customPresets: nextPresets,
+                                        selectedPresetIds: cur.selectedPresetIds.filter(id => validIds.has(id)),
+                                        activePresetId: cur.activePresetId && validIds.has(cur.activePresetId) ? cur.activePresetId : null,
+                                    },
+                                });
+                            }}
+                            onReturnToEasy={() => setAppMode('easy')}
+                            isActive={appMode === 'advanced' && activeTab === 'timbre'}
+                            monitorGainValue={monitorGainValue}
+                        />
                     </div>
                     )}
                     </Suspense>

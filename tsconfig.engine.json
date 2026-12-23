@@ -26,8 +26,11 @@
     "scripts/test-m9-cpv.ts",
     "scripts/test-m10-ko-vcv.ts",
     "scripts/test-m11-extras.ts",
+    "scripts/bench-multipitch.ts",
+    "scripts/test-prefix-map.ts",
     "scripts/test-source-advisor.ts",
-    "scripts/test-source-manager.ts"
+    "scripts/test-source-manager.ts",
+    "scripts/test-timbre-presets.ts"
   ],
   "exclude": [
     "packages/engine-renderer/src/web/**"

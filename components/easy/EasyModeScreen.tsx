@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bookmark, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Eye, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Search, Square, Trash2, Upload, Wand2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Bookmark, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Eye, Flame, FolderOpen, HelpCircle, Loader2, Music, Palette, Play, RotateCcw, Scissors, Search, Square, Trash2, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -38,6 +38,18 @@ import {
   type SourceReasonCode,
   type SourceRecommendation,
 } from '../../packages/engine-renderer/src/voicebank/sourceAdvisor';
+import {
+  generateMultiPitchSuggestions,
+  normalizeMultiPitchEntries,
+  type MultiPitchEntry,
+} from '../../packages/engine-renderer/src/voicebank/prefixMap';
+import {
+  DEFAULT_TIMBRE_SET,
+  applyTimbreToSettings,
+  findTimbrePreset,
+  listAllTimbrePresets,
+} from '../../packages/engine-renderer/src/voicebank/timbrePresets';
+import { loadCustomTimbrePresets } from '../../utils/timbreStorage';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
@@ -95,6 +107,8 @@ interface EasyModeScreenProps {
   onOpenInAdvanced: (request: Omit<ConsonantEditRequest, 'token'>) => void;
   /** Opens the cell's vowel in the tract tab, as articulator tracks previewed by this engine. */
   onOpenInTract?: (request: Omit<TractCellEditRequest, 'token'>) => void;
+  /** Opens the Advanced tab's Timbre Preset Editor. */
+  onOpenTimbreEditor?: () => void;
   /** Exports the cell (at bank loudness) to the rack and opens it in the studio. */
   onOpenInStudio: (cell: { alias: string; samples: Float32Array; gain: number; phonemes: BakeRequest['phonemes']; original: Float32Array }) => void;
 }
@@ -331,6 +345,28 @@ const TEXT = {
       'trim-normalize': (_from: string, to: string) => `트림/정규화 (${to})`,
     } as Record<string, (from: string, to: string) => string>,
     oneClickDefaultNote: '기본은 설정 슬라이더만 변경하며, 음고·트림은 선택 항목입니다.',
+    multiPitchTitle: '다중 음계 (prefix.map)',
+    multiPitchEnable: '다중 음계 내보내기 사용 (서브폴더)',
+    multiPitchAuto2: '2음계 자동',
+    multiPitchAuto3: '3음계 자동',
+    multiPitchAdd: '음계 추가',
+    multiPitchMaxHint: '최대 4음계까지 지원합니다.',
+    multiPitchTabLabel: '음계 전환',
+    multiPitchExporting: (done: number, total: number) => `음계 ${done}/${total}`,
+    multiPitchEstimate: (files: number, mb: string) => `예상: 약 ${files.toLocaleString()}파일 · ${mb} MB (비압축)`,
+    multiPitchHeavyWarn: '파일 수/용량이 커서 내보내기에 시간과 메모리가 많이 소요될 수 있습니다.',
+    multiPitchPreviewNote: '미리보기는 현재 선택한 음계 탭 기준으로 생성됩니다.',
+    quickPitchLabel: '미리듣기 음계',
+    quickPitchMultiGroup: '등록된 다중 음계',
+    quickPitchAllGroup: '전체 음계 (C3~C6)',
+    multiPitchClear: '초기화',
+    timbreSetTitle: '음색 변주 세트 (Voice Color)',
+    timbreSetEnable: '음색 변주 함께 내보내기',
+    timbreBaseLabel: '기본',
+    timbreTabLabel: '음색 전환',
+    timbreEditAdvanced: '고급 탭에서 음색 편집',
+    timbreBuiltInNames: { power: '파워', soft: '소프트', falsetto: '팔세토(가성)' } as Record<string, string>,
+    timbreExportLayer: (done: number, total: number) => `레이어 ${done}/${total}`,
   },
   en: {
     title: 'Easy Mode',
@@ -563,6 +599,28 @@ const TEXT = {
       'trim-normalize': (_from: string, to: string) => `Trim/norm (${to})`,
     } as Record<string, (from: string, to: string) => string>,
     oneClickDefaultNote: 'Sliders apply by default; pitch and trim are opt-in.',
+    multiPitchTitle: 'Multi-pitch (prefix.map)',
+    multiPitchEnable: 'Export multi-pitch subfolders',
+    multiPitchAuto2: 'Auto 2 pitches',
+    multiPitchAuto3: 'Auto 3 pitches',
+    multiPitchAdd: 'Add pitch',
+    multiPitchMaxHint: 'Up to 4 pitches supported.',
+    multiPitchTabLabel: 'Pitch layer',
+    multiPitchExporting: (done: number, total: number) => `Pitch ${done}/${total}`,
+    multiPitchEstimate: (files: number, mb: string) => `Est: ~${files.toLocaleString()} files · ${mb} MB raw`,
+    multiPitchHeavyWarn: 'Large bank: export may take longer and use more memory.',
+    multiPitchPreviewNote: 'Preview shows the currently selected pitch tab.',
+    quickPitchLabel: 'Preview pitch',
+    quickPitchMultiGroup: 'Multi-pitch layers',
+    quickPitchAllGroup: 'All pitches (C3–C6)',
+    multiPitchClear: 'Clear',
+    timbreSetTitle: 'Timbre variations (Voice Color)',
+    timbreSetEnable: 'Export voice color variations',
+    timbreBaseLabel: 'Base',
+    timbreTabLabel: 'Timbre',
+    timbreEditAdvanced: 'Edit timbres in Advanced',
+    timbreBuiltInNames: { power: 'Power', soft: 'Soft', falsetto: 'Falsetto' } as Record<string, string>,
+    timbreExportLayer: (done: number, total: number) => `Layer ${done}/${total}`,
   },
   ja: {
     title: '簡単モード',
@@ -795,14 +853,48 @@ const TEXT = {
       'trim-normalize': (_from: string, to: string) => `トリム/正規化 (${to})`,
     } as Record<string, (from: string, to: string) => string>,
     oneClickDefaultNote: '既定では設定スライダーのみ適用し、音高・トリムは任意です。',
+    multiPitchTitle: '多音階 (prefix.map)',
+    multiPitchEnable: '多音階サブフォルダで書き出し',
+    multiPitchAuto2: '2音階自動',
+    multiPitchAuto3: '3音階自動',
+    multiPitchAdd: '音階追加',
+    multiPitchMaxHint: '最大4音階まで対応しています。',
+    multiPitchTabLabel: '音階切替',
+    multiPitchExporting: (done: number, total: number) => `音階 ${done}/${total}`,
+    multiPitchEstimate: (files: number, mb: string) => `目安: 約 ${files.toLocaleString()}ファイル · ${mb} MB (非圧縮)`,
+    multiPitchHeavyWarn: '大容量のため書き出しに時間とメモリが多くかかる場合があります。',
+    multiPitchPreviewNote: 'プレビューは選択中の音階タブを基準に生成されます。',
+    quickPitchLabel: '試聴音階',
+    quickPitchMultiGroup: '登録済みの多音階',
+    quickPitchAllGroup: '全音階 (C3〜C6)',
+    multiPitchClear: 'クリア',
+    timbreSetTitle: '音色バリエーション (Voice Color)',
+    timbreSetEnable: '音色バリエーションを書き出し',
+    timbreBaseLabel: '基本',
+    timbreTabLabel: '音色切替',
+    timbreEditAdvanced: '詳細タブで音色を編集',
+    timbreBuiltInNames: { power: 'パワー', soft: 'ソフト', falsetto: 'ファルセット(裏声)' } as Record<string, string>,
+    timbreExportLayer: (done: number, total: number) => `レイヤー ${done}/${total}`,
   },
 } as const;
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const PITCH_OPTIONS = Array.from({ length: 25 }, (_, k) => {
-  const midi = 48 + k; // C3..C5
+const PITCH_OPTIONS = Array.from({ length: 37 }, (_, k) => {
+  const midi = 48 + k; // C3..C6
   return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
 });
+
+/** Approximate single-pitch output cost (measured via scripts/bench-multipitch.ts). */
+const SINGLE_PITCH_ESTIMATE: Record<EasyBankFormat, { files: number; mb: number }> = {
+  tandoku: { files: 210, mb: 7.2 },
+  cvvc: { files: 270, mb: 24.2 },
+  vcv: { files: 160, mb: 36.0 },
+  'ko-cvvc': { files: 888, mb: 77.6 },
+  'ko-vcv': { files: 460, mb: 85.0 },
+  'ko-cpv': { files: 420, mb: 16.0 },
+  arpasing: { files: 232, mb: 38.0 },
+  'en-cpv': { files: 90, mb: 6.0 },
+};
 
 /** Notes a source can be labelled with by hand: A1 (55 Hz) to C7. */
 const SOURCE_PITCH_OPTIONS = Array.from({ length: 64 }, (_, k) => {
@@ -888,7 +980,7 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
   );
 };
 
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract, onOpenTimbreEditor }) => {
   const { language } = useLanguage();
   const feedback = useAppFeedback();
   const text = TEXT[language];
@@ -1041,6 +1133,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   // now (a change made in easy mode meanwhile is heard there too).
   const latestRef = useRef({ recipe, settings, prepared });
   latestRef.current = { recipe, settings, prepared };
+  const filesListRef = useRef(files);
+  filesListRef.current = files;
 
   const tractSetFor = (vowelSet: 'ja' | 'ko' | 'en') =>
     vowelSet === 'ko' ? KOREAN_TRACT_SET : vowelSet === 'en' ? ENGLISH_TRACT_SET : JAPANESE_TRACT_SET;
@@ -1521,14 +1615,98 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setPlaying(null);
   }, []);
 
+  /** Stops any active preview playback and cancels in-flight phrase/row renders immediately. */
+  const stopAllPreview = useCallback(() => {
+    stop();
+    synthClientRef.current?.cancelTestPhrase();
+    setRenderingPhrase(false);
+    setRenderingRow(null);
+  }, [stop]);
+
+  const timbreCustomPresets = useMemo(
+    () => recipe.timbreSet?.customPresets ?? loadCustomTimbrePresets(),
+    [recipe.timbreSet?.customPresets],
+  );
+  const allTimbrePresets = useMemo(
+    () => listAllTimbrePresets(timbreCustomPresets),
+    [timbreCustomPresets],
+  );
+  const timbreSet = useMemo(
+    () => recipe.timbreSet ?? { ...DEFAULT_TIMBRE_SET, customPresets: timbreCustomPresets },
+    [recipe.timbreSet, timbreCustomPresets],
+  );
+  const timbreExportPresets = useMemo(
+    () => timbreSet.enabled
+      ? allTimbrePresets.filter(p => timbreSet.selectedPresetIds.includes(p.id))
+      : [],
+    [timbreSet.enabled, timbreSet.selectedPresetIds, allTimbrePresets],
+  );
+  const activeTimbrePreset = useMemo(
+    () => findTimbrePreset(timbreSet.activePresetId, timbreCustomPresets),
+    [timbreSet.activePresetId, timbreCustomPresets],
+  );
+  const previewSettings = useMemo(
+    () => applyTimbreToSettings(settings, activeTimbrePreset),
+    [settings, activeTimbrePreset],
+  );
+  const timbreLabel = useCallback(
+    (p: { id: string; name: string; builtIn?: boolean }) => (p.builtIn ? (text.timbreBuiltInNames[p.id] ?? p.name) : p.name),
+    [text.timbreBuiltInNames],
+  );
+
+  const selectPreviewPitch = useCallback((hz: number) => {
+    stopAllPreview();
+    setSettings({ targetHz: hz });
+  }, [stopAllPreview, setSettings]);
+
+  const selectPreviewTimbre = useCallback((presetId: string | null) => {
+    stopAllPreview();
+    onRecipeChange({
+      ...recipe,
+      timbreSet: { ...timbreSet, activePresetId: presetId },
+    });
+  }, [stopAllPreview, recipe, timbreSet, onRecipeChange]);
+
+  const toggleTimbreExportId = useCallback((presetId: string) => {
+    const exists = timbreSet.selectedPresetIds.includes(presetId);
+    const nextIds = exists
+      ? timbreSet.selectedPresetIds.filter(id => id !== presetId)
+      : [...timbreSet.selectedPresetIds, presetId];
+    onRecipeChange({
+      ...recipe,
+      timbreSet: {
+        ...timbreSet,
+        selectedPresetIds: nextIds,
+        enabled: timbreSet.enabled && nextIds.length > 0,
+      },
+    });
+  }, [recipe, timbreSet, onRecipeChange]);
+
   useEffect(() => {
-    if (!isActive) {
-      stop();
-      synthClientRef.current?.cancelTestPhrase();
-      setRenderingPhrase(false);
-      setRenderingRow(null);
+    if (!isActive) stopAllPreview();
+  }, [isActive, stopAllPreview]);
+
+  // Immediately stop any active preview when switching pitch, language, format, or preview preset tabs.
+  const prevPreviewContextRef = useRef({
+    targetHz: settings.targetHz,
+    bankLanguage,
+    format,
+    phrasePresetId,
+    cpvPreviewStyle,
+  });
+  useEffect(() => {
+    const prev = prevPreviewContextRef.current;
+    if (
+      prev.targetHz !== settings.targetHz
+      || prev.bankLanguage !== bankLanguage
+      || prev.format !== format
+      || prev.phrasePresetId !== phrasePresetId
+      || prev.cpvPreviewStyle !== cpvPreviewStyle
+    ) {
+      stopAllPreview();
+      prevPreviewContextRef.current = { targetHz: settings.targetHz, bankLanguage, format, phrasePresetId, cpvPreviewStyle };
     }
-  }, [isActive, stop]);
+  }, [settings.targetHz, bankLanguage, format, phrasePresetId, cpvPreviewStyle, stopAllPreview]);
 
   const playSamples = useCallback(async (samples: Float32Array, key: string) => {
     stop();
@@ -1550,11 +1728,11 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   /** A cell at export loudness (the bank-wide gain, or its own peak before the bank is built). */
   const renderCell = useCallback((entry: TandokuEntry) => {
     if (!prepared) return null;
-    const r = renderTandokuEntry(prepared, entry, settings, bakedAudio[entry.alias]);
+    const r = renderTandokuEntry(prepared, entry, previewSettings, bakedAudio[entry.alias]);
     const gain = bank?.gain ?? gainForPeak(peakOf(r.samples), -1);
     for (let i = 0; i < r.samples.length; i++) r.samples[i] *= gain;
     return { ...r, gain };
-  }, [prepared, settings, bank, bakedAudio]);
+  }, [prepared, previewSettings, bank, bakedAudio]);
 
   const openInStudio = (entry: TandokuEntry) => {
     if (!prepared) return;
@@ -1751,7 +1929,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setRenderingRow(null);
     setRenderingPhrase(true);
     try {
-      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage, bakedAudio, {
+      const r = await synthClientRef.current!.renderTestPhrase(prepared, previewSettings, bankLanguage, bakedAudio, {
         presetId: phrasePresetId,
         customLyrics,
         cpvStyle: cpvPreviewStyle,
@@ -1782,7 +1960,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setRenderingPhrase(false);
     setRenderingRow(row);
     try {
-      const samples = await synthClientRef.current!.renderRow(prepared, entries, settings, bakedAudio, bank?.gain);
+      const samples = await synthClientRef.current!.renderRow(prepared, entries, previewSettings, bakedAudio, bank?.gain);
       if (samples) {
         setRuntimeError(null);
         void playSamples(samples, `row:${row}`);
@@ -1810,32 +1988,110 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setSettings({ overrides: nextOverrides });
   };
 
+  const multiPitchPitches = useMemo(
+    () => normalizeMultiPitchEntries(recipe.multiPitch?.pitches ?? []),
+    [recipe.multiPitch?.pitches],
+  );
+  const multiPitchEnabled = Boolean(recipe.multiPitch?.enabled) && multiPitchPitches.length >= 2;
+  const [addPitchHz, setAddPitchHz] = useState<string>(String(PITCH_OPTIONS[17]?.hz ?? 349.23));
+
+  const updateMultiPitch = useCallback((enabled: boolean, pitches: MultiPitchEntry[]) => {
+    const normalized = normalizeMultiPitchEntries(pitches).slice(0, 4);
+    onRecipeChange({
+      ...recipe,
+      multiPitch: { enabled: enabled && normalized.length >= 2, pitches: normalized },
+    });
+  }, [recipe, onRecipeChange]);
+
+  const applyMultiPitchPreset = useCallback((count: 2 | 3) => {
+    const baseHz = activeVowelProfile?.recommendedBasePitchHz ?? settings.targetHz;
+    const next = generateMultiPitchSuggestions(baseHz, count);
+    onRecipeChange({
+      ...recipe,
+      multiPitch: { enabled: true, pitches: next },
+    });
+    if (next.length > 0 && !next.some(p => Math.abs(p.hz - settings.targetHz) < 1)) {
+      const mid = next[Math.floor(next.length / 2)];
+      onRecipeChange({
+        ...recipe,
+        multiPitch: { enabled: true, pitches: next },
+        settings: { ...settings, targetHz: mid.hz },
+      });
+    }
+  }, [activeVowelProfile, settings, recipe, onRecipeChange]);
+
   const handleExport = async () => {
-    if (!prepared || exporting) return;
+    if (!prepared || exporting || !vowelFile) return;
     setExporting(true);
     try {
-      // Reuse the already-completed worker build when inputs haven't changed (avoids rebuilding from scratch).
-      let result = bank && bank.token === buildInputToken ? bank : null;
-      if (!result) {
-        result = await buildBank(prepared, buildInputToken);
-        if (!result) return;
-        setBank(result);
-      }
-      if (result.check.errors > 0 && !(await feedback.confirm({ message: text.exportWithErrors(result.check.errors), danger: true }))) return;
       const folderName = settings.name || `otonashi-${format}`;
-      let files = null;
-      try {
-        files = await synthClientRef.current!.exportFiles(result.buildId, {
-          onProgress: (done, total) => setExportProgress([done, total]),
-        });
-      } catch {
-        // Worker was reset or cache expired: rebuild once and encode files.
-        const rebuilt = await buildBank(prepared, buildInputToken);
-        if (!rebuilt) return;
-        setBank(rebuilt);
-        files = await synthClientRef.current!.exportFiles(rebuilt.buildId, {
-          onProgress: (done, total) => setExportProgress([done, total]),
-        });
+      let files: Array<{ path: string; bytes: Uint8Array }> | null = null;
+
+      const hasMultiLayerExport = multiPitchEnabled || timbreExportPresets.length > 0;
+      if (hasMultiLayerExport) {
+        const monoById = new Map<string, { samples: Float32Array; sampleRate: number }>();
+        const getMono = (f: AudioFile) => {
+          let hit = monoById.get(f.id);
+          if (!hit) {
+            hit = monoOf(f.buffer);
+            monoById.set(f.id, hit);
+          }
+          return hit;
+        };
+        const extraSources: ExtraVowelSources = {};
+        let hasExtra = false;
+        for (const [vowelKey, fileId] of Object.entries(activeVowelSourceIds)) {
+          const f = filesListRef.current.find(x => x.id === fileId);
+          if (!f) continue;
+          extraSources[vowelKey] = getMono(f);
+          hasExtra = true;
+        }
+        const extraConsonants: ExtraConsonantSources = {};
+        let hasExtraCons = false;
+        for (const [cKey, fileId] of Object.entries(activeConsonantSourceIds)) {
+          const f = filesListRef.current.find(x => x.id === fileId);
+          if (!f) continue;
+          extraConsonants[cKey] = getMono(f);
+          hasExtraCons = true;
+        }
+        files = await synthClientRef.current!.exportMultiPitch(
+          {
+            vowel: getMono(vowelFile),
+            consonant: consonantFile ? getMono(consonantFile) : undefined,
+            extraVowelSources: hasExtra ? extraSources : undefined,
+            extraConsonantSources: hasExtraCons ? extraConsonants : undefined,
+            settings,
+            language: bankLanguage,
+            format,
+            includeCc,
+            baked: bakedAudio,
+            pitches: multiPitchEnabled ? multiPitchPitches : [],
+            timbres: timbreExportPresets.length > 0 ? timbreExportPresets : undefined,
+          },
+          { onProgress: (done, total) => setExportProgress([done, total]) },
+        );
+      } else {
+        // Reuse the already-completed worker build when inputs haven't changed (avoids rebuilding from scratch).
+        let result = bank && bank.token === buildInputToken ? bank : null;
+        if (!result) {
+          result = await buildBank(prepared, buildInputToken);
+          if (!result) return;
+          setBank(result);
+        }
+        if (result.check.errors > 0 && !(await feedback.confirm({ message: text.exportWithErrors(result.check.errors), danger: true }))) return;
+        try {
+          files = await synthClientRef.current!.exportFiles(result.buildId, {
+            onProgress: (done, total) => setExportProgress([done, total]),
+          });
+        } catch {
+          // Worker was reset or cache expired: rebuild once and encode files.
+          const rebuilt = await buildBank(prepared, buildInputToken);
+          if (!rebuilt) return;
+          setBank(rebuilt);
+          files = await synthClientRef.current!.exportFiles(rebuilt.buildId, {
+            onProgress: (done, total) => setExportProgress([done, total]),
+          });
+        }
       }
       if (!files) return;
       const zipEntries: ZipFileInput[] = files.map(f => ({
@@ -2161,7 +2417,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             disabled={!prepared || exporting}
             className="flex items-center gap-2 rounded-xl bg-slate-800 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
           >
-            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${exportProgress[0]}/${exportProgress[1]}` : text.exporting) : text.export}
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${(multiPitchEnabled || timbreExportPresets.length > 0) ? text.timbreExportLayer(exportProgress[0], exportProgress[1]) : `${exportProgress[0]}/${exportProgress[1]}`}` : text.exporting) : text.export}
           </button>
         </div>
       </div>
@@ -2729,7 +2985,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
               <span className="text-[11px] font-black text-slate-500">{text.pitch}</span>
-              <select value={settings.targetHz} onChange={e => setSettings({ targetHz: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
+              <select value={settings.targetHz} onChange={e => selectPreviewPitch(Number(e.target.value))} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800">
                 {PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
               </select>
             </label>
@@ -2737,6 +2993,202 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               <span className="text-[11px] font-black text-slate-500">{text.name}</span>
               <input value={settings.name} onChange={e => setSettings({ name: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-800" />
             </label>
+          </div>
+
+          <div data-testid="easy-multipitch-card" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-slate-600">{text.multiPitchTitle}</span>
+              <div className="flex items-center gap-1.5">
+                {multiPitchPitches.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="easy-multipitch-clear"
+                    onClick={() => updateMultiPitch(false, [])}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    {text.multiPitchClear}
+                  </button>
+                )}
+                {multiPitchEnabled && (
+                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-700">
+                    {multiPitchPitches.length}
+                  </span>
+                )}
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
+              <input
+                type="checkbox"
+                data-testid="easy-multipitch-enable"
+                checked={multiPitchEnabled}
+                onChange={e => {
+                  if (e.target.checked) {
+                    const base = multiPitchPitches.length >= 2
+                      ? multiPitchPitches
+                      : generateMultiPitchSuggestions(activeVowelProfile?.recommendedBasePitchHz ?? settings.targetHz, 2);
+                    updateMultiPitch(true, base);
+                  } else {
+                    updateMultiPitch(false, multiPitchPitches);
+                  }
+                }}
+              />
+              {text.multiPitchEnable}
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="easy-multipitch-auto-2"
+                onClick={() => applyMultiPitchPreset(2)}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
+              >
+                {text.multiPitchAuto2}
+              </button>
+              <button
+                type="button"
+                data-testid="easy-multipitch-auto-3"
+                onClick={() => applyMultiPitchPreset(3)}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
+              >
+                {text.multiPitchAuto3}
+              </button>
+            </div>
+            {multiPitchPitches.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {multiPitchPitches.map(p => {
+                  const active = Math.abs(settings.targetHz - p.hz) < 1;
+                  return (
+                    <span
+                      key={p.label}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black ${active ? 'border-indigo-400 bg-indigo-100 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => selectPreviewPitch(p.hz)}
+                        title={`${p.hz} Hz`}
+                      >
+                        {p.label}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`easy-multipitch-remove-${p.label}`}
+                        onClick={() => updateMultiPitch(multiPitchEnabled, multiPitchPitches.filter(x => x.label !== p.label))}
+                        className="ml-0.5 rounded-full p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
+                        aria-label={`Remove ${p.label}`}
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            {multiPitchPitches.length < 4 && (
+              <div className="flex items-center gap-1.5">
+                <select
+                  data-testid="easy-multipitch-add-select"
+                  value={addPitchHz}
+                  onChange={e => setAddPitchHz(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-bold text-slate-700"
+                >
+                  {PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
+                </select>
+                <button
+                  type="button"
+                  data-testid="easy-multipitch-add-btn"
+                  onClick={() => {
+                    const hit = PITCH_OPTIONS.find(p => Math.abs(p.hz - Number(addPitchHz)) < 0.5);
+                    if (!hit) return;
+                    const next = [...multiPitchPitches, { label: hit.label, hz: hit.hz, suffix: `_${hit.label}` }];
+                    updateMultiPitch(next.length >= 2, next);
+                  }}
+                  className="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-black text-slate-700 hover:bg-slate-50"
+                >
+                  {text.multiPitchAdd}
+                </button>
+              </div>
+            )}
+            {(() => {
+              const est = SINGLE_PITCH_ESTIMATE[format];
+              const pitchCount = multiPitchEnabled ? Math.max(2, multiPitchPitches.length) : 1;
+              const layerCount = pitchCount * (1 + timbreExportPresets.length);
+              const estFiles = est.files * layerCount + 4;
+              const estMb = est.mb * layerCount;
+              const heavy = estFiles >= 900 || estMb >= 120;
+              return (
+                <>
+                  {(multiPitchEnabled || timbreExportPresets.length > 0) && (
+                    <p className={`rounded-lg px-2 py-1 text-[10px] font-bold ${heavy ? 'bg-amber-50 text-amber-800' : 'bg-slate-50 text-slate-600'}`}>
+                      {text.multiPitchEstimate(estFiles, estMb.toFixed(1))}
+                      {heavy ? ` · ${text.multiPitchHeavyWarn}` : ''}
+                    </p>
+                  )}
+                  <p className="text-[10px] font-bold leading-snug text-slate-400">
+                    {text.multiPitchMaxHint}
+                  </p>
+                </>
+              );
+            })()}
+          </div>
+
+          <div data-testid="easy-timbre-set-card" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1 text-[11px] font-black text-slate-600">
+                <Palette size={12} className="text-indigo-500" /> {text.timbreSetTitle}
+              </span>
+              {timbreExportPresets.length > 0 && (
+                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-700">
+                  +{timbreExportPresets.length}
+                </span>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
+              <input
+                type="checkbox"
+                data-testid="easy-timbre-enable"
+                checked={timbreSet.enabled && timbreSet.selectedPresetIds.length > 0}
+                onChange={e => onRecipeChange({
+                  ...recipe,
+                  timbreSet: {
+                    ...timbreSet,
+                    enabled: e.target.checked && (timbreSet.selectedPresetIds.length > 0 || allTimbrePresets.length > 0),
+                    selectedPresetIds: e.target.checked && timbreSet.selectedPresetIds.length === 0
+                      ? ['power', 'soft', 'falsetto']
+                      : timbreSet.selectedPresetIds,
+                  },
+                })}
+              />
+              {text.timbreSetEnable}
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {allTimbrePresets.map(p => {
+                const checked = timbreSet.selectedPresetIds.includes(p.id);
+                return (
+                  <label
+                    key={p.id}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black transition-colors ${checked ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`easy-timbre-toggle-${p.id}`}
+                      checked={checked}
+                      onChange={() => toggleTimbreExportId(p.id)}
+                      className="h-3 w-3 accent-indigo-600"
+                    />
+                    {timbreLabel(p)}
+                  </label>
+                );
+              })}
+            </div>
+            {onOpenTimbreEditor && (
+              <button
+                type="button"
+                data-testid="easy-timbre-open-advanced"
+                onClick={() => { stopAllPreview(); onOpenTimbreEditor(); }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
+              >
+                <Palette size={11} /> {text.timbreEditAdvanced}
+              </button>
+            )}
           </div>
 
           <label className="block space-y-1">
@@ -2786,6 +3238,59 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
           ) : (
             <>
+              {(multiPitchEnabled || timbreExportPresets.length > 0) && (
+                <div data-testid="easy-multipitch-tabs" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white px-3 py-2">
+                  {multiPitchEnabled && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-black text-slate-500">{text.multiPitchTabLabel}</span>
+                      {multiPitchPitches.map(p => {
+                        const active = Math.abs(settings.targetHz - p.hz) < 1;
+                        return (
+                          <button
+                            key={p.label}
+                            type="button"
+                            data-testid={`easy-multipitch-tab-${p.label}`}
+                            aria-pressed={active}
+                            onClick={() => selectPreviewPitch(p.hz)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-black transition-colors ${active ? 'bg-indigo-600 text-white shadow-sm' : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300'}`}
+                          >
+                            {p.label} <span className={`font-mono text-[10px] ${active ? 'text-indigo-100' : 'text-slate-400'}`}>{Math.round(p.hz)} Hz</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {timbreExportPresets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-black text-slate-500">{text.timbreTabLabel}</span>
+                      <button
+                        type="button"
+                        data-testid="easy-timbre-tab-base"
+                        aria-pressed={!timbreSet.activePresetId}
+                        onClick={() => selectPreviewTimbre(null)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-black transition-colors ${!timbreSet.activePresetId ? 'bg-sky-600 text-white shadow-sm' : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-sky-300'}`}
+                      >
+                        {text.timbreBaseLabel}
+                      </button>
+                      {timbreExportPresets.map(p => {
+                        const active = timbreSet.activePresetId === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            data-testid={`easy-timbre-tab-${p.id}`}
+                            aria-pressed={active}
+                            onClick={() => selectPreviewTimbre(p.id)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-black transition-colors ${active ? 'bg-sky-600 text-white shadow-sm' : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-sky-300'}`}
+                          >
+                            {timbreLabel(p)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               <div data-testid="easy-test-phrase" className="mb-4 space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -2845,6 +3350,48 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   <ChevronDown size={14} className={`transition-transform ${gridOpen ? '' : '-rotate-90'}`} /> {text.quickListen}
                   <span className="font-bold text-slate-400">({bankEntries.length})</span>
                 </button>
+                <label className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                  <span className="shrink-0 text-[10px] font-black text-indigo-700">{text.quickPitchLabel}</span>
+                  <select
+                    data-testid="easy-quick-pitch-select"
+                    value={String(PITCH_OPTIONS.find(p => Math.abs(p.hz - settings.targetHz) < 0.5)?.hz ?? settings.targetHz)}
+                    onChange={e => selectPreviewPitch(Number(e.target.value))}
+                    className="bg-transparent text-[11px] font-black text-slate-800 outline-none"
+                  >
+                    {multiPitchEnabled && (
+                      <optgroup label={text.quickPitchMultiGroup}>
+                        {multiPitchPitches.map(p => (
+                          <option key={`mp-${p.label}`} value={String(PITCH_OPTIONS.find(o => Math.abs(o.hz - p.hz) < 0.5)?.hz ?? p.hz)}>
+                            ★ {p.label} ({Math.round(p.hz)} Hz)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={text.quickPitchAllGroup}>
+                      {PITCH_OPTIONS.map(p => (
+                        <option key={`all-${p.label}`} value={String(p.hz)}>
+                          {p.label} ({Math.round(p.hz)} Hz)
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                  <span className="shrink-0 text-[10px] font-black text-sky-700">{text.timbreTabLabel}</span>
+                  <select
+                    data-testid="easy-quick-timbre-select"
+                    value={timbreSet.activePresetId ?? ''}
+                    onChange={e => selectPreviewTimbre(e.target.value || null)}
+                    className="bg-transparent text-[11px] font-black text-slate-800 outline-none"
+                  >
+                    <option value="">{text.timbreBaseLabel}</option>
+                    {allTimbrePresets.map(p => (
+                      <option key={`qtp-${p.id}`} value={p.id}>
+                        {timbreLabel(p)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 {gridOpen && <span className="text-[11px] font-bold text-slate-400">{text.cellHint}</span>}
                 {gridOpen && (
                   <div className="ml-auto flex flex-wrap items-center gap-1.5">

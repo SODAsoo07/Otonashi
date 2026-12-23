@@ -205,6 +205,10 @@ export interface TandokuSettings {
   consonantSourceMode?: 'texture' | 'clip';
   /** Raw Direct (Zero-Glottal / Dry-First) mode: disables synthetic glottal pulses and the 80 ms TRANSITION_WET Klatt burst. */
   rawVowelDirect?: boolean;
+  /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz (negative = H1-dominant falsetto/soft). */
+  vowelTiltDb?: number;
+  /** Airy aspiration noise mix (0..1, 1.4..7.5 kHz bandpass) following the vowel envelope. */
+  vowelBreathiness?: number;
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
   /**
@@ -381,6 +385,8 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     level: o.level ?? settings.level,
     material: settings.material,
     rawVowelDirect: settings.rawVowelDirect,
+    vowelTiltDb: settings.vowelTiltDb,
+    vowelBreathiness: settings.vowelBreathiness,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
@@ -514,7 +520,7 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
   };
 }
 
-const BANK_FORMATS = {
+export const BANK_FORMATS = {
   tandoku: {
     label: 'Japanese standalone CV (tandoku-on)',
     phonemizer: 'OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer',

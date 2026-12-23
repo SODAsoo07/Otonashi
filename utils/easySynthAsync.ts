@@ -1,4 +1,5 @@
 import {
+  BANK_FORMATS,
   prepareTandokuAsync,
   renderTandokuEntry,
   type MonoSource,
@@ -6,6 +7,21 @@ import {
   type TandokuSettings,
   type VoicebankFile,
 } from '../packages/engine-renderer/src/voicebank/build';
+import { appendExtraPartsToFiles, buildExtraParts } from '../packages/engine-renderer/src/voicebank/extras';
+import {
+  buildMultiPitchRootMetaFiles,
+  computeToneRangesForPitches,
+  normalizeMultiPitchEntries,
+  normalizePitchSuffix,
+  packagePitchSubfolderFiles,
+  sanitizePitchFolderName,
+  type MultiPitchEntry,
+} from '../packages/engine-renderer/src/voicebank/prefixMap';
+import {
+  applyTimbreToSettings,
+  type SubbankEntry,
+  type TimbrePreset,
+} from '../packages/engine-renderer/src/voicebank/timbrePresets';
 import type { BakedEntry } from '../packages/engine-renderer/src/voicebank/bake';
 import type { VoicebankCheck } from '../packages/engine-renderer/src/voicebank/check';
 import {
@@ -273,6 +289,122 @@ export class EasySynthClient {
     const res = await this.runBankJob<Extract<EasyWorkerResponse, { type: 'files' }>>(
       worker,
       { type: 'exportFiles', jobId, buildId },
+      options.onProgress,
+      options.signal,
+    );
+    if (!res || options.signal?.cancelled) return null;
+    return res.files.map(f => ({ path: f.path, bytes: new Uint8Array(f.buffer) }));
+  }
+
+  /**
+   * Sequentially builds and encodes a multi-pitch voicebank (pitch subfolders + root prefix.map
+   * and root-only character.txt / character.yaml / readme.txt / presamp.ini) off the main thread.
+   */
+  async exportMultiPitch(
+    params: {
+      vowel: MonoSource;
+      consonant?: MonoSource;
+      extraVowelSources?: ExtraVowelSources;
+      extraConsonantSources?: ExtraConsonantSources;
+      settings: TandokuSettings;
+      language: VoicebankLanguageId;
+      format: EasyFormatId;
+      includeCc?: boolean;
+      baked?: Record<string, BakedEntry>;
+      pitches: MultiPitchEntry[];
+      timbres?: TimbrePreset[];
+    },
+    options: {
+      signal?: { cancelled: boolean };
+      onProgress?: (done: number, total: number) => void;
+    } = {},
+  ): Promise<VoicebankFile[] | null> {
+    const worker = this.ensureBankWorker();
+    if (!worker) {
+      const normalizedPitches = normalizeMultiPitchEntries(params.pitches);
+      const pitches = normalizedPitches.length > 0
+        ? normalizedPitches
+        : [{ label: 'Base', hz: params.settings.targetHz, suffix: '' }];
+      const isSinglePitchBase = normalizedPitches.length < 2;
+      const timbreLayers: Array<TimbrePreset | null> = [null, ...(params.timbres ?? [])];
+      if (isSinglePitchBase && timbreLayers.length < 2) return null;
+      const encoding: 'shift_jis' | 'utf-8' = params.language === 'ja' ? 'shift_jis' : 'utf-8';
+      const metaKey = params.format === 'tandoku' && params.language === 'ko' ? 'ko-cv' : params.format;
+      const meta = BANK_FORMATS[metaKey] ?? BANK_FORMATS.tandoku;
+      const midPitchIdx = Math.floor(pitches.length / 2);
+      const toneRanges = isSinglePitchBase
+        ? [{ pitch: pitches[0], range: 'C1-B7' }]
+        : computeToneRangesForPitches(pitches);
+      const totalSteps = pitches.length * timbreLayers.length;
+      let doneSteps = 0;
+      const out: VoicebankFile[] = [];
+      const subbanks: SubbankEntry[] = [];
+      let presampBytes: Uint8Array | undefined;
+      let extraFiles: VoicebankFile[] = [];
+      for (let ti = 0; ti < timbreLayers.length; ti++) {
+        const timbre = timbreLayers[ti];
+        const timbreSuffix = timbre ? `_${timbre.suffix}` : '';
+        const baseTimbreSettings = applyTimbreToSettings(params.settings, timbre);
+        for (let pi = 0; pi < pitches.length; pi++) {
+          if (options.signal?.cancelled) return null;
+          options.onProgress?.(doneSteps, totalSteps);
+          const pitch = pitches[pi];
+          const pitchSuffix = isSinglePitchBase ? '' : normalizePitchSuffix(pitch);
+          const combinedSuffix = `${pitchSuffix}${timbreSuffix}`;
+          const folderName = isSinglePitchBase
+            ? (timbre ? timbre.suffix : 'Base')
+            : (timbre ? `${sanitizePitchFolderName(pitch)}_${timbre.suffix}` : sanitizePitchFolderName(pitch));
+          const layerSettings: TandokuSettings = { ...baseTimbreSettings, targetHz: pitch.hz, includeExtras: false };
+          const prepared = await prepareTandokuAsync(params.vowel, params.consonant, layerSettings, params.extraVowelSources, params.extraConsonantSources, { signal: options.signal });
+          if (!prepared || options.signal?.cancelled) return null;
+          const built = await buildVoicebankUnifiedAsync({ prepared, settings: layerSettings, language: params.language, format: params.format, includeCc: params.includeCc, baked: params.baked, options: { signal: options.signal } });
+          if (!built || options.signal?.cancelled) return null;
+          const files = await built.files({ signal: options.signal });
+          if (!files || options.signal?.cancelled) return null;
+          const packed = packagePitchSubfolderFiles({ label: folderName, hz: pitch.hz, suffix: combinedSuffix }, files, encoding);
+          if (!presampBytes) presampBytes = packed.rootMetaFiles.find(m => m.path.toLowerCase() === 'presamp.ini')?.bytes;
+          out.push(...packed.subfolderFiles);
+          subbanks.push({ color: timbre ? timbre.suffix : '', suffix: combinedSuffix, toneRanges: [toneRanges[pi].range] });
+          if (params.settings.includeExtras && ti === 0 && pi === midPitchIdx) {
+            const extras = buildExtraParts(prepared, layerSettings, params.language, new Set(), built.gain);
+            extraFiles = appendExtraPartsToFiles([{ path: 'oto.ini', bytes: new Uint8Array(0) }], extras, layerSettings);
+          }
+          doneSteps += 1;
+          options.onProgress?.(doneSteps, totalSteps);
+        }
+      }
+      const rootMeta = buildMultiPitchRootMetaFiles({
+        name: params.settings.name,
+        formatLabel: meta.label,
+        encoding,
+        phonemizer: meta.phonemizer,
+        pitches,
+        formantSummary: `Formant: ${params.settings.level}/5. Material: ${params.settings.material ?? 5 - params.settings.level}/5. Gender (formant scale): x${(params.settings.formantScale ?? 1).toFixed(2)}. Seed: ${params.settings.seed}.`,
+        note: meta.note,
+        presampBytes,
+        subbanks: timbreLayers.length > 1 ? subbanks : undefined,
+      });
+      return [...out, ...rootMeta, ...extraFiles];
+    }
+
+    const jobId = this.nextJobId++;
+    const res = await this.runBankJob<Extract<EasyWorkerResponse, { type: 'files' }>>(
+      worker,
+      {
+        type: 'exportMultiPitch',
+        jobId,
+        vowel: params.vowel,
+        consonant: params.consonant,
+        extraVowelSources: params.extraVowelSources,
+        extraConsonantSources: params.extraConsonantSources,
+        settings: params.settings,
+        language: params.language,
+        format: params.format,
+        includeCc: params.includeCc,
+        baked: params.baked,
+        pitches: params.pitches,
+        timbres: params.timbres,
+      },
       options.onProgress,
       options.signal,
     );

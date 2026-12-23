@@ -191,7 +191,7 @@ check(hitPlan.recommendedVowelMode === 'stretch' && hitPlan.settingsPatch.vowelM
 
 // Snap helper octave folding.
 const snappedLow = snapToBasePitch(110);
-check(snappedLow.hz >= 130 && snappedLow.hz <= 525, `snapped low pitch folded into C3..C5 (${snappedLow.label} ${snappedLow.hz} Hz)`);
+check(snappedLow.hz >= 130 && snappedLow.hz <= 1050, `snapped low pitch folded into C3..C6 (${snappedLow.label} ${snappedLow.hz} Hz)`);
 
 if (failures > 0) {
   console.error(`\n${failures} assertion(s) failed.`);

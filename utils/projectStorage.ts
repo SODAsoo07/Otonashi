@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import type { UIConfig } from '../types';
 import type { EasyRecipe } from '../components/easy/recipe';
 
-export type ProjectTabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder';
+export type ProjectTabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder' | 'timbre';
 export type ProjectAppMode = 'easy' | 'advanced';
 
 export interface AdvancedTabHandle<T = Record<string, unknown>> {

@@ -83,6 +83,10 @@ export interface SequenceContext {
   material?: number;
   /** Raw Direct (Zero-Glottal / Dry-First) mode (see renderVowel). */
   rawVowelDirect?: boolean;
+  /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz for voice color shaping. */
+  vowelTiltDb?: number;
+  /** Airy breath noise mix (0..1) for falsetto / soft voice colors. */
+  vowelBreathiness?: number;
   /** When true, vowel loops start at sample 0 instead of a seed offset (used for time-aligned TD-PSOLA portamento). */
   fixedLoopStart?: boolean;
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
@@ -461,6 +465,8 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       level: ctx.level,
       material: ctx.material,
       rawDirect: ctx.rawVowelDirect,
+      tiltDb: ctx.vowelTiltDb,
+      breathiness: ctx.vowelBreathiness,
       vvHeadMs: directVvIn ? VV_GLIDE_MS : undefined,
       locusF2: locus ? locus.f2 * fs : undefined,
       locusF3: locus?.f3 ? locus.f3 * fs : undefined,

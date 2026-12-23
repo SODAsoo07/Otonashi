@@ -1,4 +1,5 @@
 import {
+  BANK_FORMATS,
   prepareTandokuAsync,
   renderTandokuEntry,
   type MonoSource,
@@ -6,6 +7,21 @@ import {
   type TandokuSettings,
   type VoicebankFile,
 } from '../packages/engine-renderer/src/voicebank/build';
+import { appendExtraPartsToFiles, buildExtraParts } from '../packages/engine-renderer/src/voicebank/extras';
+import {
+  buildMultiPitchRootMetaFiles,
+  computeToneRangesForPitches,
+  normalizeMultiPitchEntries,
+  normalizePitchSuffix,
+  packagePitchSubfolderFiles,
+  sanitizePitchFolderName,
+  type MultiPitchEntry,
+} from '../packages/engine-renderer/src/voicebank/prefixMap';
+import {
+  applyTimbreToSettings,
+  type SubbankEntry,
+  type TimbrePreset,
+} from '../packages/engine-renderer/src/voicebank/timbrePresets';
 import type { BakedEntry } from '../packages/engine-renderer/src/voicebank/bake';
 import type { VoicebankCheck } from '../packages/engine-renderer/src/voicebank/check';
 import {
@@ -99,6 +115,22 @@ export type EasyWorkerRequest =
       targetHz: number;
       currentVowelId: string | null;
       currentConsonantId: string | null;
+    }
+  | {
+      type: 'exportMultiPitch';
+      jobId: number;
+      vowel: MonoSource;
+      consonant?: MonoSource;
+      extraVowelSources?: ExtraVowelSources;
+      extraConsonantSources?: ExtraConsonantSources;
+      settings: TandokuSettings;
+      language: VoicebankLanguageId;
+      format: EasyFormatId;
+      includeCc?: boolean;
+      baked?: Record<string, BakedEntry>;
+      pitches: MultiPitchEntry[];
+      /** Optional timbre variations (exported alongside base voicebank as OpenUtau subbanks / voice colors). */
+      timbres?: TimbrePreset[];
     }
   | {
       type: 'cancel';
@@ -344,6 +376,144 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
         return;
       }
       post({ type: 'sourceAdvice', jobId, recommendation });
+      return;
+    }
+
+    if (req.type === 'exportMultiPitch') {
+      const normalizedPitches = normalizeMultiPitchEntries(req.pitches);
+      const pitches = normalizedPitches.length > 0
+        ? normalizedPitches
+        : [{ label: 'Base', hz: req.settings.targetHz, suffix: '' }];
+      const isSinglePitchBase = normalizedPitches.length < 2;
+      const timbreLayers: Array<TimbrePreset | null> = [null, ...(req.timbres ?? [])];
+      if (isSinglePitchBase && timbreLayers.length < 2) {
+        throw new Error('Multi-pitch / timbre export requires at least 2 layers.');
+      }
+
+      const encoding: 'shift_jis' | 'utf-8' = req.language === 'ja' ? 'shift_jis' : 'utf-8';
+      const metaKey = req.format === 'tandoku' && req.language === 'ko' ? 'ko-cv' : req.format;
+      const meta = BANK_FORMATS[metaKey] ?? BANK_FORMATS.tandoku;
+      const midPitchIdx = Math.floor(pitches.length / 2);
+      const toneRanges = isSinglePitchBase
+        ? [{ pitch: pitches[0], range: 'C1-B7' }]
+        : computeToneRangesForPitches(pitches);
+      const totalSteps = pitches.length * timbreLayers.length;
+      let doneSteps = 0;
+
+      const outPayload: Array<{ path: string; buffer: ArrayBuffer }> = [];
+      const transferables: Transferable[] = [];
+      const subbanks: SubbankEntry[] = [];
+      let presampBytes: Uint8Array | undefined;
+      let extraFiles: VoicebankFile[] = [];
+
+      const pushFile = (f: VoicebankFile) => {
+        const copy = new Uint8Array(f.bytes.byteLength);
+        copy.set(f.bytes);
+        outPayload.push({ path: f.path, buffer: copy.buffer });
+        transferables.push(copy.buffer);
+      };
+
+      for (let ti = 0; ti < timbreLayers.length; ti++) {
+        const timbre = timbreLayers[ti];
+        const timbreSuffix = timbre ? `_${timbre.suffix}` : '';
+        const baseTimbreSettings = applyTimbreToSettings(req.settings, timbre);
+
+        for (let pi = 0; pi < pitches.length; pi++) {
+          if (signal.cancelled) {
+            post({ type: 'cancelled', jobId });
+            return;
+          }
+          const pitch = pitches[pi];
+          const pitchSuffix = isSinglePitchBase ? '' : normalizePitchSuffix(pitch);
+          const combinedSuffix = `${pitchSuffix}${timbreSuffix}`;
+          const folderName = isSinglePitchBase
+            ? (timbre ? timbre.suffix : 'Base')
+            : (timbre ? `${sanitizePitchFolderName(pitch)}_${timbre.suffix}` : sanitizePitchFolderName(pitch));
+          const layerEntry: MultiPitchEntry = {
+            label: folderName,
+            hz: pitch.hz,
+            suffix: combinedSuffix,
+          };
+
+          post({ type: 'progress', jobId, done: doneSteps, total: totalSteps });
+          const layerSettings: TandokuSettings = {
+            ...baseTimbreSettings,
+            targetHz: pitch.hz,
+            // Extras are generated once at the root folder so they are never duplicated per layer.
+            includeExtras: false,
+          };
+          const prepared = await prepareTandokuAsync(
+            req.vowel,
+            req.consonant,
+            layerSettings,
+            req.extraVowelSources,
+            req.extraConsonantSources,
+            { signal },
+          );
+          if (!prepared || signal.cancelled) {
+            post({ type: 'cancelled', jobId });
+            return;
+          }
+          const built = await buildVoicebankUnifiedAsync({
+            prepared,
+            settings: layerSettings,
+            language: req.language,
+            format: req.format,
+            includeCc: req.includeCc,
+            baked: req.baked,
+            options: { signal },
+          });
+          if (!built || signal.cancelled) {
+            post({ type: 'cancelled', jobId });
+            return;
+          }
+          const files = await built.files({ signal });
+          if (!files || signal.cancelled) {
+            post({ type: 'cancelled', jobId });
+            return;
+          }
+          const packed = packagePitchSubfolderFiles(layerEntry, files, encoding);
+          if (!presampBytes) {
+            const hit = packed.rootMetaFiles.find(m => m.path.toLowerCase() === 'presamp.ini');
+            if (hit) presampBytes = hit.bytes;
+          }
+          for (const f of packed.subfolderFiles) pushFile(f);
+
+          subbanks.push({
+            color: timbre ? timbre.suffix : '',
+            suffix: combinedSuffix,
+            toneRanges: [toneRanges[pi].range],
+          });
+
+          // Generate shared extras once at the root folder using the base timbre & middle pitch.
+          if (req.settings.includeExtras && ti === 0 && pi === midPitchIdx) {
+            const extras = buildExtraParts(prepared, layerSettings, req.language, new Set(), built.gain);
+            extraFiles = appendExtraPartsToFiles([{ path: 'oto.ini', bytes: new Uint8Array(0) }], extras, layerSettings);
+          }
+
+          doneSteps += 1;
+          post({ type: 'progress', jobId, done: doneSteps, total: totalSteps });
+        }
+      }
+
+      // Root-only metadata: character.txt / character.yaml (with subbanks) / prefix.map / readme.txt / presamp.ini
+      // Never written inside subfolders so OpenUtau recognizes the root voicebank folder.
+      const timbreNames = timbreLayers.filter((t): t is TimbrePreset => t !== null).map(t => `${t.name}(${t.suffix})`).join(', ');
+      const rootMeta = buildMultiPitchRootMetaFiles({
+        name: req.settings.name,
+        formatLabel: meta.label,
+        encoding,
+        phonemizer: meta.phonemizer,
+        pitches,
+        formantSummary: `Formant: ${req.settings.level}/5. Material: ${req.settings.material ?? 5 - req.settings.level}/5. Gender (formant scale): x${(req.settings.formantScale ?? 1).toFixed(2)}. Seed: ${req.settings.seed}.${timbreNames ? ` Voice colors: ${timbreNames}.` : ''}`,
+        note: meta.note,
+        presampBytes,
+        subbanks: timbreLayers.length > 1 ? subbanks : undefined,
+      });
+      for (const f of rootMeta) pushFile(f);
+      for (const f of extraFiles) pushFile(f);
+
+      post({ type: 'files', jobId, files: outPayload }, transferables);
       return;
     }
   } catch (err) {

@@ -649,6 +649,8 @@ export function renderTestPhrase(
       level: settings.level,
       material: settings.material,
       rawVowelDirect: settings.rawVowelDirect,
+      vowelTiltDb: settings.vowelTiltDb,
+      vowelBreathiness: settings.vowelBreathiness,
       fixedLoopStart: true,
       vowelRmsDb: settings.vowelRmsDb,
       // Shifted/portamento PSOLA buffers are already synthesized to full note length; never re-stretch them with WSOLA.

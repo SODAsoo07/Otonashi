@@ -175,7 +175,7 @@ export interface OneClickFixPlan {
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const BASE_PITCH_MIN_MIDI = 48; // C3
-const BASE_PITCH_MAX_MIDI = 72; // C5
+const BASE_PITCH_MAX_MIDI = 84; // C6
 const MAX_SCAN_SEC = 6;
 const MIN_VOWEL_SWAP_DELTA = 15;
 const MIN_CONSONANT_RECOMMEND_SCORE = 55;
