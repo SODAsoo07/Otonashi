@@ -195,7 +195,12 @@ export function checkSeams(samples: SeamSample[]): CheckIssue[] {
       refWindows.set(key, windows);
     }
     const part = spectrumFeatures(s.part, s.sampleRate);
-    const distance = Math.min(...refWindows.get(key)!.map(w => spectrumDistance(part, w)));
+    const windows = refWindows.get(key)!;
+    let distance = Infinity;
+    for (let i = 0; i < windows.length; i++) {
+      const d = spectrumDistance(part, windows[i]);
+      if (d < distance) distance = d;
+    }
     if (Math.abs(levelDiff) > SEAM_LEVEL_DB || distance > SEAM_SPECTRUM) {
       issues.push({
         severity: 'warning',

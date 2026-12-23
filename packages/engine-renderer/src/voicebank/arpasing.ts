@@ -668,16 +668,25 @@ function assembleArpasing(
   }
 
   const refs = englishVowelReferences(prepared, settings, gain);
+  const allSeams: SeamSample[] = [];
+  const aliasToLine = new Map<string, string>();
   for (const l of lines) {
-    const seams: SeamSample[] = l.otos
-      .filter(o => o.vowel && o.vowelFrom !== undefined && o.vowelTo !== undefined && o.vowelTo - o.vowelFrom >= 64)
-      .map(o => ({
-        alias: o.oto.alias,
-        part: l.samples.subarray(o.vowelFrom!, o.vowelTo!),
-        reference: o.vowelPart === 'offglide' ? (refs.offglide[o.vowel!] ?? refs.nucleus[o.vowel!]) : refs.nucleus[o.vowel!],
-        sampleRate: SR,
-      }));
-    for (const issue of checkSeams(seams)) add(l.line.name, issue);
+    for (const o of l.otos) {
+      if (o.vowel && o.vowelFrom !== undefined && o.vowelTo !== undefined && o.vowelTo - o.vowelFrom >= 64) {
+        allSeams.push({
+          alias: o.oto.alias,
+          part: l.samples.subarray(o.vowelFrom, o.vowelTo),
+          reference: o.vowelPart === 'offglide' ? (refs.offglide[o.vowel] ?? refs.nucleus[o.vowel]) : refs.nucleus[o.vowel],
+          sampleRate: SR,
+        });
+        aliasToLine.set(o.oto.alias, l.line.name);
+      }
+    }
+  }
+  for (const issue of checkSeams(allSeams)) {
+    const lineName = issue.alias ? aliasToLine.get(issue.alias) : undefined;
+    if (lineName) add(lineName, issue);
+    else issues.push(issue);
   }
 
   const check: VoicebankCheck = {

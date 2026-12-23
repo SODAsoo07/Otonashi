@@ -2097,6 +2097,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       const zipEntries: ZipFileInput[] = files.map(f => ({
         path: `${folderName}/${f.path}`,
         data: f.bytes,
+        store: /\.wav$/i.test(f.path),
       }));
       zipEntries.push({
         path: `${folderName}/otonashi-easy-recipe.json`,

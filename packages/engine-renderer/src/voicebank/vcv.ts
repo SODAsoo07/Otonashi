@@ -243,14 +243,25 @@ export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: Tan
 
   // Seams: each alias's leading vowel against that vowel as the bank sustains it.
   const refs = bankVowelReferences(prepared, settings, gain);
+  const allSeams: SeamSample[] = [];
+  const aliasToLine = new Map<string, string>();
   for (const l of lines) {
-    const seams: SeamSample[] = l.otos.filter(o => o.kind === 'vcv' && o.vowel).map(o => ({
-      alias: o.oto.alias,
-      part: l.samples.subarray(o.vowelFrom, o.vowelTo),
-      reference: refs[o.vowel!] ?? null,
-      sampleRate: UTAU_SAMPLE_RATE,
-    }));
-    for (const issue of checkSeams(seams)) add(l.line.name, issue);
+    for (const o of l.otos) {
+      if (o.kind === 'vcv' && o.vowel) {
+        allSeams.push({
+          alias: o.oto.alias,
+          part: l.samples.subarray(o.vowelFrom, o.vowelTo),
+          reference: refs[o.vowel] ?? null,
+          sampleRate: UTAU_SAMPLE_RATE,
+        });
+        aliasToLine.set(o.oto.alias, l.line.name);
+      }
+    }
+  }
+  for (const issue of checkSeams(allSeams)) {
+    const lineName = issue.alias ? aliasToLine.get(issue.alias) : undefined;
+    if (lineName) add(lineName, issue);
+    else issues.push(issue);
   }
 
   const check: VoicebankCheck = {

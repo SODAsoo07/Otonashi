@@ -754,17 +754,26 @@ export async function buildKoreanVcvVoicebankAsync(
   }
 
   const refs = vowelReferences(prepared, settings, gain);
+  const allSeams: SeamSample[] = [];
+  const aliasToLine = new Map<string, string>();
   for (const l of lines) {
     if (l.line.kind !== 'vowel') continue;
-    const seams: SeamSample[] = l.otos
-      .filter(o => o.kind === 'vcv' && o.vowel)
-      .map(o => ({
-        alias: o.oto.alias,
-        part: l.samples.subarray(o.vowelFrom, o.vowelTo),
-        reference: refs[o.vowel!] ?? null,
-        sampleRate: SR,
-      }));
-    for (const issue of checkSeams(seams)) addLineIssue(l.line.name, issue);
+    for (const o of l.otos) {
+      if (o.kind === 'vcv' && o.vowel) {
+        allSeams.push({
+          alias: o.oto.alias,
+          part: l.samples.subarray(o.vowelFrom, o.vowelTo),
+          reference: refs[o.vowel] ?? null,
+          sampleRate: SR,
+        });
+        aliasToLine.set(o.oto.alias, l.line.name);
+      }
+    }
+  }
+  for (const issue of checkSeams(allSeams)) {
+    const lineName = issue.alias ? aliasToLine.get(issue.alias) : undefined;
+    if (lineName) addLineIssue(lineName, issue);
+    else issues.push(issue);
   }
 
   const check: VoicebankCheck = {

@@ -1,6 +1,8 @@
 import { createPrng } from './oscillator.js';
 import type { PcmBuffer } from './types.js';
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 function writeString(view: DataView, offset: number, value: string): void {
   for (let i = 0; i < value.length; i += 1) {
     view.setUint8(offset + i, value.charCodeAt(i));
@@ -9,7 +11,7 @@ function writeString(view: DataView, offset: number, value: string): void {
 
 function clampSample(sample: number): number {
   if (!Number.isFinite(sample)) return 0;
-  return Math.max(-1, Math.min(1, sample));
+  return sample < -1 ? -1 : sample > 1 ? 1 : sample;
 }
 
 export function encodeWav16(pcm: PcmBuffer): Uint8Array {
@@ -41,15 +43,31 @@ export function encodeWav16(pcm: PcmBuffer): Uint8Array {
   // distortion on fade-outs and quiet aspiration tails while keeping digital silence bit-exact 0
   // and preserving byte-for-byte deterministic voicebank exports.
   const prng = createPrng(0x5eed1601);
+  if (IS_LITTLE_ENDIAN && channelCount === 1) {
+    const ch0 = pcm.channels[0];
+    const out16 = new Int16Array(buffer, 44, samples);
+    for (let i = 0; i < samples; i += 1) {
+      const value = clampSample(ch0[i]);
+      if (value > 1e-6 || value < -1e-6) {
+        const tpdf = prng.nextFloat() - prng.nextFloat(); // triangular [-1, +1] LSB
+        const scaled = (value < 0 ? value * 32768 : value * 32767) + tpdf;
+        const r = Math.round(scaled);
+        out16[i] = r < -32768 ? -32768 : r > 32767 ? 32767 : r;
+      }
+    }
+    return new Uint8Array(buffer);
+  }
+
   let offset = 44;
   for (let i = 0; i < samples; i += 1) {
     for (let ch = 0; ch < channelCount; ch += 1) {
       const value = clampSample(pcm.channels[ch][i]);
       let intValue = 0;
-      if (Math.abs(value) > 1e-6) {
+      if (value > 1e-6 || value < -1e-6) {
         const tpdf = prng.nextFloat() - prng.nextFloat(); // triangular [-1, +1] LSB
         const scaled = (value < 0 ? value * 32768 : value * 32767) + tpdf;
-        intValue = Math.max(-32768, Math.min(32767, Math.round(scaled)));
+        const r = Math.round(scaled);
+        intValue = r < -32768 ? -32768 : r > 32767 ? 32767 : r;
       }
       view.setInt16(offset, intValue, true);
       offset += 2;

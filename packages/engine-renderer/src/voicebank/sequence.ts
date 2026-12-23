@@ -148,18 +148,43 @@ const NASAL_FORMANTS = { ...JAPANESE_VOWEL_FORMANTS.u, f1: 250, f2: 1300, f3: 25
 
 const voicedKind = (ph: Phoneme | undefined) => ph?.kind === 'vowel' || ph?.kind === 'moraic-nasal';
 
+const voicedExcitationCache = new WeakMap<PreparedVowelSource, { normal?: Float32Array; raw?: Float32Array }>();
+
+function getCachedVoicedExcitation(src: PreparedVowelSource, rawDirect: boolean): Float32Array {
+  let slot = voicedExcitationCache.get(src);
+  if (!slot) {
+    slot = {};
+    voicedExcitationCache.set(src, slot);
+  }
+  const existing = rawDirect ? slot.raw : slot.normal;
+  if (existing) return existing;
+  const built = voicedExcitation(src, src.sampleRate * 2, rawDirect);
+  if (rawDirect) slot.raw = built;
+  else slot.normal = built;
+  return built;
+}
+
+function specNeedsVoice(spec: ConsonantSpec): boolean {
+  for (let i = 0; i < spec.segments.length; i++) {
+    const seg = spec.segments[i];
+    if (seg.kind === 'voicing') return true;
+    if (seg.kind === 'closure' && seg.voiceBar) return true;
+    if (seg.kind === 'frication' && seg.voiceBarDb !== null) return true;
+  }
+  return false;
+}
+
+function rmsOfArray(x: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+  return Math.sqrt(sum / Math.max(1, x.length));
+}
+
 export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): SequenceResult {
   const sr = ctx.vowelSource.sampleRate;
   const ms = (x: number) => Math.round((x / 1000) * sr);
-  const voiceCache = new Map<PreparedVowelSource, Float32Array>();
-  const voiceFor = (src: PreparedVowelSource): Float32Array => {
-    let v = voiceCache.get(src);
-    if (!v) {
-      v = voicedExcitation(src, sr * 2, Boolean(ctx.rawVowelDirect));
-      voiceCache.set(src, v);
-    }
-    return v;
-  };
+  const rawDirect = Boolean(ctx.rawVowelDirect);
+  const voiceFor = (src: PreparedVowelSource): Float32Array => getCachedVoicedExcitation(src, rawDirect);
   const vowelKeyOf = (ph: Phoneme | undefined): string | undefined =>
     ph?.kind === 'vowel' ? (ph.vowelKey ?? ph.korean ?? ph.vowel) : undefined;
   const vowelSourceOf = (ph: Phoneme | undefined): PreparedVowelSource => {
@@ -336,9 +361,6 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       }
       const specificConsonant = ctx.consonantNoises?.[spec.id] ?? ctx.consonantNoises?.[ph.id];
       const noise = specificConsonant ?? ctx.consonantNoise ?? (adjNoise ? rotatedNoise(adjNoise, seed) : undefined);
-      const voice = specificConsonant && spec.family === 'sonorant'
-        ? customSonorantVoice(specificConsonant, adjSrc.f0)
-        : voiceFor(adjSrc);
       const baseSpecForRender = isCodaBurstStop && spec.id === 'ㄱ' && prev?.kind === 'vowel'
         ? (() => {
             const vf = scaleF(prev.formants ?? JAPANESE_VOWEL_FORMANTS[prev.vowel]);
@@ -353,6 +375,11 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
             };
           })()
         : spec;
+      const voice = specNeedsVoice(baseSpecForRender)
+        ? (specificConsonant && spec.family === 'sonorant'
+            ? customSonorantVoice(specificConsonant, adjSrc.f0)
+            : voiceFor(adjSrc))
+        : undefined;
       const r = renderConsonant(baseSpecForRender, {
         sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : scaleF(JAPANESE_VOWEL_FORMANTS.a), f0: adjSrc.f0, vowelRmsDb: ctx.vowelRmsDb + cLevelDb, seed,
       }, { noise, voice });
@@ -533,9 +560,8 @@ export function voicedExcitation(source: PreparedVowelSource, length: number, ra
   const loop = extendLoop(source.loop, length, sr);
   if (rawDirect) return loop;
   const pulses = glottalSource(length, source.f0, sr);
-  const rms = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / Math.max(1, x.length));
-  const loopRms = rms(loop);
-  const pulseRms = rms(pulses);
+  const loopRms = rmsOfArray(loop);
+  const pulseRms = rmsOfArray(pulses);
   if (loopRms < 1e-9 || pulseRms < 1e-9) return loop;
   const g = loopRms / pulseRms;
   // Scale synthetic pulse injection adaptively by source formant richness: sparse materials
@@ -676,9 +702,8 @@ function blendSourceAttackIntoBurst(samples: Float32Array, segments: Array<{ kin
     if (seg.kind !== 'burst') continue;
     const n = seg.endSample - seg.startSample;
     const piece = attack.subarray(0, Math.min(n, attack.length));
-    const rms = (x: Float32Array) => Math.sqrt(x.reduce((a, v) => a + v * v, 0) / Math.max(1, x.length));
-    const target = rms(samples.subarray(seg.startSample, seg.endSample));
-    const have = rms(piece);
+    const target = rmsOfArray(samples.subarray(seg.startSample, seg.endSample));
+    const have = rmsOfArray(piece);
     if (have < 1e-9 || target < 1e-9) continue;
     const g = target / have;
     for (let i = 0; i < n; i++) {

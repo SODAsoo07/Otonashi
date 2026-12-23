@@ -406,11 +406,25 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
       let presampBytes: Uint8Array | undefined;
       let extraFiles: VoicebankFile[] = [];
 
+      const transferredBuffers = new Set<ArrayBuffer>();
       const pushFile = (f: VoicebankFile) => {
-        const copy = new Uint8Array(f.bytes.byteLength);
-        copy.set(f.bytes);
-        outPayload.push({ path: f.path, buffer: copy.buffer });
-        transferables.push(copy.buffer);
+        const bytes = f.bytes;
+        let buffer: ArrayBuffer;
+        if (
+          bytes.byteOffset === 0
+          && bytes.byteLength === bytes.buffer.byteLength
+          && bytes.buffer instanceof ArrayBuffer
+          && !transferredBuffers.has(bytes.buffer)
+        ) {
+          buffer = bytes.buffer;
+        } else {
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          buffer = copy.buffer;
+        }
+        transferredBuffers.add(buffer);
+        outPayload.push({ path: f.path, buffer });
+        transferables.push(buffer);
       };
 
       for (let ti = 0; ti < timbreLayers.length; ti++) {
