@@ -16,7 +16,7 @@ import {
 import type { TandokuEntry } from '../packages/engine-renderer/src/voicebank/japanese';
 import type { EasyFormatId, VoicebankLanguageId } from '../packages/engine-renderer/src/voicebank/languageAdapter';
 import type { ExtraConsonantSources, ExtraVowelSources } from '../packages/engine-renderer/src/voicebank/sourceManager';
-import { renderTestPhrase } from '../packages/engine-renderer/src/voicebank/testPhrase';
+import { renderTestPhrase, type TestPhraseOptions } from '../packages/engine-renderer/src/voicebank/testPhrase';
 import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../packages/engine-renderer/src/utauPcm';
 import {
   extractVoicebankSources,
@@ -54,12 +54,24 @@ export type EasyWorkerRequest =
       buildId: number;
     }
   | {
+      type: 'listExportFiles';
+      jobId: number;
+      buildId: number;
+    }
+  | {
+      type: 'getExportFile';
+      jobId: number;
+      buildId: number;
+      path: string;
+    }
+  | {
       type: 'renderTestPhrase';
       jobId: number;
       prepared: PreparedTandoku;
       settings: TandokuSettings;
       language: VoicebankLanguageId;
       baked?: Record<string, BakedEntry>;
+      options?: TestPhraseOptions;
     }
   | {
       type: 'renderRow';
@@ -86,6 +98,8 @@ export type EasyWorkerResponse =
   | { type: 'built'; jobId: number; buildId: number; check: VoicebankCheck; gain: number; lines: BuiltBankLine[] }
   | { type: 'cancelled'; jobId: number }
   | { type: 'files'; jobId: number; files: Array<{ path: string; buffer: ArrayBuffer }> }
+  | { type: 'fileList'; jobId: number; entries: Array<{ path: string; sizeBytes: number; kind: 'wav' | 'frq' | 'meta' }> }
+  | { type: 'singleFile'; jobId: number; path: string; buffer: ArrayBuffer }
   | { type: 'testPhrase'; jobId: number; samples: Float32Array; sampleRate: number; lyrics: string; durationSec: number }
   | { type: 'rowAudio'; jobId: number; samples: Float32Array }
   | { type: 'extractedVoicebank'; jobId: number; extracted: ExtractedVoicebank }
@@ -209,8 +223,48 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
       return;
     }
 
+    if (req.type === 'listExportFiles') {
+      if (!cachedBuild || cachedBuild.id !== req.buildId) {
+        throw new Error('Built voicebank not found in worker cache.');
+      }
+      const files: VoicebankFile[] | null = await cachedBuild.value.files({
+        signal,
+        onProgress: (done, total) => post({ type: 'progress', jobId, done, total }),
+      });
+      if (!files || signal.cancelled) {
+        post({ type: 'cancelled', jobId });
+        return;
+      }
+      const entries = files.map(f => ({
+        path: f.path,
+        sizeBytes: f.bytes.byteLength,
+        kind: (f.path.toLowerCase().endsWith('.wav') ? 'wav' : f.path.toLowerCase().endsWith('.frq') ? 'frq' : 'meta') as 'wav' | 'frq' | 'meta',
+      }));
+      post({ type: 'fileList', jobId, entries });
+      return;
+    }
+
+    if (req.type === 'getExportFile') {
+      if (!cachedBuild || cachedBuild.id !== req.buildId) {
+        throw new Error('Built voicebank not found in worker cache.');
+      }
+      const files: VoicebankFile[] | null = await cachedBuild.value.files({ signal });
+      if (!files || signal.cancelled) {
+        post({ type: 'cancelled', jobId });
+        return;
+      }
+      const target = files.find(f => f.path === req.path);
+      if (!target) {
+        throw new Error(`Export file not found: ${req.path}`);
+      }
+      const copy = new Uint8Array(target.bytes.byteLength);
+      copy.set(target.bytes);
+      post({ type: 'singleFile', jobId, path: target.path, buffer: copy.buffer }, [copy.buffer]);
+      return;
+    }
+
     if (req.type === 'renderTestPhrase') {
-      const rendered = renderTestPhrase(req.prepared, req.settings, req.language, req.baked);
+      const rendered = renderTestPhrase(req.prepared, req.settings, req.language, req.baked, req.options);
       if (signal.cancelled) {
         post({ type: 'cancelled', jobId });
         return;

@@ -218,6 +218,8 @@ export interface TandokuSettings {
   koreanVowelTracts?: Partial<Record<'a' | 'eo' | 'o' | 'u' | 'eu' | 'i' | 'e', CellTract>>;
   /** The same for an English ARPAsing bank's 16 ARPAbet vowels. */
   englishVowelTracts?: Partial<Record<EnglishVowel, CellTract>>;
+  /** Optional extra non-lyric parts: breath (`br1`, `br2`), vocal fry (`vf`, `vf {v}`), and ending breaths (`{v} R`). */
+  includeExtras?: boolean;
 }
 
 export const DEFAULT_TANDOKU_SETTINGS: TandokuSettings = {

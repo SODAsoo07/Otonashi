@@ -25,6 +25,7 @@
     "scripts/test-m8-voicebank-import.ts",
     "scripts/test-m9-cpv.ts",
     "scripts/test-m10-ko-vcv.ts",
+    "scripts/test-m11-extras.ts",
     "scripts/test-source-manager.ts"
   ],
   "exclude": [

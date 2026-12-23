@@ -348,15 +348,33 @@ export function selectNeededWavPaths(options: {
       koByKey.set(e.alias.toLowerCase(), e);
       if (e.label) koByKey.set(e.label, e);
     }
+    const koCpvInitToJamo: Record<string, string> = {
+      g: 'ㄱ', kk: 'ㄲ', n: 'ㄴ', d: 'ㄷ', tt: 'ㄸ', r: 'ㄹ', m: 'ㅁ', b: 'ㅂ', pp: 'ㅃ',
+      s: 'ㅅ', ss: 'ㅆ', j: 'ㅈ', jj: 'ㅉ', ch: 'ㅊ', k: 'ㅋ', t: 'ㅌ', p: 'ㅍ', h: 'ㅎ',
+    };
+    const koCpvVowelToKey: Record<string, string> = {
+      a: 'a', eo: 'eo', o: 'o', u: 'u', eu: 'eu', i: 'i', e: 'e',
+      ya: 'ya', yeo: 'yeo', yo: 'yo', yu: 'yu', yae: 'ye', ye: 'ye',
+      wa: 'wa', we: 'we', wo: 'weo', wi: 'wi', ui: 'eui',
+    };
     const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string }> = [];
     for (const oto of entries) {
       const path = resolveAvail(oto);
       if (!path) continue;
       const cAlias = clean(oto.alias);
       const stripped = cAlias.startsWith('- ') ? cAlias.slice(2).trim() : cAlias;
-      const tandoku = koByKey.get(stripped) ?? koByKey.get(stripped.toLowerCase());
-      if (!tandoku) continue;
-      candidates.push({ oto, tandoku, path });
+      const cpvV = koCpvVowelToKey[stripped.toLowerCase()];
+      const tandoku = koByKey.get(stripped)
+        ?? koByKey.get(stripped.toLowerCase())
+        ?? (cpvV ? koByKey.get(cpvV) : undefined);
+      if (tandoku) {
+        candidates.push({ oto, tandoku, path });
+        continue;
+      }
+      // Korean C+V isolated onset (`- g`, `- kk`, ...)
+      if (cAlias.startsWith('- ') && koCpvInitToJamo[stripped.toLowerCase()]) {
+        needed.add(path);
+      }
     }
     const vCount = new Map<string, number>();
     for (const c of candidates) {
@@ -406,6 +424,7 @@ export function selectNeededWavPaths(options: {
       const path = resolveAvail(oto);
       if (!path) continue;
       const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
+      // English ARPAsing CV diphone (`k aa`) or C+V isolated consonant (`- p`, `p`, `p -`)
       if (parts.length === 2 && cSet.has(parts[0]) && vSet.has(parts[1])) {
         if ((vCount.get(parts[1]) ?? 0) < 2) {
           needed.add(path);
@@ -414,6 +433,14 @@ export function selectNeededWavPaths(options: {
         if ((cCount.get(parts[0]) ?? 0) < 2) {
           needed.add(path);
           cCount.set(parts[0], (cCount.get(parts[0]) ?? 0) + 1);
+        }
+      } else {
+        const bareC = parts.length === 1 && cSet.has(parts[0])
+          ? parts[0]
+          : parts.length === 2 && ((parts[0] === '-' && cSet.has(parts[1])) ? parts[1] : (parts[1] === '-' && cSet.has(parts[0])) ? parts[0] : null);
+        if (bareC && (cCount.get(bareC) ?? 0) < 2) {
+          needed.add(path);
+          cCount.set(bareC, (cCount.get(bareC) ?? 0) + 1);
         }
       }
     }
@@ -536,15 +563,31 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       if (e.label) koByKey.set(e.label, e);
     }
     const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; wav: MonoAudioSource; bare: boolean }> = [];
+    const koCpvInitToJamo: Record<string, string> = {
+      g: 'ㄱ', kk: 'ㄲ', n: 'ㄴ', d: 'ㄷ', tt: 'ㄸ', r: 'ㄹ', m: 'ㅁ', b: 'ㅂ', pp: 'ㅃ',
+      s: 'ㅅ', ss: 'ㅆ', j: 'ㅈ', jj: 'ㅉ', ch: 'ㅊ', k: 'ㅋ', t: 'ㅌ', p: 'ㅍ', h: 'ㅎ',
+    };
+    const koCpvVowelToKey: Record<string, string> = {
+      a: 'a', eo: 'eo', o: 'o', u: 'u', eu: 'eu', i: 'i', e: 'e',
+      ya: 'ya', yeo: 'yeo', yo: 'yo', yu: 'yu', yae: 'ye', ye: 'ye',
+      wa: 'wa', we: 'we', wo: 'weo', wi: 'wi', ui: 'eui',
+    };
+    const koCpvInitCandidates: Array<{ oto: ParsedOtoEntry; jamo: string; wav: MonoAudioSource }> = [];
     for (const oto of entries) {
       const wav = findWavForOto(oto, lookup);
       if (!wav) continue;
       const cAlias = clean(oto.alias);
-      const isStart = cAlias.startsWith('- ');
-      const stripped = isStart ? cAlias.slice(2).trim() : cAlias;
-      const tandoku = koByKey.get(stripped) ?? koByKey.get(stripped.toLowerCase());
-      if (!tandoku) continue;
-      candidates.push({ oto, tandoku, wav, bare: !stripped.includes(' ') || Boolean(tandoku.coda) });
+      const stripped = cAlias.startsWith('- ') ? cAlias.slice(2).trim() : cAlias;
+      const cpvV = koCpvVowelToKey[stripped.toLowerCase()];
+      const tandoku = koByKey.get(stripped)
+        ?? koByKey.get(stripped.toLowerCase())
+        ?? (cpvV ? koByKey.get(cpvV) : undefined);
+      if (tandoku) {
+        candidates.push({ oto, tandoku, wav, bare: !stripped.includes(' ') || Boolean(tandoku.coda) });
+        continue;
+      }
+      const jamo = cAlias.startsWith('- ') ? koCpvInitToJamo[stripped.toLowerCase()] : undefined;
+      if (jamo) koCpvInitCandidates.push({ oto, jamo, wav });
     }
 
     // Extract 7 Korean monophthongs
@@ -561,7 +604,12 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       }
     }
 
-    // Extract Korean onsets (prefer vowel 'a' like 가/사/타)
+    // Extract Korean onsets (prefer isolated C+V onset `- g`..`- h`, then CV vowel 'a' like 가/사/타)
+    for (const ic of koCpvInitCandidates) {
+      if (consonants[ic.jamo]) continue;
+      const seg = sliceConsonantFromOto(pcm44Of(ic.wav), ic.oto);
+      if (seg) consonants[ic.jamo] = { ...seg, key: ic.jamo };
+    }
     const koConsSorted = [...candidates].sort((a, b) => Number(b.tandoku.korean === 'a' && !b.tandoku.glide) - Number(a.tandoku.korean === 'a' && !a.tandoku.glide));
     for (const c of koConsSorted) {
       const cKey = c.tandoku.consonantSpec?.id;
@@ -599,6 +647,19 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
         if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
       }
     }
+    // Extract English C+V isolated consonants (`- p`, `p`, `p -`) first (cleanest consonant audio)
+    for (const oto of entries) {
+      const wav = findWavForOto(oto, lookup);
+      if (!wav) continue;
+      const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
+      const cKey = parts.length === 1 && cSet.has(parts[0])
+        ? parts[0]
+        : parts.length === 2 && ((parts[0] === '-' && cSet.has(parts[1])) ? parts[1] : null);
+      if (cKey && !consonants[cKey]) {
+        const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
+        if (seg) consonants[cKey] = { ...seg, key: cKey };
+      }
+    }
     for (const oto of entries) {
       const wav = findWavForOto(oto, lookup);
       if (!wav) continue;
@@ -612,6 +673,9 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
           const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
           if (seg) consonants[parts[0]] = { ...seg, key: parts[0] };
         }
+      } else if (parts.length === 2 && parts[1] === '-' && cSet.has(parts[0]) && !consonants[parts[0]]) {
+        const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
+        if (seg) consonants[parts[0]] = { ...seg, key: parts[0] };
       }
     }
   }

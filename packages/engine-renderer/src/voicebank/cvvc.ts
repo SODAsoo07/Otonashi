@@ -22,6 +22,7 @@ import { checkSeams, checkVoicebank, type CheckIssue, type SeamSample, type Voic
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import type { KoreanVowel } from './korean.js';
 import { otoProblems, standaloneCvOto, type OtoEntry } from './oto.js';
+import { buildJapanesePresampBytes } from './presamp.js';
 import { renderPhonemeSequence, VV_OVERLAP_MS, type Phoneme, type PhonemeBoundary } from './sequence.js';
 import { toMaterialNoiseMap, toPreparedVowelSourceMap, validateExtraVowelSources } from './sourceManager.js';
 
@@ -400,14 +401,15 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
   const wavs = () => [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))];
-  // The recording list, for anyone re-recording or checking the bank by hand.
+  // The recording list and presamp.ini (for classic UTAU / presamp CVVC compatibility).
   const reclistFile = () => ({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
+  const presampFile = () => ({ path: 'presamp.ini', bytes: buildJapanesePresampBytes() });
   return {
-    get files() { return (files ??= [...voicebankFiles(settings, wavs(), oto, 'cvvc'), reclistFile()]); },
+    get files() { return (files ??= [...voicebankFiles(settings, wavs(), oto, 'cvvc'), reclistFile(), presampFile()]); },
     filesAsync: async (options?: BuildOptions) => {
       if (files) return files;
       const made = await voicebankFilesAsync(settings, wavs(), oto, 'cvvc', options);
-      return made ? (files = [...made, reclistFile()]) : null;
+      return made ? (files = [...made, reclistFile(), presampFile()]) : null;
     },
     cv: cvWithOto,
     lines,

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Search, Square, Upload, Wand2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Bookmark, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Eye, Flame, FolderOpen, HelpCircle, Loader2, Music, Play, RotateCcw, Scissors, Search, Square, Trash2, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -22,7 +22,8 @@ import { ENGLISH_CC_CLUSTERS, ENGLISH_PREVIEW_ENTRIES, type EnglishVowel } from 
 import { FORMAT_ADAPTERS, type BuiltBankLine } from '../../packages/engine-renderer/src/voicebank/formatAdapter';
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import { resolveConsonantSourceId, resolvePreparedVowelSource, resolveVowelSourceId, type ExtraConsonantSources, type ExtraVowelSources } from '../../packages/engine-renderer/src/voicebank/sourceManager';
-import { twinkleTestPhrase } from '../../packages/engine-renderer/src/voicebank/testPhrase';
+import { selectTestPhrase, type TestPhrasePresetId } from '../../packages/engine-renderer/src/voicebank/testPhrase';
+import { extraEndingVowelKeys, renderSingleExtraPart } from '../../packages/engine-renderer/src/voicebank/extras';
 import { EasySynthClient } from '../../utils/easySynthAsync';
 import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
@@ -34,6 +35,14 @@ import VoicebankImportModal, { type RegisteredAudioInput } from './VoicebankImpo
 import EasyQualityHelpModal from './EasyQualityHelpModal';
 import SourceRangePickerModal from './SourceRangePickerModal';
 import OtoSplitModal from './OtoSplitModal';
+import ExportPreviewModal, { type ExportPreviewEntry } from './ExportPreviewModal';
+import {
+  applyPresetToRecipe,
+  createPresetFromRecipe,
+  loadRecipePresets,
+  saveRecipePresets,
+  type EasyRecipePreset,
+} from './recipePresets';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, JAPANESE_TRACT_SET, KOREAN_TRACT_SET, defaultCellTract, renderLiveTractVowel, type CellTract } from '../../packages/engine-renderer/src/voicebank/tractVowel';
 import { cellConsonantSpec } from '../../packages/engine-renderer/src/voicebank/build';
 
@@ -148,6 +157,25 @@ const TEXT = {
     enCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
     includeCc: '받침→초성 CC 연결음 포함',
     includeCcHint: '끄면 CC 연결 샘플을 생략합니다. OpenUtau가 CV와 받침으로 이어 부릅니다.',
+    includeExtras: '숨소리·어미숨·보컬 프라이 포함',
+    includeExtrasHint: 'br1·br2(숨소리), vf·vf V(보컬 프라이), 어미숨(V R)을 함께 생성합니다.',
+    extrasSectionLabel: '숨소리 · 보컬 프라이 · 어미숨',
+    extrasBreathRow: '숨/프라이',
+    extrasVfRow: '프라이+모음',
+    extrasEndingRow: '어미숨',
+    extraLabels: { br1: 'br1 (짧은 숨)', br2: 'br2 (긴 숨)', vf: 'vf (보컬 프라이)' } as Record<string, string>,
+    exportPreview: '미리보기',
+    phrasePresets: { twinkle: '반짝반짝 작은 별', consonants: '자음·발음 체크', vowels: '모음 체크', custom: '직접 입력' } as Record<TestPhrasePresetId, string>,
+    customLyricsPlaceholder: '예: 가나다라 / あいうえお / cat stop sing',
+    cpvPreviewLabel: 'C+V 끊어듣기',
+    recipePresetsTitle: '레시피 프리셋',
+    savePreset: '현재 설정 저장',
+    presetNamePlaceholder: '프리셋 이름...',
+    deletePreset: '삭제',
+    exportPresets: '내보내기',
+    importPresets: '가져오기',
+    noPresets: '저장된 프리셋 없음',
+    applyPreset: '적용',
     batchim: '받침',
     englishVowelsLabel: '영어 모음 (16)',
     englishConsonantsLabel: '자음 + 모음 미리듣기',
@@ -317,6 +345,25 @@ const TEXT = {
     enCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
     includeCc: 'Include batchim-to-onset CC transitions',
     includeCcHint: 'When off, OpenUtau connects the CV and batchim samples without a CC transition sample.',
+    includeExtras: 'Include breath, ending breath & vocal fry',
+    includeExtrasHint: 'Adds br1/br2 breaths, vf & vf V vocal fry, and ending breaths (V R).',
+    extrasSectionLabel: 'Breath · Vocal Fry · Ending Breath',
+    extrasBreathRow: 'Breath',
+    extrasVfRow: 'Fry+V',
+    extrasEndingRow: 'Ending',
+    extraLabels: { br1: 'br1 (short)', br2: 'br2 (long)', vf: 'vf (fry)' } as Record<string, string>,
+    exportPreview: 'Preview files',
+    phrasePresets: { twinkle: 'Twinkle Star', consonants: 'Consonant check', vowels: 'Vowel check', custom: 'Custom lyrics' } as Record<TestPhrasePresetId, string>,
+    customLyricsPlaceholder: 'e.g. cat stop sing / 가나다라 / あいうえお',
+    cpvPreviewLabel: 'C+V choppy preview',
+    recipePresetsTitle: 'Recipe Presets',
+    savePreset: 'Save current',
+    presetNamePlaceholder: 'Preset name...',
+    deletePreset: 'Delete',
+    exportPresets: 'Export',
+    importPresets: 'Import',
+    noPresets: 'No saved presets',
+    applyPreset: 'Apply',
     batchim: 'Batchim',
     englishVowelsLabel: 'English vowels (16)',
     englishConsonantsLabel: 'Consonant + vowel preview',
@@ -486,6 +533,25 @@ const TEXT = {
     enCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
     includeCc: 'パッチム→初声の CC 接続音を含める',
     includeCcHint: 'オフにすると CC 接続音を省略し、OpenUtau が CV とパッチムの音源を接続します。',
+    includeExtras: '息・語尾ブレス・ボーカルフライを含める',
+    includeExtrasHint: 'br1・br2 (息), vf・vf V (ボーカルフライ), 語尾ブレス (V R) を追加します。',
+    extrasSectionLabel: '息 · ボーカルフライ · 語尾ブレス',
+    extrasBreathRow: '息/フライ',
+    extrasVfRow: 'フライ+母音',
+    extrasEndingRow: '語尾ブレス',
+    extraLabels: { br1: 'br1 (短)', br2: 'br2 (長)', vf: 'vf (フライ)' } as Record<string, string>,
+    exportPreview: 'プレビュー',
+    phrasePresets: { twinkle: 'きらきら星', consonants: '子音・発音チェック', vowels: '母音チェック', custom: '自由入力' } as Record<TestPhrasePresetId, string>,
+    customLyricsPlaceholder: '例: あいうえお / 가나다라 / cat stop sing',
+    cpvPreviewLabel: 'C+V ぶつ切り試聴',
+    recipePresetsTitle: 'レシピプリセット',
+    savePreset: '現在の設定を保存',
+    presetNamePlaceholder: 'プリセット名...',
+    deletePreset: '削除',
+    exportPresets: '書き出し',
+    importPresets: '読み込み',
+    noPresets: '保存済みプリセットなし',
+    applyPreset: '適用',
     batchim: 'パッチム',
     englishVowelsLabel: '英語母音 (16)',
     englishConsonantsLabel: '子音＋母音プレビュー',
@@ -770,6 +836,18 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [exporting, setExporting] = useState(false);
   /** Files encoded so far during an export (Korean CVVC has over 400 files). */
   const [exportProgress, setExportProgress] = useState<[number, number] | null>(null);
+  const [exportPreviewOpen, setExportPreviewOpen] = useState(false);
+  const [exportPreviewEntries, setExportPreviewEntries] = useState<ExportPreviewEntry[] | null>(null);
+  const [exportPreviewLoading, setExportPreviewLoading] = useState(false);
+  const [exportPreviewError, setExportPreviewError] = useState<string | null>(null);
+  const exportPreviewBuildIdRef = useRef<number | null>(null);
+  const [phrasePresetId, setPhrasePresetId] = useState<TestPhrasePresetId>('twinkle');
+  const [customLyrics, setCustomLyrics] = useState('');
+  const [cpvPreviewStyle, setCpvPreviewStyle] = useState(false);
+  const [recipePresets, setRecipePresets] = useState<EasyRecipePreset[]>(() => loadRecipePresets());
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [newPresetName, setNewPresetName] = useState('');
+  const presetFileInputRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedAliases, setSelectedAliases] = useState<string[]>([]);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -1395,7 +1473,10 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     if (r) void playSamples(r.samples, key);
   };
 
-  const phraseSpec = useMemo(() => twinkleTestPhrase(bankLanguage, settings), [bankLanguage, settings]);
+  const phraseSpec = useMemo(
+    () => selectTestPhrase(bankLanguage, settings, { presetId: phrasePresetId, customLyrics }),
+    [bankLanguage, settings, phrasePresetId, customLyrics],
+  );
   const clarityBalanceStep = matchClarityBalanceStep(settings);
 
   const applyClarityBalance = (step: number) => {
@@ -1410,6 +1491,17 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     });
   };
 
+  const playExtraPart = (alias: string) => {
+    const key = `extra:${alias}`;
+    if (playing === key) { stop(); return; }
+    if (!prepared) return;
+    const part = renderSingleExtraPart(prepared, settings, bankLanguage, alias, bank?.gain ?? 1);
+    if (!part) return;
+    const p = peakOf(part.samples);
+    const out = p > 0.99 ? part.samples.map(v => v * (0.89 / p)) : part.samples;
+    void playSamples(out, key);
+  };
+
   const playTestPhrase = async () => {
     if (playing === 'test-phrase') { stop(); return; }
     if (renderingPhrase) {
@@ -1422,7 +1514,11 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     setRenderingRow(null);
     setRenderingPhrase(true);
     try {
-      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage, bakedAudio);
+      const r = await synthClientRef.current!.renderTestPhrase(prepared, settings, bankLanguage, bakedAudio, {
+        presetId: phrasePresetId,
+        customLyrics,
+        cpvStyle: cpvPreviewStyle,
+      });
       if (r) {
         setRuntimeError(null);
         void playSamples(r.samples, 'test-phrase');
@@ -1523,6 +1619,103 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       setExporting(false);
       setExportProgress(null);
     }
+  };
+
+  const openExportPreview = async () => {
+    if (!prepared) return;
+    setExportPreviewOpen(true);
+    setExportPreviewLoading(true);
+    setExportPreviewError(null);
+    setExportPreviewEntries(null);
+    try {
+      let result = bank && bank.token === buildInputToken ? bank : null;
+      if (!result) {
+        result = await buildBank(prepared, buildInputToken);
+        if (!result) {
+          setExportPreviewOpen(false);
+          return;
+        }
+        setBank(result);
+      }
+      exportPreviewBuildIdRef.current = result.buildId;
+      let entries = null;
+      try {
+        entries = await synthClientRef.current!.listExportFiles(result.buildId);
+      } catch {
+        const rebuilt = await buildBank(prepared, buildInputToken);
+        if (!rebuilt) {
+          setExportPreviewOpen(false);
+          return;
+        }
+        setBank(rebuilt);
+        exportPreviewBuildIdRef.current = rebuilt.buildId;
+        entries = await synthClientRef.current!.listExportFiles(rebuilt.buildId);
+      }
+      if (!entries) {
+        setExportPreviewError(text.errorExport);
+        return;
+      }
+      setExportPreviewEntries(entries);
+    } catch (err) {
+      setExportPreviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportPreviewLoading(false);
+    }
+  };
+
+  const fetchExportPreviewFile = async (path: string): Promise<Uint8Array | null> => {
+    const buildId = exportPreviewBuildIdRef.current;
+    if (buildId === null) return null;
+    const f = await synthClientRef.current!.getExportFile(buildId, path);
+    return f ? f.bytes : null;
+  };
+
+  const handleSavePreset = () => {
+    const name = newPresetName.trim() || `${settings.name || 'preset'} (${settings.level}/5)`;
+    const preset = createPresetFromRecipe(name, recipe);
+    const next = [preset, ...recipePresets];
+    setRecipePresets(next);
+    saveRecipePresets(next);
+    setSelectedPresetId(preset.id);
+    setNewPresetName('');
+  };
+
+  const handleApplyPreset = (id: string) => {
+    const hit = recipePresets.find(p => p.id === id);
+    if (!hit) return;
+    onRecipeChange(applyPresetToRecipe(recipe, hit));
+    setSelectedPresetId(id);
+  };
+
+  const handleDeletePreset = (id: string) => {
+    const next = recipePresets.filter(p => p.id !== id);
+    setRecipePresets(next);
+    saveRecipePresets(next);
+    if (selectedPresetId === id) setSelectedPresetId(next[0]?.id ?? '');
+  };
+
+  const handleExportPresetsJson = () => {
+    const blob = new Blob([JSON.stringify(recipePresets, null, 2)], { type: 'application/json' });
+    triggerBlobDownload(blob, 'otonashi-easy-presets.json');
+  };
+
+  const handleImportPresetsJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed)) return;
+      const valid = parsed.filter(
+        (p): p is EasyRecipePreset =>
+          Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.name === 'string' && p.settings && typeof p.settings === 'object'),
+      );
+      if (valid.length === 0) return;
+      const merged = [...valid, ...recipePresets.filter(old => !valid.some(v => v.id === old.id))];
+      setRecipePresets(merged);
+      saveRecipePresets(merged);
+      setSelectedPresetId(valid[0].id);
+    } catch { /* ignore invalid JSON */ }
   };
 
   const onDrop = async (e: React.DragEvent) => {
@@ -1714,14 +1907,26 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </div>
           <p className="mt-1 text-xs font-bold text-slate-500">{text.subtitle}</p>
         </div>
-        <button
-          data-testid="easy-export"
-          onClick={handleExport}
-          disabled={!prepared || exporting}
-          className="flex items-center gap-2 rounded-xl bg-slate-800 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
-        >
-          {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${exportProgress[0]}/${exportProgress[1]}` : text.exporting) : text.export}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-testid="easy-export-preview"
+            onClick={() => void openExportPreview()}
+            disabled={!prepared || exporting}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-black text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-40"
+          >
+            <Eye size={15} />
+            {text.exportPreview}
+          </button>
+          <button
+            data-testid="easy-export"
+            onClick={handleExport}
+            disabled={!prepared || exporting}
+            className="flex items-center gap-2 rounded-xl bg-slate-800 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
+          >
+            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${exportProgress[0]}/${exportProgress[1]}` : text.exporting) : text.export}
+          </button>
+        </div>
       </div>
 
       {runtimeError && (
@@ -2174,6 +2379,18 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             ) : (
               <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, LINE_COUNT[format], ALIAS_COUNT[format])}</p>
             )}
+            <label className="block border-t border-slate-100 pt-2 space-y-0.5 text-[11px] font-bold text-slate-600">
+              <span className="flex items-center gap-2">
+                <input
+                  data-testid="easy-include-extras"
+                  type="checkbox"
+                  checked={Boolean(settings.includeExtras)}
+                  onChange={e => setSettings({ includeExtras: e.target.checked ? true : undefined })}
+                />
+                {text.includeExtras}
+              </span>
+              <span className="block pl-5 text-[10px] leading-snug text-slate-400">{text.includeExtrasHint}</span>
+            </label>
           </div>
 
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
@@ -2266,25 +2483,58 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
           ) : (
             <>
-              <div data-testid="easy-test-phrase" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-indigo-800">
-                    <Music size={14} className="shrink-0 text-indigo-500" />
-                    <span>{phraseSpec.title}</span>
-                    <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">{text.bankLanguages[bankLanguage]}</span>
+              <div data-testid="easy-test-phrase" className="mb-4 space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-indigo-800">
+                      <Music size={14} className="shrink-0 text-indigo-500" />
+                      <span>{phraseSpec.title}</span>
+                      <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">{text.bankLanguages[bankLanguage]}</span>
+                    </div>
+                    <p data-testid="easy-test-phrase-lyrics" className="mt-0.5 truncate text-[11px] font-bold text-slate-600">{phraseSpec.lyrics}</p>
                   </div>
-                  <p data-testid="easy-test-phrase-lyrics" className="mt-0.5 truncate text-[11px] font-bold text-slate-600">{phraseSpec.lyrics}</p>
+                  <button
+                    type="button"
+                    data-testid="easy-test-phrase-play"
+                    disabled={!prepared}
+                    onClick={() => void playTestPhrase()}
+                    className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' || renderingPhrase ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+                  >
+                    {renderingPhrase ? <Loader2 size={14} className="animate-spin" /> : playing === 'test-phrase' ? <Square size={12} /> : <Play size={13} />}
+                    {renderingPhrase ? text.testPhraseRendering : playing === 'test-phrase' ? text.testPhraseStop : text.testPhraseButton}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  data-testid="easy-test-phrase-play"
-                  disabled={!prepared}
-                  onClick={() => void playTestPhrase()}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' || renderingPhrase ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
-                >
-                  {renderingPhrase ? <Loader2 size={14} className="animate-spin" /> : playing === 'test-phrase' ? <Square size={12} /> : <Play size={13} />}
-                  {renderingPhrase ? text.testPhraseRendering : playing === 'test-phrase' ? text.testPhraseStop : text.testPhraseButton}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 border-t border-indigo-200/60 pt-2">
+                  <select
+                    data-testid="easy-test-phrase-preset"
+                    value={phrasePresetId}
+                    onChange={e => setPhrasePresetId(e.target.value as TestPhrasePresetId)}
+                    className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-400"
+                  >
+                    {(['twinkle', 'consonants', 'vowels', 'custom'] as TestPhrasePresetId[]).map(id => (
+                      <option key={id} value={id}>{text.phrasePresets[id]}</option>
+                    ))}
+                  </select>
+                  {phrasePresetId === 'custom' && (
+                    <input
+                      data-testid="easy-test-phrase-custom"
+                      type="text"
+                      value={customLyrics}
+                      onChange={e => setCustomLyrics(e.target.value)}
+                      placeholder={text.customLyricsPlaceholder}
+                      className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-400"
+                    />
+                  )}
+                  <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-indigo-800">
+                    <input
+                      data-testid="easy-test-phrase-cpv"
+                      type="checkbox"
+                      checked={cpvPreviewStyle}
+                      onChange={e => setCpvPreviewStyle(e.target.checked)}
+                    />
+                    {text.cpvPreviewLabel}
+                  </label>
+                </div>
               </div>
               <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
               <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -2437,6 +2687,81 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 </React.Fragment>
                 );
               })}
+              {gridOpen && (
+                <div data-testid="easy-grid-extras" className="space-y-1.5 pt-3">
+                  <p className="pt-2 text-[11px] font-black text-slate-500">{text.extrasSectionLabel}</p>
+                  <div className="flex items-center gap-1.5">
+                    <span className="flex h-9 w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-1 text-[10px] font-black text-slate-500">
+                      {text.extrasBreathRow}
+                    </span>
+                    {(['br1', 'br2', 'vf'] as const).map(alias => {
+                      const key = `extra:${alias}`;
+                      const active = playing === key;
+                      return (
+                        <button
+                          key={alias}
+                          type="button"
+                          data-testid={`easy-extra-${alias}`}
+                          onClick={() => playExtraPart(alias)}
+                          disabled={!prepared}
+                          className={`flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${active ? 'border-indigo-400 bg-indigo-100 ring-2 ring-indigo-500' : 'border-slate-200 bg-white'}`}
+                        >
+                          {active ? <Square size={11} /> : <Play size={11} />}
+                          {text.extraLabels[alias]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-start gap-1.5">
+                    <span className="flex h-9 w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-1 text-[10px] font-black text-slate-500">
+                      {text.extrasVfRow}
+                    </span>
+                    <div className="grid flex-1 gap-1.5" style={{ gridTemplateColumns: bankLanguage === 'en' ? 'repeat(8, minmax(3.25rem, 1fr))' : `repeat(${extraEndingVowelKeys(bankLanguage).length}, minmax(2.75rem, 1fr))` }}>
+                      {extraEndingVowelKeys(bankLanguage).map(vk => {
+                        const alias = `vf ${vk}`;
+                        const key = `extra:${alias}`;
+                        const active = playing === key;
+                        return (
+                          <button
+                            key={alias}
+                            type="button"
+                            data-testid={`easy-extra-vf-${vk}`}
+                            onClick={() => playExtraPart(alias)}
+                            disabled={!prepared}
+                            className={`h-9 rounded-lg border font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${bankLanguage === 'en' ? 'text-xs' : 'text-xs'} ${active ? 'border-indigo-400 bg-indigo-100 ring-2 ring-indigo-500' : 'border-slate-200 bg-white'}`}
+                          >
+                            {alias}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-1.5">
+                    <span className="flex h-9 w-[4.75rem] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-1 text-[10px] font-black text-slate-500">
+                      {text.extrasEndingRow}
+                    </span>
+                    <div className="grid flex-1 gap-1.5" style={{ gridTemplateColumns: bankLanguage === 'en' ? 'repeat(8, minmax(3.25rem, 1fr))' : `repeat(${extraEndingVowelKeys(bankLanguage).length}, minmax(2.75rem, 1fr))` }}>
+                      {extraEndingVowelKeys(bankLanguage).map(vk => {
+                        const alias = `${vk} R`;
+                        const key = `extra:${alias}`;
+                        const active = playing === key;
+                        return (
+                          <button
+                            key={alias}
+                            type="button"
+                            data-testid={`easy-extra-end-${vk}`}
+                            onClick={() => playExtraPart(alias)}
+                            disabled={!prepared}
+                            className={`h-9 rounded-lg border font-black text-slate-800 transition-all hover:border-indigo-300 disabled:opacity-40 ${bankLanguage === 'en' ? 'text-xs' : 'text-sm'} ${active ? 'border-indigo-400 bg-indigo-100 ring-2 ring-indigo-500' : 'border-slate-200 bg-white'}`}
+                          >
+                            {alias}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
               </div>
             </>
           )}
@@ -2945,6 +3270,85 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               <p data-testid="easy-consonant-hint" className="text-[10px] font-bold leading-snug text-slate-400">{text.consonantHint(prepared ? consonantLoudnessMatchDb(prepared, settings, settings.level) : null)}</p>
             </div>
           </div>
+          <div data-testid="easy-recipe-presets" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[11px] font-black text-slate-500">
+                <Bookmark size={12} /> {text.recipePresetsTitle}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleExportPresetsJson}
+                  disabled={recipePresets.length === 0}
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  {text.exportPresets}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => presetFileInputRef.current?.click()}
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  {text.importPresets}
+                </button>
+                <input ref={presetFileInputRef} type="file" accept=".json,application/json" className="hidden" onChange={e => void handleImportPresetsJson(e)} />
+              </div>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                data-testid="easy-preset-name"
+                type="text"
+                value={newPresetName}
+                onChange={e => setNewPresetName(e.target.value)}
+                placeholder={text.presetNamePlaceholder}
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-sky-400 focus:bg-white"
+              />
+              <button
+                type="button"
+                data-testid="easy-preset-save"
+                onClick={handleSavePreset}
+                className="shrink-0 rounded-lg bg-slate-800 px-2.5 py-1 text-[10px] font-black text-white hover:bg-slate-900"
+              >
+                {text.savePreset}
+              </button>
+            </div>
+            {recipePresets.length === 0 ? (
+              <p className="text-[10px] font-bold text-slate-400">{text.noPresets}</p>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <select
+                  data-testid="easy-preset-select"
+                  value={selectedPresetId}
+                  onChange={e => setSelectedPresetId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-sky-400"
+                >
+                  <option value="">{text.applyPreset}...</option>
+                  {recipePresets.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  data-testid="easy-preset-apply"
+                  disabled={!selectedPresetId}
+                  onClick={() => handleApplyPreset(selectedPresetId)}
+                  className="shrink-0 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-black text-sky-700 hover:bg-sky-100 disabled:opacity-40"
+                >
+                  {text.applyPreset}
+                </button>
+                <button
+                  type="button"
+                  data-testid="easy-preset-delete"
+                  disabled={!selectedPresetId}
+                  onClick={() => handleDeletePreset(selectedPresetId)}
+                  aria-label={text.deletePreset}
+                  className="shrink-0 rounded-lg border border-slate-200 bg-white p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {importModalOpen && onRegisterAudioBuffers && (
@@ -3010,6 +3414,16 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       {qualityHelpOpen && (
         <EasyQualityHelpModal onClose={() => setQualityHelpOpen(false)} />
       )}
+      <ExportPreviewModal
+        isOpen={exportPreviewOpen}
+        onClose={() => setExportPreviewOpen(false)}
+        audioContext={audioContext}
+        entries={exportPreviewEntries}
+        loading={exportPreviewLoading}
+        error={exportPreviewError}
+        onFetchFile={fetchExportPreviewFile}
+        onDownloadZip={() => void handleExport()}
+      />
     </div>
   );
 };

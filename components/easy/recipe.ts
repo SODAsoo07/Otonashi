@@ -207,6 +207,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
     consonantSourceMode: rawSettings.consonantSourceMode === 'clip' || rawSettings.consonantSourceMode === 'texture' ? rawSettings.consonantSourceMode : undefined,
     rawVowelDirect: rawSettings.rawVowelDirect === true ? true : undefined,
     vowelMode: rawSettings.vowelMode === 'stretch' || rawSettings.vowelMode === 'loop' ? rawSettings.vowelMode : undefined,
+    includeExtras: rawSettings.includeExtras === true ? true : undefined,
     overrides: { ...rawOverrides },
   };
   return {

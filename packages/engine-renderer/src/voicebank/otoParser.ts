@@ -155,13 +155,16 @@ export function detectVoicebankLanguage(entries: ParsedOtoEntry[]): VoicebankLan
         || (ARPA_CONS_SET.has(t0) && ARPA_VOWEL_SET.has(t1))) {
         en += 2;
       }
-      if (/^(a|eo|o|u|eu|i|e)$/.test(t0) && /^(k|K|n|t|T|l|L|m|p|P|ng|g|gg|kk|d|dd|tt|b|bb|pp|s|ss|j|jj|ch|h)$/.test(t1)) {
+      if (/^(a|eo|o|u|eu|i|e)$/.test(t0) && /^(k|K|n|N|t|T|l|L|m|M|p|P|ng|NG|R)$/.test(t1)) {
         ko += 2;
+      }
+      if (t0 === '-' && /^(kk|tt|pp|jj|ss|eo|eu|yeo|wo|ui|yae)$/.test(t1)) {
+        ko += 3;
       }
     } else if (tokens.length === 1) {
       const t = tokens[0].toLowerCase();
       if (ARPA_VOWEL_SET.has(t) && t.length === 2) en += 2;
-      if (t === 'eo' || t === 'eu' || t === 'yeo' || t === 'weo' || t === 'eui' || t.startsWith('gg') || t.startsWith('dd') || t.startsWith('bb') || t.startsWith('jj')) {
+      if (t === 'eo' || t === 'eu' || t === 'yeo' || t === 'weo' || t === 'eui' || t === 'ui' || t === 'yae' || t.startsWith('gg') || t.startsWith('dd') || t.startsWith('bb') || t.startsWith('jj')) {
         ko += 3;
       } else if (JAPANESE_TANDOKU.some(x => x.roman === t)) {
         ja += 1;

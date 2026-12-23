@@ -91,6 +91,6 @@ export const KOREAN_CODAS: Record<string, ConsonantSpec> = {
     { kind: 'voicing', durationMs: 90, levelDb: -2.5, formants: [250, 1200, 2400], toVowel: false, nasal: true, dip: false },
   ] },
   'ㄹ': { id: 'ㄹ', family: 'sonorant', segments: [
-    { kind: 'voicing', durationMs: 90, levelDb: -3, formants: [350, 1200, 2700], toVowel: false, nasal: false, dip: false },
+    { kind: 'voicing', durationMs: 90, levelDb: 0, formants: [350, 1200, 2700], toVowel: false, nasal: false, dip: false },
   ] },
 };

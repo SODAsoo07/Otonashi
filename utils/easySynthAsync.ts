@@ -16,7 +16,7 @@ import {
 import type { TandokuEntry } from '../packages/engine-renderer/src/voicebank/japanese';
 import type { EasyFormatId, VoicebankLanguageId } from '../packages/engine-renderer/src/voicebank/languageAdapter';
 import type { ExtraConsonantSources, ExtraVowelSources } from '../packages/engine-renderer/src/voicebank/sourceManager';
-import { renderTestPhrase, type RenderedTestPhrase } from '../packages/engine-renderer/src/voicebank/testPhrase';
+import { renderTestPhrase, type RenderedTestPhrase, type TestPhraseOptions } from '../packages/engine-renderer/src/voicebank/testPhrase';
 import { gainForPeak, peakOf, UTAU_SAMPLE_RATE } from '../packages/engine-renderer/src/utauPcm';
 import {
   extractVoicebankSources,
@@ -286,8 +286,64 @@ export class EasySynthClient {
     }
   }
 
+  /** Lists file paths and byte sizes of a cached build without transferring audio buffers. */
+  async listExportFiles(
+    buildId: number,
+    options: {
+      signal?: { cancelled: boolean };
+      onProgress?: (done: number, total: number) => void;
+    } = {},
+  ): Promise<Array<{ path: string; sizeBytes: number; kind: 'wav' | 'frq' | 'meta' }> | null> {
+    const worker = this.ensureBankWorker();
+    if (!worker) {
+      const build = this.fallbackBuilds.get(buildId);
+      if (!build) return null;
+      const files = await build.files({ signal: options.signal, onProgress: options.onProgress });
+      if (!files || options.signal?.cancelled) return null;
+      return files.map(f => ({
+        path: f.path,
+        sizeBytes: f.bytes.byteLength,
+        kind: (f.path.toLowerCase().endsWith('.wav') ? 'wav' : f.path.toLowerCase().endsWith('.frq') ? 'frq' : 'meta') as 'wav' | 'frq' | 'meta',
+      }));
+    }
+    const jobId = this.nextJobId++;
+    const res = await this.runBankJob<Extract<EasyWorkerResponse, { type: 'fileList' }>>(
+      worker,
+      { type: 'listExportFiles', jobId, buildId },
+      options.onProgress,
+      options.signal,
+    );
+    if (!res || options.signal?.cancelled) return null;
+    return res.entries;
+  }
+
+  /** Fetches a single file's bytes from a cached build for auditioning or individual download. */
+  async getExportFile(
+    buildId: number,
+    path: string,
+    signal?: { cancelled: boolean },
+  ): Promise<VoicebankFile | null> {
+    const worker = this.ensureBankWorker();
+    if (!worker) {
+      const build = this.fallbackBuilds.get(buildId);
+      if (!build) return null;
+      const files = await build.files({ signal });
+      if (!files || signal?.cancelled) return null;
+      return files.find(f => f.path === path) ?? null;
+    }
+    const jobId = this.nextJobId++;
+    const res = await this.runBankJob<Extract<EasyWorkerResponse, { type: 'singleFile' }>>(
+      worker,
+      { type: 'getExportFile', jobId, buildId, path },
+      undefined,
+      signal,
+    );
+    if (!res || signal?.cancelled) return null;
+    return { path: res.path, bytes: new Uint8Array(res.buffer) };
+  }
+
   /**
-   * Renders the Twinkle Twinkle Little Star test phrase in its own dedicated worker lane
+   * Renders the Twinkle Twinkle Little Star (or custom/preset) test phrase in its own dedicated worker lane
    * so it starts immediately even while a whole-bank check is running in the background.
    */
   async renderTestPhrase(
@@ -295,10 +351,11 @@ export class EasySynthClient {
     settings: TandokuSettings,
     language: VoicebankLanguageId,
     baked?: Record<string, BakedEntry>,
+    options?: TestPhraseOptions,
   ): Promise<RenderedTestPhrase | null> {
     this.cancelTestPhrase();
     if (typeof Worker === 'undefined') {
-      return renderTestPhrase(prepared, settings, language, baked);
+      return renderTestPhrase(prepared, settings, language, baked, options);
     }
 
     return new Promise<RenderedTestPhrase | null>((resolve, reject) => {
@@ -306,7 +363,7 @@ export class EasySynthClient {
       try {
         worker = new Worker(new URL('./easySynthWorker.ts', import.meta.url), { type: 'module' });
       } catch {
-        resolve(renderTestPhrase(prepared, settings, language, baked));
+        resolve(renderTestPhrase(prepared, settings, language, baked, options));
         return;
       }
       this.phraseWorker = worker;
@@ -351,6 +408,7 @@ export class EasySynthClient {
         settings,
         language,
         baked,
+        options,
       } satisfies EasyWorkerRequest);
     });
   }

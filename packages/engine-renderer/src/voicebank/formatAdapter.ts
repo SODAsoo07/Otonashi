@@ -10,12 +10,14 @@ import {
 import type { VoicebankCheck } from './check.js';
 import { buildCvvcVoicebankAsync, cvvcReclist, cvvcRequiredAliases } from './cvvc.js';
 import { buildEnglishCpvVoicebankAsync, englishCpvRequiredAliases } from './englishCpv.js';
+import { appendExtraPartsToFiles, buildExtraParts } from './extras.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { KOREAN_CODA_LIST, KOREAN_TANDOKU } from './korean.js';
 import { buildKoreanCpvVoicebankAsync, koreanCpvRequiredAliases } from './koreanCpv.js';
 import { buildKoreanCvvcVoicebankAsync, koreanCvvcReclist } from './koreanCvvc.js';
 import { buildKoreanVcvVoicebankAsync, koreanVcvReclist, koreanVcvRequiredAliases } from './koreanVcv.js';
 import type { EasyFormatId, VoicebankLanguageId } from './languageAdapter.js';
+import { decodeOtoText, parseOtoIni } from './otoParser.js';
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from './vcv.js';
 
 /** A recording line exposed uniformly to the UI for auditioning, issue inspection, and per-line reroll. */
@@ -180,5 +182,27 @@ export function getFormatAdapter(id: EasyFormatId): VoicebankFormatAdapter {
 }
 
 export async function buildVoicebankUnifiedAsync(params: UnifiedBuildParams): Promise<UnifiedVoicebankBuild | null> {
-  return getFormatAdapter(params.format).buildAsync(params);
+  const built = await getFormatAdapter(params.format).buildAsync(params);
+  if (!built || !params.settings.includeExtras) return built;
+  const origFiles = built.files;
+  let cached: VoicebankFile[] | null = null;
+  return {
+    ...built,
+    files: async options => {
+      if (cached) return cached;
+      const base = await origFiles(options);
+      if (!base) return null;
+      const otoFile = base.find(f => f.path === 'oto.ini');
+      const existingAliases = new Set<string>();
+      if (otoFile) {
+        const encoding = params.language === 'ja' ? 'shift_jis' : 'utf-8';
+        for (const e of parseOtoIni(decodeOtoText(otoFile.bytes, encoding))) {
+          existingAliases.add(e.alias);
+        }
+      }
+      const extras = buildExtraParts(params.prepared, params.settings, params.language, existingAliases, built.gain);
+      cached = appendExtraPartsToFiles(base, extras, params.settings);
+      return cached;
+    },
+  };
 }

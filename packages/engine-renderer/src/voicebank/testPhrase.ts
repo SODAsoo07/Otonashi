@@ -42,6 +42,15 @@ export interface TestPhraseSpec {
   notes: TestPhraseNote[];
 }
 
+export type TestPhrasePresetId = 'twinkle' | 'consonants' | 'vowels' | 'custom';
+
+export interface TestPhraseOptions {
+  presetId?: TestPhrasePresetId;
+  customLyrics?: string;
+  /** Inserts a brief consonant-vowel gap and disables portamento to audition C+V's choppy feel. */
+  cpvStyle?: boolean;
+}
+
 export interface RenderedTestPhrase {
   samples: Float32Array;
   sampleRate: number;
@@ -303,8 +312,182 @@ function synthesizeUtauVowelSource(
   };
 }
 
+const SCALE_MELODY = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 7, 4, 0];
+
+const KO_ONSET_JAMO = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+const KO_MEDIAL_ROMAN = ['a', 'e', 'ya', 'ye', 'eo', 'e', 'yeo', 'ye', 'o', 'wa', 'we', 'we', 'yo', 'u', 'weo', 'we', 'wi', 'yu', 'eu', 'eui', 'i'];
+const KO_FINAL_MAP: Array<string | null> = [
+  null, 'ㄱ', 'ㄱ', 'ㄱ', 'ㄴ', 'ㄴ', 'ㄴ', 'ㄷ', 'ㄹ', 'ㄱ', 'ㅁ', 'ㄹ', 'ㄹ', 'ㄹ', 'ㅂ', 'ㄹ',
+  'ㅁ', 'ㅂ', 'ㅂ', 'ㄷ', 'ㄷ', 'ㅇ', 'ㄷ', 'ㄷ', 'ㄱ', 'ㄷ', 'ㅂ', 'ㄷ',
+];
+
+function katakanaToHiragana(text: string): string {
+  return text.replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+
+function parseEnglishWordToSyllables(word: string): Array<{ onsets: EnglishConsonant[]; vowel: EnglishVowel; codas: EnglishConsonant[] }> {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return [];
+  // Simple digraph-aware grapheme-to-ARPAbet fallback for custom test lyrics preview.
+  const vowelMap: Record<string, EnglishVowel> = {
+    ee: 'iy', ea: 'iy', oo: 'uw', ai: 'ey', ay: 'ey', oa: 'ow', ow: 'ow', ou: 'aw', oy: 'oy', oi: 'oy', er: 'er', ar: 'aa', or: 'ao',
+    a: 'ae', e: 'eh', i: 'ih', o: 'aa', u: 'ah', y: 'iy',
+  };
+  const consMap: Record<string, EnglishConsonant> = {
+    ch: 'ch', sh: 'sh', th: 'th', ng: 'ng', ph: 'f', ck: 'k',
+    b: 'b', c: 'k', d: 'd', f: 'f', g: 'g', h: 'hh', j: 'jh', k: 'k', l: 'l', m: 'm', n: 'n',
+    p: 'p', q: 'k', r: 'r', s: 's', t: 't', v: 'v', w: 'w', x: 'k', y: 'y', z: 'z',
+  };
+  const tokens: Array<{ kind: 'v'; id: EnglishVowel } | { kind: 'c'; id: EnglishConsonant }> = [];
+  let i = 0;
+  while (i < clean.length) {
+    const two = clean.slice(i, i + 2);
+    if (vowelMap[two]) { tokens.push({ kind: 'v', id: vowelMap[two] }); i += 2; continue; }
+    if (consMap[two]) { tokens.push({ kind: 'c', id: consMap[two] }); i += 2; continue; }
+    const one = clean[i];
+    if (vowelMap[one]) { tokens.push({ kind: 'v', id: vowelMap[one] }); i += 1; continue; }
+    if (consMap[one]) { tokens.push({ kind: 'c', id: consMap[one] }); i += 1; continue; }
+    i += 1;
+  }
+  const syls: Array<{ onsets: EnglishConsonant[]; vowel: EnglishVowel; codas: EnglishConsonant[] }> = [];
+  let pendingC: EnglishConsonant[] = [];
+  for (const t of tokens) {
+    if (t.kind === 'c') {
+      pendingC.push(t.id);
+    } else {
+      if (syls.length > 0 && pendingC.length > 1) {
+        syls[syls.length - 1].codas.push(pendingC.shift()!);
+      }
+      syls.push({ onsets: pendingC, vowel: t.id, codas: [] });
+      pendingC = [];
+    }
+  }
+  if (syls.length > 0 && pendingC.length > 0) {
+    syls[syls.length - 1].codas.push(...pendingC);
+  } else if (syls.length === 0 && pendingC.length > 0) {
+    syls.push({ onsets: pendingC, vowel: 'ah', codas: [] });
+  }
+  return syls;
+}
+
+/** Builds a short custom singing phrase from Hangul, Kana, or English words/ARPAbet tokens. */
+export function buildCustomTestPhrase(
+  language: VoicebankLanguageId,
+  rawLyrics: string,
+  settings: TandokuSettings,
+): TestPhraseSpec {
+  const text = rawLyrics.trim();
+  if (!text) return twinkleTestPhrase(language, settings);
+  const notes: TestPhraseNote[] = [];
+  let idx = 0;
+  const nextSemi = () => SCALE_MELODY[idx++ % SCALE_MELODY.length];
+
+  if (language === 'ko') {
+    for (const ch of text) {
+      if (notes.length >= 24) break;
+      const code = ch.charCodeAt(0);
+      if (code >= 0xac00 && code <= 0xd7a3) {
+        const u = code - 0xac00;
+        const onset = KO_ONSET_JAMO[Math.floor(u / (21 * 28))];
+        const vowel = KO_MEDIAL_ROMAN[Math.floor((u % (21 * 28)) / 28)];
+        const coda = KO_FINAL_MAP[u % 28];
+        notes.push(koNote(ch, nextSemi(), 1, onset === 'ㅇ' ? null : onset, vowel, coda, settings));
+      }
+    }
+  } else if (language === 'ja') {
+    const hira = katakanaToHiragana(text).replace(/\s+/g, '');
+    const byAlias = new Map(JAPANESE_TANDOKU.map(e => [e.alias, e]));
+    let i = 0;
+    while (i < hira.length && notes.length < 24) {
+      const two = hira.slice(i, i + 2);
+      const hit2 = byAlias.get(two);
+      const hit1 = byAlias.get(hira[i]);
+      const e = hit2 ?? hit1;
+      if (e) {
+        notes.push(jaNote(e.alias, nextSemi(), 1, e.consonant, e.vowel ?? 'a', settings));
+        i += hit2 ? 2 : 1;
+      } else {
+        i += 1;
+      }
+    }
+  } else {
+    const words = text.split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      if (notes.length >= 24) break;
+      // Direct ARPAbet vowel token support (e.g. "k aa t")
+      const lower = w.toLowerCase();
+      if (lower in ENGLISH_VOWELS) {
+        notes.push(enNote(lower, nextSemi(), 1, [], lower as EnglishVowel, [], settings));
+        continue;
+      }
+      const syls = parseEnglishWordToSyllables(w);
+      for (const s of syls) {
+        if (notes.length >= 24) break;
+        const safeOnsets = s.onsets.filter(c => ENGLISH_CONSONANTS[c]?.onset).slice(0, 2);
+        const safeCodas = s.codas.filter(c => ENGLISH_CONSONANTS[c]?.coda).slice(0, 2);
+        notes.push(enNote(w, nextSemi(), 1, safeOnsets, s.vowel, safeCodas, settings));
+      }
+    }
+  }
+
+  if (notes.length === 0) return twinkleTestPhrase(language, settings);
+  return {
+    language,
+    title: 'Custom',
+    lyrics: text.slice(0, 60),
+    bpm: Math.round(60000 / BEAT_MS),
+    notes,
+  };
+}
+
+/** Returns the selected test phrase specification (`twinkle`, `consonants`, `vowels`, or `custom`). */
+export function selectTestPhrase(
+  language: VoicebankLanguageId,
+  settings: TandokuSettings,
+  options: TestPhraseOptions = {},
+): TestPhraseSpec {
+  const id = options.presetId ?? 'twinkle';
+  if (id === 'custom' && options.customLyrics?.trim()) {
+    return buildCustomTestPhrase(language, options.customLyrics, settings);
+  }
+  if (id === 'consonants') {
+    const lyrics = language === 'ko'
+      ? '까타파 학교 맑은 꽃잎'
+      : language === 'ja'
+        ? 'かさたなはまやらわ'
+        : 'cat stop sing think judge';
+    return buildCustomTestPhrase(language, lyrics, settings);
+  }
+  if (id === 'vowels') {
+    const lyrics = language === 'ko'
+      ? '아야어여오요우유으이'
+      : language === 'ja'
+        ? 'あいうえお'
+        : 'aa ae eh iy uw er ay ow';
+    return buildCustomTestPhrase(language, lyrics, settings);
+  }
+  return twinkleTestPhrase(language, settings);
+}
+
+/** Applies C+V choppy rendering style: inserts a 28 ms gap between consonant and vowel segments. */
+function toCpvPhonemes(phonemes: Phoneme[]): Phoneme[] {
+  const out: Phoneme[] = [];
+  for (let i = 0; i < phonemes.length; i++) {
+    const cur = phonemes[i];
+    const next = phonemes[i + 1];
+    out.push(cur);
+    if (
+      (cur.kind === 'consonant' && next?.kind === 'vowel')
+      || (cur.kind === 'vowel' && next?.kind === 'consonant')
+    ) {
+      out.push({ kind: 'rest', ms: 28 });
+    }
+  }
+  return out;
+}
+
 /**
- * Renders the Twinkle Twinkle Little Star singing test phrase in the requested language,
+ * Renders the Twinkle Twinkle Little Star (or custom/preset) singing test phrase in the requested language,
  * aligning each note's vowel onset to the beat and keeping formants & unvoiced consonants natural.
  */
 export function renderTestPhrase(
@@ -312,9 +495,11 @@ export function renderTestPhrase(
   settings: TandokuSettings,
   language: VoicebankLanguageId,
   baked?: Record<string, BakedEntry>,
+  options: TestPhraseOptions = {},
 ): RenderedTestPhrase {
   const sr = UTAU_SAMPLE_RATE;
-  const spec = twinkleTestPhrase(language, settings);
+  const spec = selectTestPhrase(language, settings, options);
+  const cpvStyle = Boolean(options.cpvStyle);
 
   // Cache TD-PSOLA synthesized vowel sources per (PreparedVowelSource, semitones, prevSemitones, durationBucket).
   const shiftCache = new Map<PreparedVowelSource, Map<string, PreparedVowelSource>>();
@@ -355,7 +540,8 @@ export function renderTestPhrase(
   spec.notes.forEach((note, idx) => {
     const noteSemitones = note.semitones + MELODY_CENTER_OFFSET;
     // Natural UTAU portamento connects adjacent notes within each half-phrase (skip across the mid-phrase breath at beat 7->8).
-    const isPhraseBreak = idx === 0 || idx === 7;
+    // In C+V choppy preview mode, disable portamento so each syllable plays cleanly separated.
+    const isPhraseBreak = cpvStyle || idx === 0 || idx === 7;
     const prevSemitones = isPhraseBreak ? null : (spec.notes[idx - 1].semitones + MELODY_CENTER_OFFSET);
     const noteDurMs = note.beats * BEAT_MS;
     // Only synthesize the specific vowel source(s) actually sung by this note.
@@ -403,7 +589,7 @@ export function renderTestPhrase(
       ? getShifted(prepared.vowelSource, noteSemitones, prevSemitones, noteDurMs)
       : firstDedicated;
 
-    const r = renderPhonemeSequence(note.phonemes, {
+    const r = renderPhonemeSequence(cpvStyle ? toCpvPhonemes(note.phonemes) : note.phonemes, {
       vowelSource: baseSrc,
       vowelSources,
       vowelMaterialNoises: materialNoises,
