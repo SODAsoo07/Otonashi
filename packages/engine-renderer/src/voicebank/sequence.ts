@@ -8,7 +8,7 @@ import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
 import type { KoreanVowel } from './korean.js';
-import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, SINGLE_PATH_RICHNESS, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, SINGLE_PATH_RICHNESS, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode, type VowelToneOptions } from './vowel.js';
 
 /**
  * Phoneme-sequence renderer (M2): one recording-list line in, continuous audio and phoneme
@@ -87,6 +87,8 @@ export interface SequenceContext {
   vowelTiltDb?: number;
   /** Airy breath noise mix (0..1) for falsetto / soft voice colors. */
   vowelBreathiness?: number;
+  /** Extended voice-color shaping options (nasality, presence, HPF/LPF, H1 boost, drive, breath shape). */
+  vowelTone?: VowelToneOptions;
   /** When true, vowel loops start at sample 0 instead of a seed offset (used for time-aligned TD-PSOLA portamento). */
   fixedLoopStart?: boolean;
   /** Vowel reference loudness (dBFS); consonant presets are relative to it. */
@@ -467,6 +469,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       rawDirect: ctx.rawVowelDirect,
       tiltDb: ctx.vowelTiltDb,
       breathiness: ctx.vowelBreathiness,
+      tone: ctx.vowelTone,
       vvHeadMs: directVvIn ? VV_GLIDE_MS : undefined,
       locusF2: locus ? locus.f2 * fs : undefined,
       locusF3: locus?.f3 ? locus.f3 * fs : undefined,

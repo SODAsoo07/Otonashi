@@ -110,6 +110,75 @@ check(
   `breath concentrates on onset/release over steady middle (onset=${onsetBreathRms.toFixed(5)} mid=${midBreathRms.toFixed(5)} rel=${releaseBreathRms.toFixed(5)})`,
 );
 
+// Verify A(1-5) extended DSP effects measurably alter spectrum/energy.
+const nasalSpec = spectrumFeatures(sliceSteady(renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { nasality: 0.8 }, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(nasalSpec.bandsDb[2] < modalSpec.bandsDb[2] - 1.5, `nasality carves ~1 kHz anti-formant notch (${nasalSpec.bandsDb[2].toFixed(1)} < ${modalSpec.bandsDb[2].toFixed(1)} dB)`);
+
+const presenceSpec = spectrumFeatures(sliceSteady(renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { presenceDb: 5 }, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(presenceSpec.bandsDb[5] > modalSpec.bandsDb[5] + 2, `presenceDb lifts 3-4 kHz singer formant band (${presenceSpec.bandsDb[5].toFixed(1)} > ${modalSpec.bandsDb[5].toFixed(1)} dB)`);
+
+const lpfSpec = spectrumFeatures(sliceSteady(renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { lpfEnabled: true }, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(lpfSpec.centroidHz < modalSpec.centroidHz, `LPF checkbox softens spectral centroid (${lpfSpec.centroidHz.toFixed(0)} < ${modalSpec.centroidHz.toFixed(0)} Hz)`);
+
+const h1Spec = spectrumFeatures(sliceSteady(renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { h1BoostDb: 6 }, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(h1Spec.bandsDb[0] > modalSpec.bandsDb[0] + 0.5, `independent H1 boost strengthens low fundamental band (${h1Spec.bandsDb[0].toFixed(1)} > ${modalSpec.bandsDb[0].toFixed(1)} dB)`);
+
+const driveOut = renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { drive: 0.7 }, withAttack: false, loopOffset: 0, rmsDb: -18 });
+const modalOutRef = renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, withAttack: false, loopOffset: 0, rmsDb: -18 });
+let maxDriveDiff = 0;
+for (let i = 0; i < driveOut.length; i++) maxDriveDiff = Math.max(maxDriveDiff, Math.abs(driveOut[i] - modalOutRef[i]));
+check(maxDriveDiff > 0.01, `soft drive saturation modifies waveform cleanly (maxDiff=${maxDriveDiff.toFixed(3)})`);
+
+// Negative drive softens upper harmonics & spectral centroid.
+const negDriveSpec = spectrumFeatures(sliceSteady(renderVowel(vSrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, tone: { drive: -0.8 }, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(negDriveSpec.centroidHz < modalSpec.centroidHz - 80, `negative drive softens glottal edge (${negDriveSpec.centroidHz.toFixed(0)} < ${modalSpec.centroidHz.toFixed(0)} Hz)`);
+
+// Negative breathiness (comb de-breath) reduces uncorrelated >900 Hz noise on a noisy pitched source.
+const noisyPcm = new Float32Array(Math.round(sr * 0.7));
+let rng = 9;
+const nextRnd = () => ((rng = (rng * 16807) % 2147483647) / 2147483647) * 2 - 1;
+for (let i = 0; i < noisyPcm.length; i++) {
+  const t = i / sr;
+  let v = 0;
+  for (let h = 1; h <= 14; h++) v += Math.sin(2 * Math.PI * 261.63 * h * t) / Math.pow(h, 0.65);
+  noisyPcm[i] = v * 0.1 + nextRnd() * 0.04;
+}
+const noisySrc = prepareVowelSource(noisyPcm, analyzeSource(noisyPcm, sr), 261.63);
+const noisyBaseSpec = spectrumFeatures(sliceSteady(renderVowel(noisySrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, breathiness: 0, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+const debreathSpec = spectrumFeatures(sliceSteady(renderVowel(noisySrc, { durationMs: 400, formants: JAPANESE_VOWEL_FORMANTS.a, level: 3, breathiness: -0.9, withAttack: false, loopOffset: 0, rmsDb: -18 })), sr);
+check(debreathSpec.bandsDb[7] < noisyBaseSpec.bandsDb[7] - 1.5, `negative breathiness suppresses >900 Hz uncorrelated noise (${debreathSpec.bandsDb[7].toFixed(1)} < ${noisyBaseSpec.bandsDb[7].toFixed(1)} dB)`);
+
+// Verify negative values survive sanitization.
+const negSan = sanitizeTimbrePresets([{ id: 'clean-soft', name: 'CleanSoft', suffix: 'CleanSoft', overrides: { vowelBreathiness: -0.6, vowelDrive: -0.5 } }]);
+check(negSan.length === 1 && negSan[0].overrides.vowelBreathiness === -0.6 && negSan[0].overrides.vowelDrive === -0.5, 'sanitizeTimbrePresets preserves negative breathiness and drive');
+
+// Verify B(7-8) toggle preset mapping in applyTimbreToSettings.
+const presetToggle = applyTimbreToSettings(
+  { ...DEFAULT_TANDOKU_SETTINGS, vowelMs: 500, flattenPitch: true },
+  {
+    id: 't1',
+    name: 'Test',
+    suffix: 'Test',
+    overrides: {
+      transitionPreset: 'soft',
+      attackSoftness: 'soft',
+      vowelLengthPreset: 'long',
+      flattenPitch: false,
+      vowelHpfEnabled: true,
+      vowelLpfEnabled: true,
+    },
+  },
+);
+check(
+  presetToggle.transitionScale === 1.35
+    && presetToggle.vowelTone?.fadeInMs === 28
+    && presetToggle.vowelMs === 600
+    && presetToggle.flattenPitch === false
+    && presetToggle.vowelTone?.hpfEnabled === true
+    && presetToggle.vowelTone?.lpfEnabled === true,
+  'applyTimbreToSettings maps all B(7-8) toggles and HPF/LPF checkboxes',
+);
+
 console.log('4) TimbreSet config & subbanks YAML');
 const set = sanitizeTimbreSet({
   enabled: true,

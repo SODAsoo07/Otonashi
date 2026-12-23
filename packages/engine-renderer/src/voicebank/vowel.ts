@@ -435,6 +435,28 @@ export function vowelBody(source: PreparedVowelSource, length: number, mode: Vow
   return extendLoop(source.loop, length, sr, loopOffset);
 }
 
+/** Extended voice-color shaping applied post-formant in `renderVowel` (zero overhead when unset). */
+export interface VowelToneOptions {
+  /** Nasality (0..1): low nasal boost (~280 Hz) + ~1 kHz anti-formant notch + mild HF rolloff. */
+  nasality?: number;
+  /** Presence / singer's formant peaking EQ at ~3.1 kHz, dB (-6..+6). */
+  presenceDb?: number;
+  /** Fixed 140 Hz high-pass filter (removes chest rumble for falsetto/whisper). */
+  hpfEnabled?: boolean;
+  /** Fixed 4.8 kHz low-pass filter (softens upper edge for soft/dark). */
+  lpfEnabled?: boolean;
+  /** Independent H1 fundamental warmth low-shelf boost, dB (0..8). Overrides auto boost from `tiltDb` when set. */
+  h1BoostDb?: number;
+  /** Soft saturation / glottal density drive (-1..1): + adds tanh harmonic density, - relaxes/softens glottal edge. */
+  drive?: number;
+  /** Steady-middle breath multiplier (0.1..1.2, default 0.38). */
+  breathSustain?: number;
+  /** Onset/release breath peak multiplier (0.5..2.5, default 1.85). */
+  breathEdge?: number;
+  /** Optional vowel fade-in override in ms (e.g. crisp=2, normal=5, soft=28). */
+  fadeInMs?: number;
+}
+
 export interface VowelRenderOptions {
   durationMs: number;
   formants: VowelFormants;
@@ -491,8 +513,10 @@ export interface VowelRenderOptions {
   rawDirect?: boolean;
   /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz; negative softens upper harmonics (falsetto/soft). */
   tiltDb?: number;
-  /** Airy aspiration noise amount (0..1, bandpass 1.4..7.5 kHz) following the vowel envelope (falsetto breath). */
+  /** Airy aspiration noise amount (-1..1): + adds formant-filtered air, - suppresses existing breath/noise. */
   breathiness?: number;
+  /** Extended voice-color shaping (nasality, presence, HPF/LPF, H1 boost, drive, breath shaping). */
+  tone?: VowelToneOptions;
 }
 
 /**
@@ -895,38 +919,119 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     }
   }
 
-  // Optional glottal timbre shaping (falsetto / soft / power voice colors).
+  // Optional glottal timbre shaping (falsetto / soft / power / custom voice colors).
   // Runs after formant synthesis and before edge fades; zero overhead when unset.
+  const tone = o.tone;
   const tiltDb = o.tiltDb ?? 0;
+  const explicitH1 = tone?.h1BoostDb;
+  const h1Db = explicitH1 !== undefined
+    ? Math.max(0, Math.min(8, explicitH1))
+    : (tiltDb <= -3 ? Math.min(4.5, Math.abs(tiltDb) * 0.38) : 0);
+  const nasality = Math.max(0, Math.min(1, tone?.nasality ?? 0));
+  const presenceDb = Math.max(-6, Math.min(6, tone?.presenceDb ?? 0));
+  const drive = Math.max(-1, Math.min(1, tone?.drive ?? 0));
+  const posDrive = drive > 0 ? drive : 0;
+  const negDrive = drive < 0 ? -drive : 0;
+  const hpfOn = Boolean(tone?.hpfEnabled);
+  const lpfOn = Boolean(tone?.lpfEnabled);
+
+  const toneFilters: BiquadFilter[] = [];
   if (Math.abs(tiltDb) >= 0.1) {
-    const hs = new BiquadFilter(createBiquadCoefficients('highshelf', 1100, 0.5, sr, Math.max(-18, Math.min(12, tiltDb))));
-    // Negative tilt (falsetto/soft) also gets a gentle H1 fundamental warmth boost so the tone
-    // becomes hollow and flute-like instead of merely muffled.
-    const ls = tiltDb <= -3
-      ? new BiquadFilter(
-          createBiquadCoefficients(
-            'lowshelf',
-            Math.max(180, Math.min(720, (source.f0 || 261.63) * 1.15)),
-            0.55,
-            sr,
-            Math.min(4.5, Math.abs(tiltDb) * 0.38),
-          ),
-        )
-      : null;
-    const tilted = new Float32Array(length);
-    for (let i = 0; i < length; i++) {
-      let v = hs.process(out[i]);
-      if (ls) v = ls.process(v);
-      tilted[i] = v;
-    }
-    out = tilted;
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('highshelf', 1100, 0.5, sr, Math.max(-18, Math.min(12, tiltDb)))));
+  }
+  if (h1Db >= 0.1) {
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('lowshelf', Math.max(180, Math.min(720, (source.f0 || 261.63) * 1.15)), 0.55, sr, h1Db)));
+  }
+  if (Math.abs(presenceDb) >= 0.1) {
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('peaking', 3100, 1.2, sr, presenceDb)));
+  }
+  if (nasality >= 0.01) {
+    // Nasal resonance: gentle murmur lift (~280 Hz) + classic anti-formant notch (~1050 Hz) + slight upper softening.
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('peaking', 280, 1.1, sr, nasality * 4.5)));
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('peaking', 1050, 2.0, sr, -nasality * 7.0)));
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('highshelf', 2600, 0.6, sr, -nasality * 3.5)));
+  }
+  if (negDrive >= 0.01) {
+    // Negative drive: relax harsh glottal closure harmonics and soften sharp upper edges (no unstable atanh).
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('highshelf', 1250, 0.55, sr, -negDrive * 5.5)));
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('lowpass', Math.max(2600, 9500 - negDrive * 5500), 0.6, sr)));
+  }
+  if (hpfOn) {
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('highpass', 140, 0.707, sr)));
+  }
+  if (lpfOn) {
+    toneFilters.push(new BiquadFilter(createBiquadCoefficients('lowpass', Math.min(sr * 0.4, 4800), 0.707, sr)));
   }
 
-  const breathiness = Math.max(0, Math.min(1, o.breathiness ?? 0));
-  if (breathiness > 0.005) {
+  if (toneFilters.length > 0 || posDrive >= 0.01 || negDrive >= 0.01) {
+    const shaped = new Float32Array(length);
+    let inSq = 0;
+    let outSq = 0;
+    const driveGain = 1 + posDrive * 3.2;
+    const normTanh = Math.tanh(driveGain);
+    const softAtkSamples = negDrive >= 0.01 ? Math.min(Math.floor(length * 0.25), Math.round(0.035 * sr)) : 0;
+    for (let i = 0; i < length; i++) {
+      let v = out[i];
+      inSq += v * v;
+      for (let k = 0; k < toneFilters.length; k++) v = toneFilters[k].process(v);
+      if (posDrive >= 0.01 && normTanh > 1e-6) {
+        v = Math.tanh(v * driveGain) / normTanh;
+      } else if (softAtkSamples > 0 && i < softAtkSamples) {
+        const u = i / softAtkSamples;
+        const ease = 0.5 * (1 - Math.cos(Math.PI * u));
+        v *= 1 - negDrive * 0.45 * (1 - ease);
+      }
+      shaped[i] = v;
+      outSq += v * v;
+    }
+    if ((posDrive >= 0.01 || negDrive >= 0.01) && outSq > 1e-12 && inSq > 1e-12) {
+      const match = Math.min(2.5, Math.sqrt(inSq / outSq));
+      for (let i = 0; i < length; i++) shaped[i] *= match;
+    }
+    out = shaped;
+  }
+
+  const breathiness = Math.max(-1, Math.min(1, o.breathiness ?? 0));
+  if (breathiness < -0.005) {
+    // Negative breathiness (de-breath / clean): pitch-period symmetric comb averaging on the > 900 Hz band.
+    // Preserves periodic harmonics at ~0 dB while attenuating uncorrelated breath/aspiration noise.
+    const amount = -breathiness;
+    const f0 = Math.max(65, Math.min(1200, source.f0 || 261.63));
+    const period = sr / f0;
+    if (period >= 16 && length > period * 3) {
+      const hp = new BiquadFilter(createBiquadCoefficients('highpass', 900, 0.707, sr));
+      const lp = new BiquadFilter(createBiquadCoefficients('lowpass', 900, 0.707, sr));
+      const lowBand = new Float32Array(length);
+      const hiBand = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        lowBand[i] = lp.process(out[i]);
+        hiBand[i] = hp.process(out[i]);
+      }
+      const sampleAt = (buf: Float32Array, pos: number) => {
+        if (pos <= 0) return buf[0];
+        if (pos >= buf.length - 1) return buf[buf.length - 1];
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        return buf[idx] + (buf[idx + 1] - buf[idx]) * frac;
+      };
+      const cleaned = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        const avg = (
+          sampleAt(hiBand, i - 2 * period) * 0.15
+          + sampleAt(hiBand, i - period) * 0.25
+          + hiBand[i] * 0.2
+          + sampleAt(hiBand, i + period) * 0.25
+          + sampleAt(hiBand, i + 2 * period) * 0.15
+        );
+        const hiClean = hiBand[i] * (1 - amount) + avg * amount;
+        cleaned[i] = lowBand[i] + hiClean;
+      }
+      out = cleaned;
+    }
+  } else if (breathiness > 0.005) {
     // Formant-filtered vocal air (1) with attack/release-weighted envelope (3):
     // - Pink noise shaped by parallel F1/F2/F3 resonators of the active vowel so breath matches the mouth shape.
-    // - Steady body stays ultra-clean (~0.38x) while onset (75 ms) and release (90 ms) carry gentle airy breath.
+    // - Steady body and onset/release weights configurable via `tone.breathSustain` / `tone.breathEdge`.
     const bpHi = new BiquadFilter(createBiquadCoefficients('highpass', 450, 0.707, sr));
     const bpLo = new BiquadFilter(createBiquadCoefficients('lowpass', Math.min(sr * 0.4, 4600), 0.707, sr));
     const f = o.formants;
@@ -948,6 +1053,9 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const envK = Math.exp(-1 / (0.015 * sr));
     const oneMinusK = 1 - envK;
     let voiceSq = 0;
+    const sustainLevel = Math.max(0.1, Math.min(1.2, tone?.breathSustain ?? 0.38));
+    const edgePeak = Math.max(0.5, Math.min(2.5, tone?.breathEdge ?? 1.85));
+    const releasePeak = Math.max(sustainLevel, edgePeak * 0.84);
     const onsetSamples = Math.max(1, Math.min(Math.floor(length * 0.45), Math.round(0.075 * sr)));
     const releaseSamples = Math.max(1, Math.min(Math.floor(length * 0.45), Math.round(0.09 * sr)));
     const releaseStart = length - releaseSamples;
@@ -963,15 +1071,14 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
       const pink = bpLo.process(bpHi.process(p0 + p1 + p2 + white * 0.012));
       const formanted = brF1.process(pink) * 0.25 + brF2.process(pink) * 0.55 + brF3.process(pink) * 0.45;
 
-      // Attack/release-weighted shape: airy onset & exhale, quiet clean middle.
-      let shape = 0.38;
-      if (i < onsetSamples) {
+      let shape = sustainLevel;
+      if (i < onsetSamples && edgePeak > sustainLevel) {
         const u = i / onsetSamples;
-        shape = Math.max(shape, 0.38 + (1.85 - 0.38) * (1 - u) * (1 - u));
+        shape = Math.max(shape, sustainLevel + (edgePeak - sustainLevel) * (1 - u) * (1 - u));
       }
-      if (i >= releaseStart) {
+      if (i >= releaseStart && releasePeak > sustainLevel) {
         const u = (i - releaseStart) / releaseSamples;
-        shape = Math.max(shape, 0.38 + (1.55 - 0.38) * u * u);
+        shape = Math.max(shape, sustainLevel + (releasePeak - sustainLevel) * u * u);
       }
 
       const b = formanted * env * shape;
@@ -981,7 +1088,6 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
     const voiceRms = Math.sqrt(voiceSq / length);
     const breathRms = Math.sqrt(breathSq / length);
     if (voiceRms > 1e-7 && breathRms > 1e-9) {
-      // At breathiness=0.28 (falsetto), steady middle sits around ~-35 dB while onset/release blooms gently to ~-22 dB.
       const airScale = (breathiness * 0.14 * voiceRms) / breathRms;
       const mixed = out.slice();
       for (let i = 0; i < length; i++) mixed[i] += rawBreath[i] * airScale;
@@ -990,7 +1096,8 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
   }
 
   // Edges: smooth raised-cosine fade-in (unless the source attack is used) and fade-out.
-  const fadeIn = o.withAttack ? 0 : Math.min(Math.floor(length / 2), Math.round(sr * (o.fadeInMs ?? 5) / 1000));
+  const fadeInMs = o.fadeInMs ?? tone?.fadeInMs ?? 5;
+  const fadeIn = o.withAttack ? 0 : Math.min(Math.floor(length / 2), Math.round((sr * fadeInMs) / 1000));
   const fadeOut = Math.min(Math.round(sr * (o.fadeOutMs ?? 30) / 1000), Math.floor(length / 2));
   for (let i = 0; i < fadeIn; i++) out[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeIn));
   for (let i = 0; i < fadeOut; i++) out[length - 1 - i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeOut));

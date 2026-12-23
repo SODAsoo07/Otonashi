@@ -28,7 +28,7 @@ import {
 import type { CellTract } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
 import type { JapaneseVowel } from '../consonant/vowels.js';
-import { renderVowel, type PreparedVowelSource, type VowelMode } from './vowel.js';
+import { renderVowel, type PreparedVowelSource, type VowelMode, type VowelToneOptions } from './vowel.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
 
 /**
@@ -209,6 +209,10 @@ export interface TandokuSettings {
   vowelTiltDb?: number;
   /** Airy aspiration noise mix (0..1, 1.4..7.5 kHz bandpass) following the vowel envelope. */
   vowelBreathiness?: number;
+  /** Extended voice-color shaping options (nasality, presence, HPF/LPF, H1 boost, drive, breath shape). */
+  vowelTone?: VowelToneOptions;
+  /** Optional bank-wide CV/VC transition scale override from timbre presets. */
+  transitionScale?: number;
   /** Per recording line (CVVC / VCV) seed, set by "re-roll this line"; missing = derived from `seed`. */
   lineSeeds?: Record<string, number>;
   /**
@@ -387,6 +391,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     rawVowelDirect: settings.rawVowelDirect,
     vowelTiltDb: settings.vowelTiltDb,
     vowelBreathiness: settings.vowelBreathiness,
+    vowelTone: settings.vowelTone,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
@@ -396,7 +401,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     consonantLevelDb: consonantLevelDb(prepared, settings, o.level ?? settings.level, vowelKey),
     consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, o.level ?? settings.level),
     seed,
-    transitionScale: o.transitionScale,
+    transitionScale: o.transitionScale ?? settings.transitionScale,
   });
   return { entry, samples: r.samples, phonemes: r.phonemes };
 }

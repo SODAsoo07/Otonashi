@@ -1,4 +1,27 @@
 import type { TandokuSettings } from './build.js';
+import type { VowelToneOptions } from './vowel.js';
+
+export type TransitionPresetId = 'sharp' | 'normal' | 'soft';
+export type AttackSoftnessId = 'crisp' | 'normal' | 'soft';
+export type VowelLengthPresetId = 'short' | 'normal' | 'long';
+
+const TRANSITION_SCALE_BY_PRESET: Record<TransitionPresetId, number> = {
+  sharp: 0.75,
+  normal: 1.0,
+  soft: 1.35,
+};
+
+const ATTACK_FADE_MS_BY_PRESET: Record<AttackSoftnessId, number> = {
+  crisp: 2,
+  normal: 5,
+  soft: 28,
+};
+
+const VOWEL_LEN_MULT_BY_PRESET: Record<VowelLengthPresetId, number> = {
+  short: 0.85,
+  normal: 1.0,
+  long: 1.2,
+};
 
 /** Partial synthesis parameter overrides that define one voice color / timbre preset. */
 export interface TimbreOverrides {
@@ -18,8 +41,32 @@ export interface TimbreOverrides {
   rawVowelDirect?: boolean;
   /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz (negative = H1-dominant falsetto/soft). */
   vowelTiltDb?: number;
-  /** Airy aspiration noise mix (0..1, bandpass 1.4..7.5 kHz) for falsetto/soft voice colors. */
+  /** Airy aspiration noise mix (-1..1): + adds formant-filtered air, - suppresses existing breath/noise. */
   vowelBreathiness?: number;
+  /** A-1: Nasality (0..1). */
+  vowelNasality?: number;
+  /** A-2: Presence / singer's formant EQ at ~3.1 kHz (-6..+6 dB). */
+  vowelPresenceDb?: number;
+  /** A-3a: Fixed 140 Hz high-pass filter checkbox. */
+  vowelHpfEnabled?: boolean;
+  /** A-3b: Fixed 4.8 kHz low-pass filter checkbox. */
+  vowelLpfEnabled?: boolean;
+  /** A-4: Independent H1 fundamental warmth boost (0..8 dB). */
+  vowelH1BoostDb?: number;
+  /** A-5: Soft saturation / glottal density drive (-1..1): + adds tanh density, - relaxes/softens edge. */
+  vowelDrive?: number;
+  /** B-6a: Steady-middle breath multiplier (0.1..1.2, default 0.38). */
+  vowelBreathSustain?: number;
+  /** B-6b: Onset/release breath peak multiplier (0.5..2.5, default 1.85). */
+  vowelBreathEdge?: number;
+  /** B-7a: Consonant transition speed preset toggle. */
+  transitionPreset?: TransitionPresetId;
+  /** B-7b: Vowel attack softness preset toggle. */
+  attackSoftness?: AttackSoftnessId;
+  /** B-8a: Vowel duration preset toggle. */
+  vowelLengthPreset?: VowelLengthPresetId;
+  /** B-8b: Pitch flattening toggle (false preserves natural micro-vibrato). */
+  flattenPitch?: boolean;
 }
 
 /** One built-in or user-defined timbre / voice color variation preset. */
@@ -64,6 +111,11 @@ export const BUILT_IN_TIMBRE_PRESETS: ReadonlyArray<TimbrePreset> = [
       rawVowelDirect: false,
       vowelTiltDb: 2.5,
       vowelBreathiness: 0,
+      vowelPresenceDb: 3.0,
+      vowelDrive: 0.22,
+      transitionPreset: 'sharp',
+      attackSoftness: 'crisp',
+      flattenPitch: true,
     },
   },
   {
@@ -81,6 +133,11 @@ export const BUILT_IN_TIMBRE_PRESETS: ReadonlyArray<TimbrePreset> = [
       rawVowelDirect: false,
       vowelTiltDb: -3.5,
       vowelBreathiness: 0.08,
+      vowelPresenceDb: -2.0,
+      vowelLpfEnabled: true,
+      transitionPreset: 'soft',
+      attackSoftness: 'soft',
+      flattenPitch: false,
     },
   },
   {
@@ -98,6 +155,14 @@ export const BUILT_IN_TIMBRE_PRESETS: ReadonlyArray<TimbrePreset> = [
       rawVowelDirect: false,
       vowelTiltDb: -10.5,
       vowelBreathiness: 0.28,
+      vowelPresenceDb: -3.0,
+      vowelHpfEnabled: true,
+      vowelH1BoostDb: 4.0,
+      vowelBreathSustain: 0.38,
+      vowelBreathEdge: 1.85,
+      transitionPreset: 'soft',
+      attackSoftness: 'soft',
+      flattenPitch: false,
     },
   },
 ];
@@ -134,7 +199,19 @@ export function sanitizeTimbrePreset(raw: unknown): TimbrePreset | null {
   if (typeof ov.vowelRmsDb === 'number' && Number.isFinite(ov.vowelRmsDb)) overrides.vowelRmsDb = Math.round(clamp(ov.vowelRmsDb, -30, -10) * 10) / 10;
   if (typeof ov.rawVowelDirect === 'boolean') overrides.rawVowelDirect = ov.rawVowelDirect;
   if (typeof ov.vowelTiltDb === 'number' && Number.isFinite(ov.vowelTiltDb)) overrides.vowelTiltDb = Math.round(clamp(ov.vowelTiltDb, -18, 12) * 10) / 10;
-  if (typeof ov.vowelBreathiness === 'number' && Number.isFinite(ov.vowelBreathiness)) overrides.vowelBreathiness = Math.round(clamp(ov.vowelBreathiness, 0, 1) * 100) / 100;
+  if (typeof ov.vowelBreathiness === 'number' && Number.isFinite(ov.vowelBreathiness)) overrides.vowelBreathiness = Math.round(clamp(ov.vowelBreathiness, -1, 1) * 100) / 100;
+  if (typeof ov.vowelNasality === 'number' && Number.isFinite(ov.vowelNasality)) overrides.vowelNasality = Math.round(clamp(ov.vowelNasality, 0, 1) * 100) / 100;
+  if (typeof ov.vowelPresenceDb === 'number' && Number.isFinite(ov.vowelPresenceDb)) overrides.vowelPresenceDb = Math.round(clamp(ov.vowelPresenceDb, -6, 6) * 10) / 10;
+  if (typeof ov.vowelHpfEnabled === 'boolean') overrides.vowelHpfEnabled = ov.vowelHpfEnabled;
+  if (typeof ov.vowelLpfEnabled === 'boolean') overrides.vowelLpfEnabled = ov.vowelLpfEnabled;
+  if (typeof ov.vowelH1BoostDb === 'number' && Number.isFinite(ov.vowelH1BoostDb)) overrides.vowelH1BoostDb = Math.round(clamp(ov.vowelH1BoostDb, 0, 8) * 10) / 10;
+  if (typeof ov.vowelDrive === 'number' && Number.isFinite(ov.vowelDrive)) overrides.vowelDrive = Math.round(clamp(ov.vowelDrive, -1, 1) * 100) / 100;
+  if (typeof ov.vowelBreathSustain === 'number' && Number.isFinite(ov.vowelBreathSustain)) overrides.vowelBreathSustain = Math.round(clamp(ov.vowelBreathSustain, 0.1, 1.2) * 100) / 100;
+  if (typeof ov.vowelBreathEdge === 'number' && Number.isFinite(ov.vowelBreathEdge)) overrides.vowelBreathEdge = Math.round(clamp(ov.vowelBreathEdge, 0.5, 2.5) * 100) / 100;
+  if (ov.transitionPreset === 'sharp' || ov.transitionPreset === 'normal' || ov.transitionPreset === 'soft') overrides.transitionPreset = ov.transitionPreset;
+  if (ov.attackSoftness === 'crisp' || ov.attackSoftness === 'normal' || ov.attackSoftness === 'soft') overrides.attackSoftness = ov.attackSoftness;
+  if (ov.vowelLengthPreset === 'short' || ov.vowelLengthPreset === 'normal' || ov.vowelLengthPreset === 'long') overrides.vowelLengthPreset = ov.vowelLengthPreset;
+  if (typeof ov.flattenPitch === 'boolean') overrides.flattenPitch = ov.flattenPitch;
 
   return {
     id: r.id.trim(),
@@ -200,8 +277,34 @@ export function findTimbrePreset(
 export function applyTimbreToSettings(base: TandokuSettings, preset: TimbrePreset | null): TandokuSettings {
   if (!preset) return base;
   const ov = preset.overrides;
+  const tone: VowelToneOptions = { ...(base.vowelTone ?? {}) };
+  let hasTone = Object.keys(tone).length > 0;
+  const setTone = <K extends keyof VowelToneOptions>(k: K, v: VowelToneOptions[K] | undefined) => {
+    if (v !== undefined) {
+      tone[k] = v;
+      hasTone = true;
+    }
+  };
+  setTone('nasality', ov.vowelNasality);
+  setTone('presenceDb', ov.vowelPresenceDb);
+  setTone('hpfEnabled', ov.vowelHpfEnabled);
+  setTone('lpfEnabled', ov.vowelLpfEnabled);
+  setTone('h1BoostDb', ov.vowelH1BoostDb);
+  setTone('drive', ov.vowelDrive);
+  setTone('breathSustain', ov.vowelBreathSustain);
+  setTone('breathEdge', ov.vowelBreathEdge);
+  if (ov.attackSoftness) setTone('fadeInMs', ATTACK_FADE_MS_BY_PRESET[ov.attackSoftness]);
+
+  const vowelMs = ov.vowelLengthPreset
+    ? Math.max(150, Math.round(base.vowelMs * VOWEL_LEN_MULT_BY_PRESET[ov.vowelLengthPreset]))
+    : base.vowelMs;
+  const transitionScale = ov.transitionPreset
+    ? TRANSITION_SCALE_BY_PRESET[ov.transitionPreset]
+    : base.transitionScale;
+
   return {
     ...base,
+    vowelMs,
     ...(ov.level !== undefined ? { level: ov.level } : {}),
     ...(ov.material !== undefined ? { material: ov.material } : {}),
     ...(ov.formantScale !== undefined ? { formantScale: ov.formantScale } : {}),
@@ -211,6 +314,9 @@ export function applyTimbreToSettings(base: TandokuSettings, preset: TimbrePrese
     ...(ov.rawVowelDirect !== undefined ? { rawVowelDirect: ov.rawVowelDirect || undefined } : {}),
     ...(ov.vowelTiltDb !== undefined ? { vowelTiltDb: ov.vowelTiltDb } : {}),
     ...(ov.vowelBreathiness !== undefined ? { vowelBreathiness: ov.vowelBreathiness } : {}),
+    ...(ov.flattenPitch !== undefined ? { flattenPitch: ov.flattenPitch } : {}),
+    ...(transitionScale !== undefined ? { transitionScale } : {}),
+    ...(hasTone ? { vowelTone: tone } : {}),
   };
 }
 

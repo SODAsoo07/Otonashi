@@ -124,7 +124,7 @@ function renderTask(
     materialNoise: prepared.materialNoise,
     level: settings.level,
     material: settings.material,
-    rawVowelDirect: settings.rawVowelDirect, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness,
+    rawVowelDirect: settings.rawVowelDirect, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness, vowelTone: settings.vowelTone, transitionScale: settings.transitionScale,
     vowelRmsDb: settings.vowelRmsDb,
     vowelMode: settings.vowelMode,
     vowelTracts: settings.vowelTracts,
