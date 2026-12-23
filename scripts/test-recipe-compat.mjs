@@ -100,7 +100,15 @@ check(
   'recipeSourceMapping exposes default + per-vowel + per-consonant ids cleanly',
 );
 
-// 4. Malformed payloads safely rejected or clamped
+// 4. C+V formats (ko-cpv, en-cpv) survive sanitization
+const koCpv = sanitizeEasyRecipe({ ...createDefaultEasyRecipe(), language: 'ko', format: 'ko-cpv' });
+const enCpv = sanitizeEasyRecipe({ ...createDefaultEasyRecipe(), language: 'en', format: 'en-cpv' });
+check(
+  koCpv?.language === 'ko' && koCpv?.format === 'ko-cpv' && enCpv?.language === 'en' && enCpv?.format === 'en-cpv',
+  'ko-cpv and en-cpv formats round-trip cleanly through sanitizeEasyRecipe',
+);
+
+// 5. Malformed payloads safely rejected or clamped
 check(sanitizeEasyRecipe(null) === null && sanitizeEasyRecipe({ schema: 'wrong' }) === null && sanitizeEasyRecipe([]) === null, 'invalid schemas return null');
 const clamped = sanitizeEasyRecipe({
   schema: 'otonashi-easy-1',

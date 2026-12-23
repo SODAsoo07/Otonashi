@@ -44,14 +44,18 @@ const LINE_COUNT: Record<EasyBankFormat, number> = {
   cvvc: FORMAT_ADAPTERS.cvvc.lineCount,
   vcv: FORMAT_ADAPTERS.vcv.lineCount,
   'ko-cvvc': FORMAT_ADAPTERS['ko-cvvc'].lineCount,
+  'ko-cpv': FORMAT_ADAPTERS['ko-cpv'].lineCount,
   arpasing: FORMAT_ADAPTERS.arpasing.lineCount,
+  'en-cpv': FORMAT_ADAPTERS['en-cpv'].lineCount,
 };
 const ALIAS_COUNT: Record<EasyBankFormat, number> = {
   tandoku: FORMAT_ADAPTERS.tandoku.aliasCount,
   cvvc: FORMAT_ADAPTERS.cvvc.aliasCount,
   vcv: FORMAT_ADAPTERS.vcv.aliasCount,
   'ko-cvvc': FORMAT_ADAPTERS['ko-cvvc'].aliasCount,
+  'ko-cpv': FORMAT_ADAPTERS['ko-cpv'].aliasCount,
   arpasing: FORMAT_ADAPTERS.arpasing.aliasCount,
+  'en-cpv': FORMAT_ADAPTERS['en-cpv'].aliasCount,
 };
 
 /** A recording line of the built bank (CVVC / VCV / ARPAsing), at export loudness. */
@@ -136,13 +140,15 @@ const TEXT = {
     bankLanguages: { ja: '일본어', ko: '한국어', en: '영어' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'OpenUtau 한국어 CV 포네마이저용 단독음: 초성 19 × 모음 17 = 323개와 받침 49개. oto.ini는 UTF-8입니다.',
     koCvvcHint: 'OpenUtau의 KO CVVC 포네마이저용입니다. CV·VC·모음 연결·받침·어말 별칭을 만들며 oto.ini는 UTF-8입니다.',
+    koCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
     arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau의 영어 ARPAsing 포네마이저용입니다. 16개 영어 모음·26개 자음과 필수 CC 자음군 ${cc}종을 포함해 녹음 줄 ${lines}개, 별칭 ${aliases}개를 생성하며 oto.ini는 UTF-8입니다.`,
+    enCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
     includeCc: '받침→초성 CC 연결음 포함',
     includeCcHint: '끄면 CC 연결 샘플을 생략합니다. OpenUtau가 CV와 받침으로 이어 부릅니다.',
     batchim: '받침',
     englishVowelsLabel: '영어 모음 (16)',
     englishConsonantsLabel: '자음 + 모음 미리듣기',
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
     vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -302,13 +308,15 @@ const TEXT = {
     bankLanguages: { ja: 'Japanese', ko: 'Korean', en: 'English' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'Standalone CV for OpenUtau\'s KO CV phonemizer: 19 onsets x 17 vowels = 323 cells and 49 batchim. oto.ini is UTF-8.',
     koCvvcHint: 'For OpenUtau\'s built-in KO CVVC phonemizer. Includes CV, VC, vowel joins, batchim, and endings. oto.ini is UTF-8.',
+    koCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
     arpasingHint: (lines: number, aliases: number, cc: number) => `For OpenUtau's built-in English ARPAsing phonemizer. Generates ${lines} recording lines and ${aliases} diphone aliases across 16 vowels, 26 consonants, and ${cc} mandatory CC clusters. oto.ini is UTF-8.`,
+    enCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
     includeCc: 'Include batchim-to-onset CC transitions',
     includeCcHint: 'When off, OpenUtau connects the CV and batchim samples without a CC transition sample.',
     batchim: 'Batchim',
     englishVowelsLabel: 'English vowels (16)',
     englishConsonantsLabel: 'Consonant + vowel preview',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
     vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -468,13 +476,15 @@ const TEXT = {
     bankLanguages: { ja: '日本語', ko: '韓国語', en: '英語' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'OpenUtau の韓国語 KO CV フォネマイザー用の単独音: 初声 19 × 母音 17 = 323 個とパッチム 49 個。oto.ini は UTF-8 です。',
     koCvvcHint: 'OpenUtau 標準の KO CVVC フォネマイザー用です。CV・VC・母音接続・パッチム・語尾 alias を作成し、oto.ini は UTF-8 です。',
+    koCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
     arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau 標準の英語 ARPAsing フォネマイザー用です。16 母音・26 子音と必須 CC 子音群 ${cc} 種を含む ${lines} 行・${aliases} エイリアスを作成し、oto.ini は UTF-8 です。`,
+    enCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
     includeCc: 'パッチム→初声の CC 接続音を含める',
     includeCcHint: 'オフにすると CC 接続音を省略し、OpenUtau が CV とパッチムの音源を接続します。',
     batchim: 'パッチム',
     englishVowelsLabel: '英語母音 (16)',
     englishConsonantsLabel: '子音＋母音プレビュー',
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', arpasing: 'ARPAsing' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
     vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -2131,7 +2141,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </div>
             {bankLanguage === 'ko' ? (
               <>
-                <p data-testid="easy-ko-format-hint" className="text-[10px] font-bold leading-snug text-slate-500">{format === 'ko-cvvc' ? text.koCvvcHint : text.koFormatHint}</p>
+                <p data-testid="easy-ko-format-hint" className="text-[10px] font-bold leading-snug text-slate-500">
+                  {format === 'ko-cvvc' ? text.koCvvcHint : format === 'ko-cpv' ? text.koCpvHint : text.koFormatHint}
+                </p>
                 {format === 'ko-cvvc' && (
                   <label className="block space-y-1 text-[11px] font-bold text-slate-600">
                     <span className="flex items-center gap-2">
@@ -2144,7 +2156,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               </>
             ) : bankLanguage === 'en' ? (
               <p data-testid="easy-en-format-hint" className="text-[10px] font-bold leading-snug text-slate-500">
-                {text.arpasingHint(LINE_COUNT.arpasing, ALIAS_COUNT.arpasing, ENGLISH_CC_CLUSTERS.length)}
+                {format === 'en-cpv'
+                  ? text.enCpvHint
+                  : text.arpasingHint(LINE_COUNT.arpasing, ALIAS_COUNT.arpasing, ENGLISH_CC_CLUSTERS.length)}
               </p>
             ) : (
               <p className="text-[10px] font-bold leading-snug text-slate-400">{text.formatHint(format, LINE_COUNT[format], ALIAS_COUNT[format])}</p>

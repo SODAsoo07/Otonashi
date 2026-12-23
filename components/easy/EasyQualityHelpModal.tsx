@@ -64,7 +64,7 @@ const GUIDE_TEXT: Record<'ko' | 'en' | 'ja', {
         title: '5. ZIP 내보내기 후 OpenUtau에서 최종 확인하기',
         body: [
           'ZIP을 OpenUtau에 불러와 짧은 멜로디를 재생해 보면 실제 가창 시의 발음과 이음새를 확실히 확인할 수 있습니다.',
-          '언어별 추천 포네마이저: 일본어(JA CVVC / JA VCV) · 한국어(KO CV / KO CVVC) · 영어(EN ARPAsing).',
+          '언어별 추천 포네마이저: 일본어(JA CVVC / JA VCV) · 한국어(KO CV / KO CVVC / KO C+V) · 영어(EN ARPAsing / EN C+V).',
         ],
       },
     ],
@@ -114,7 +114,7 @@ const GUIDE_TEXT: Record<'ko' | 'en' | 'ja', {
         title: '5. Final playback check in OpenUtau',
         body: [
           'Export the ZIP and test a short melody in OpenUtau to verify pronunciation and transitions in real singing.',
-          'Recommended phonemizers: Japanese (JA CVVC / JA VCV), Korean (KO CV / KO CVVC), English (EN ARPAsing).',
+          'Recommended phonemizers: Japanese (JA CVVC / JA VCV), Korean (KO CV / KO CVVC / KO C+V), English (EN ARPAsing / EN C+V).',
         ],
       },
     ],
@@ -164,7 +164,7 @@ const GUIDE_TEXT: Record<'ko' | 'en' | 'ja', {
         title: '5. ZIP 書き出し後に OpenUtau で最終確認する',
         body: [
           '書き出した ZIP を OpenUtau に読み込み、短いメロディを再生して実際の歌い心地とつなぎ目を確認しましょう。',
-          '推奨フォネマイザー: 日本語 (JA CVVC / JA VCV) ・ 韓国語 (KO CV / KO CVVC) ・ 英語 (EN ARPAsing)。',
+          '推奨フォネマイザー: 日本語 (JA CVVC / JA VCV) ・ 韓国語 (KO CV / KO CVVC / KO C+V) ・ 英語 (EN ARPAsing / EN C+V)。',
         ],
       },
     ],

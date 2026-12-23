@@ -14,7 +14,7 @@ import { KOREAN_CODA_LIST, KOREAN_ONSET_LIST, KOREAN_TANDOKU, KOREAN_VOWELS, KOR
 export type VoicebankLanguageId = 'ja' | 'ko' | 'en';
 
 /** Easy Mode output format ids (independent of language, validated via each LanguageAdapter). */
-export type EasyFormatId = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cvvc' | 'arpasing';
+export type EasyFormatId = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cvvc' | 'ko-cpv' | 'arpasing' | 'en-cpv';
 
 export interface LanguageVowelInfo {
   /** Canonical vowel key used for per-vowel WAV source mapping (e.g. 'a', 'eo', 'iy'). */
@@ -161,10 +161,10 @@ export const KOREAN_LANGUAGE_ADAPTER: LanguageAdapter = {
     previewAlias: `${o.roman}a`,
   })),
   defaultFormat: 'tandoku',
-  supportedFormats: ['tandoku', 'ko-cvvc'],
+  supportedFormats: ['tandoku', 'ko-cvvc', 'ko-cpv'],
   previewEntries: KOREAN_TANDOKU,
-  resolveFormat: f => (f === 'ko-cvvc' ? 'ko-cvvc' : 'tandoku'),
-  defaultBankName: f => (f === 'ko-cvvc' ? 'otonashi-ko-cvvc' : 'otonashi-ko-cv'),
+  resolveFormat: f => (f === 'ko-cvvc' || f === 'ko-cpv' ? f : 'tandoku'),
+  defaultBankName: f => (f === 'ko-cvvc' ? 'otonashi-ko-cvvc' : f === 'ko-cpv' ? 'otonashi-ko-cpv' : 'otonashi-ko-cv'),
   gridRows: () => KO_GRID,
 };
 
@@ -183,10 +183,10 @@ export const ENGLISH_LANGUAGE_ADAPTER: LanguageAdapter = {
     previewAlias: ENGLISH_PREVIEW_ENTRIES.find(e => e.row === `en-${c.id}` && e.column === 'aa')?.alias,
   })),
   defaultFormat: 'arpasing',
-  supportedFormats: ['arpasing'],
+  supportedFormats: ['arpasing', 'en-cpv'],
   previewEntries: ENGLISH_PREVIEW_ENTRIES,
-  resolveFormat: () => 'arpasing',
-  defaultBankName: () => 'otonashi-en-arpasing',
+  resolveFormat: f => (f === 'en-cpv' ? 'en-cpv' : 'arpasing'),
+  defaultBankName: f => (f === 'en-cpv' ? 'otonashi-en-cpv' : 'otonashi-en-arpasing'),
   gridRows: () => EN_GRID,
 };
 

@@ -9,8 +9,10 @@ import {
 } from './build.js';
 import type { VoicebankCheck } from './check.js';
 import { buildCvvcVoicebankAsync, cvvcReclist, cvvcRequiredAliases } from './cvvc.js';
+import { buildEnglishCpvVoicebankAsync, englishCpvRequiredAliases } from './englishCpv.js';
 import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { KOREAN_CODA_LIST, KOREAN_TANDOKU } from './korean.js';
+import { buildKoreanCpvVoicebankAsync, koreanCpvRequiredAliases } from './koreanCpv.js';
 import { buildKoreanCvvcVoicebankAsync, koreanCvvcReclist } from './koreanCvvc.js';
 import type { EasyFormatId, VoicebankLanguageId } from './languageAdapter.js';
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from './vcv.js';
@@ -115,6 +117,17 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
       return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: r.filesAsync };
     },
   },
+  'ko-cpv': {
+    id: 'ko-cpv',
+    languages: ['ko'],
+    lineCount: 0,
+    aliasCount: koreanCpvRequiredAliases().length,
+    buildAsync: async ({ prepared, settings, baked, options }) => {
+      const r = await buildKoreanCpvVoicebankAsync(prepared, settings, baked ?? {}, options);
+      if (!r) return null;
+      return { check: r.check, gain: r.gain, lines: [], files: r.filesAsync };
+    },
+  },
   arpasing: {
     id: 'arpasing',
     languages: ['en'],
@@ -135,6 +148,17 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
         })),
         files: r.filesAsync,
       };
+    },
+  },
+  'en-cpv': {
+    id: 'en-cpv',
+    languages: ['en'],
+    lineCount: 0,
+    aliasCount: englishCpvRequiredAliases().length,
+    buildAsync: async ({ prepared, settings, options }) => {
+      const r = await buildEnglishCpvVoicebankAsync(prepared, settings, options);
+      if (!r) return null;
+      return { check: r.check, gain: r.gain, lines: [], files: r.filesAsync };
     },
   },
 };

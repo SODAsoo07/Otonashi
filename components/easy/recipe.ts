@@ -175,7 +175,7 @@ export function sanitizeEasyRecipe(value: unknown): EasyRecipe | null {
   const r = value as Partial<EasyRecipe>;
   if (r.schema !== 'otonashi-easy-1' || !r.settings || typeof r.settings !== 'object' || Array.isArray(r.settings)) return null;
   const format: EasyBankFormat =
-    r.format === 'cvvc' || r.format === 'vcv' || r.format === 'ko-cvvc' || r.format === 'arpasing'
+    r.format === 'cvvc' || r.format === 'vcv' || r.format === 'ko-cvvc' || r.format === 'ko-cpv' || r.format === 'arpasing' || r.format === 'en-cpv'
       ? r.format
       : 'tandoku';
   const language: EasyBankLanguage = r.language === 'ko' || r.language === 'en' ? r.language : 'ja';

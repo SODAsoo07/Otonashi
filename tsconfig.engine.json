@@ -23,6 +23,7 @@
     "scripts/test-m6-arpasing.ts",
     "scripts/test-m7-extended.ts",
     "scripts/test-m8-voicebank-import.ts",
+    "scripts/test-m9-cpv.ts",
     "scripts/test-source-manager.ts"
   ],
   "exclude": [

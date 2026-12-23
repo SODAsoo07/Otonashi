@@ -526,6 +526,12 @@ const BANK_FORMATS = {
     phonemizer: 'OpenUtau.Plugin.Builtin.KoreanCVVCPhonemizer',
     encoding: 'utf-8',
   },
+  'ko-cpv': {
+    label: 'Korean C+V (KO C+V)',
+    phonemizer: 'OpenUtau.Plugin.KoreanCplusV.KoreanCVPhonemizer',
+    encoding: 'utf-8',
+    note: 'Requires KoreanC+VPhonemizer.dll (https://github.com/SODAsoo07/UTAU_C-V_Korean). Optional override dictionary: kr-CpV-dict.yaml.',
+  },
   vcv: {
     label: 'Japanese VCV (renzokuon: "- か" / "a か" / "a R" aliases)',
     phonemizer: 'OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer',
@@ -540,9 +546,15 @@ const BANK_FORMATS = {
     phonemizer: 'OpenUtau.Plugin.Builtin.ArpasingPhonemizer',
     encoding: 'utf-8',
   },
-} as Record<string, { label: string; phonemizer: string; encoding?: 'utf-8' }>;
+  'en-cpv': {
+    label: 'English C+V (EN C+V: v, - C, C, C - aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.EnglishCpVPhonemizer',
+    encoding: 'utf-8',
+    note: 'Designed for OpenUtau EN C+V (en-cPv.yaml). If your OpenUtau build does not auto-select the phonemizer, choose EN C+V manually on the track header.',
+  },
+} as Record<string, { label: string; phonemizer: string; encoding?: 'utf-8'; note?: string }>;
 
-export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'arpasing';
+export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'ko-cpv' | 'arpasing' | 'en-cpv';
 
 /**
  * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
@@ -600,6 +612,7 @@ function metaFiles(settings: TandokuSettings, oto: OtoEntry[], format: Voicebank
     `${settings.name} - ${meta.label} voicebank made with OTONASHI easy mode.`,
     `Pitch: ${settings.targetHz.toFixed(1)} Hz. Formant: ${settings.level}/5. Material: ${settings.material ?? 5 - settings.level}/5. Gender (formant scale): x${(settings.formantScale ?? 1).toFixed(2)}. Seed: ${settings.seed}.`,
     `Files: 44.1 kHz mono 16-bit wav, .frq per wav, oto.ini (${sjis ? 'Shift_JIS' : 'UTF-8'}).`,
+    ...(meta.note ? [meta.note] : []),
     '',
   ].join('\r\n')) });
   return files;

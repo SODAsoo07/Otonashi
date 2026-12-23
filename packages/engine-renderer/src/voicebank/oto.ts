@@ -69,6 +69,60 @@ export function batchimOto(filename: string, alias: string, phonemes: PhonemeBou
   };
 }
 
+export interface StandaloneConsonantOtoOptions {
+  /** Whether the consonant is sustained (fricative, nasal, liquid, glide) vs transient (stop, affricate, flap). */
+  sustained: boolean;
+  /** Leading silence kept before consonant onset in ms (default 10). */
+  leadPadMs?: number;
+}
+
+/**
+ * oto.ini template for standalone consonant files (English / Korean C+V).
+ * Places offset tightly before the consonant onset and preutterance on the onset so phonemizers
+ * that schedule the vowel shortly after the consonant (e.g. Korean C+V's 20-25 ms offset) align
+ * cleanly while transient stops/flaps keep enough fixed/cutoff room to avoid resampler clicks.
+ */
+export function standaloneConsonantOto(
+  filename: string,
+  alias: string,
+  phonemes: PhonemeBoundary[],
+  sampleRate: number,
+  fileSamples: number,
+  options: StandaloneConsonantOtoOptions,
+): OtoEntry {
+  const toMs = (samples: number) => (samples / sampleRate) * 1000;
+  const fileMs = toMs(fileSamples);
+  const consonant = phonemes.find(p => p.kind === 'consonant');
+  if (!consonant) throw new Error(`no consonant in ${filename}`);
+  const start = toMs(consonant.start);
+  const end = toMs(consonant.end);
+  const dur = Math.max(1, end - start);
+  const leadPad = options.leadPadMs ?? 10;
+
+  const offset = Math.max(0, Math.min(fileMs - 24, start - leadPad));
+  const preutter = Math.max(2, Math.min(fileMs - offset - 16, start - offset));
+  const overlap = options.sustained
+    ? Math.min(12, Math.max(1, Math.min(preutter - 0.5, preutter * 0.5)))
+    : Math.min(6, Math.max(1, Math.min(preutter - 0.5, preutter * 0.35)));
+
+  const cutoffEnd = options.sustained
+    ? Math.min(fileMs - 1, Math.max(offset + preutter + 14, end - 12))
+    : Math.min(fileMs - 1, Math.max(offset + preutter + 14, end + 15));
+  const fixedEnd = options.sustained
+    ? Math.min(cutoffEnd - 6, Math.max(offset + preutter + 6, start + Math.min(40, dur * 0.4)))
+    : Math.min(cutoffEnd - 6, Math.max(offset + preutter + 6, end - 2));
+
+  return {
+    filename,
+    alias,
+    offsetMs: round1(offset),
+    consonantMs: round1(Math.max(preutter + 2, fixedEnd - offset)),
+    cutoffMs: round1(-(cutoffEnd - offset)),
+    preutterMs: round1(preutter),
+    overlapMs: round1(Math.max(0, Math.min(overlap, preutter - 0.5))),
+  };
+}
+
 export function otoLine(e: OtoEntry): string {
   return `${e.filename}=${e.alias},${e.offsetMs},${e.consonantMs},${e.cutoffMs},${e.preutterMs},${e.overlapMs}`;
 }
