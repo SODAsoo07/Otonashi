@@ -28,7 +28,9 @@
     "presets:compare": "npm run engine:build --silent && node scripts/compare-to-voicebanks.mjs",
     "test:web-render": "node scripts/test-web-render.cjs",
     "build:desktop:win": "npm run build && electron-builder --win --publish never",
-    "build:desktop:mac": "npm run build && electron-builder --mac --publish never"
+    "build:desktop:mac": "npm run build && electron-builder --mac --publish never",
+    "android:sync": "npm run build && npx cap sync android",
+    "build:mobile:android": "node scripts/build-android.mjs"
   },
   "build": {
     "appId": "com.sodasoo07.otonashi",
@@ -44,6 +46,7 @@
     "asar": true,
     "npmRebuild": false,
     "mac": {
+      "icon": "electron/assets/icon.png",
       "target": [
         "dmg",
         "zip"
@@ -51,10 +54,16 @@
       "identity": null
     },
     "win": {
+      "icon": "electron/assets/otonashi.ico",
       "target": [
         "nsis",
         "zip"
       ]
+    },
+    "nsis": {
+      "installerIcon": "electron/assets/otonashi.ico",
+      "uninstallerIcon": "electron/assets/otonashi.ico",
+      "installerHeaderIcon": "electron/assets/otonashi.ico"
     }
   },
   "dependencies": {
@@ -64,6 +73,9 @@
     "react-dom": "^19.2.4"
   },
   "devDependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/cli": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "^31.7.7",

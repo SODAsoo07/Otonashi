@@ -1,0 +1,12 @@
+{
+  "appId": "com.sodasoo07.otonashi",
+  "appName": "OTONASHI",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#f8f8f6",
+    "allowMixedContent": true
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

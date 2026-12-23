@@ -16,6 +16,7 @@ async function createWindow() {
     minWidth: 1024,
     minHeight: 700,
     title: 'OTONASHI',
+    icon: path.join(__dirname, 'assets', platform() === 'win32' ? 'otonashi.ico' : 'icon.png'),
     backgroundColor: '#f8f8f6',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
