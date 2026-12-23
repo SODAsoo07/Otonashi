@@ -116,9 +116,25 @@ async function main(): Promise<void> {
   {
     const koCustom = selectTestPhrase('ko', settings, { presetId: 'custom', customLyrics: '가나다라마' });
     const jaCustom = selectTestPhrase('ja', settings, { presetId: 'custom', customLyrics: 'きゃしゅぽあ' });
+    const jaRomaji = selectTestPhrase('ja', settings, { presetId: 'custom', customLyrics: 'sakura konnichiwa' });
+    const jaKunrei = selectTestPhrase('ja', settings, { presetId: 'custom', customLyrics: 'si ti tu hu zi sya' });
+    const jaMixed = selectTestPhrase('ja', settings, { presetId: 'custom', customLyrics: 'あいうえお kyashupoa' });
     const enCustom = selectTestPhrase('en', settings, { presetId: 'custom', customLyrics: 'cat stop sing' });
     check(koCustom.notes.length === 5, `Korean custom lyrics parsed (${koCustom.notes.length} notes)`);
     check(jaCustom.notes.length === 4, `Japanese custom lyrics parsed yoon+vowel (${jaCustom.notes.length} notes)`);
+    check(
+      jaRomaji.notes.map(n => n.lyric).join('') === 'さくらこんにちわ'
+      && jaRomaji.notes[4].phonemes.some(p => p.kind === 'moraic-nasal'),
+      `Japanese romaji parsed with moraic-nasal ん (${jaRomaji.notes.map(n => n.lyric).join('')})`,
+    );
+    check(
+      jaKunrei.notes.map(n => n.lyric).join('') === 'しちつふじしゃ',
+      `Japanese Kunrei romaji variants parsed (${jaKunrei.notes.map(n => n.lyric).join('')})`,
+    );
+    check(
+      jaMixed.notes.map(n => n.lyric).join('') === 'あいうえおきゃしゅぽあ',
+      `Japanese mixed kana + romaji parsed (${jaMixed.notes.map(n => n.lyric).join('')})`,
+    );
     check(enCustom.notes.length >= 3, `English custom lyrics parsed (${enCustom.notes.length} notes)`);
 
     const rSmooth = renderTestPhrase(prepared, settings, 'ko', undefined, { presetId: 'custom', customLyrics: '가나' });

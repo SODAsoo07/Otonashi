@@ -28,6 +28,16 @@ import { EasySynthClient } from '../../utils/easySynthAsync';
 import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { computeVoicebankAutoFix, mergeAutoFixSummaries, type AutoFixSummary } from '../../packages/engine-renderer/src/voicebank/autoFix';
+import {
+  CLARITY_BALANCE_PRESETS,
+  applyTrimAndNormalize,
+  buildOneClickFixPlan,
+  clarityPresetSettingsPatch,
+  matchClarityBalanceStep,
+  type SourceKind,
+  type SourceReasonCode,
+  type SourceRecommendation,
+} from '../../packages/engine-renderer/src/voicebank/sourceAdvisor';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
@@ -166,7 +176,7 @@ const TEXT = {
     extraLabels: { br1: 'br1 (짧은 숨)', br2: 'br2 (긴 숨)', vf: 'vf (보컬 프라이)' } as Record<string, string>,
     exportPreview: '미리보기',
     phrasePresets: { twinkle: '반짝반짝 작은 별', consonants: '자음·발음 체크', vowels: '모음 체크', custom: '직접 입력' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: '예: 가나다라 / あいうえお / cat stop sing',
+    customLyricsPlaceholder: '예: 가나다라 / あいうえお·sakura / cat stop sing',
     cpvPreviewLabel: 'C+V 끊어듣기',
     recipePresetsTitle: '레시피 프리셋',
     savePreset: '현재 설정 저장',
@@ -277,6 +287,50 @@ const TEXT = {
     gridKeyboardHint: '방향키 이동 · Space 재생/정지 · Esc 해제',
     showAllIssues: (n: number) => `이슈 ${n}개 모두 보기`,
     showFewerIssues: '간략히 보기',
+    advisorTitle: '소재 추천',
+    advisorScanning: '보관함 분석 중...',
+    advisorKinds: {
+      'voice-rich': '음성·배음 풍부',
+      'tonal-sparse': '단조·배음 적음',
+      'percussive-short': '짧은 타격음',
+      'noisy-unpitched': '노이즈·자음형',
+      silent: '무음 주의',
+    } as Record<SourceKind, string>,
+    advisorReasons: {
+      'steady-long': '안정 구간 충분',
+      'steady-short': '안정 구간 짧음',
+      pitched: '음고 감지',
+      unpitched: '무음고',
+      'pitch-far': '음고 차 큼',
+      'harmonic-rich': '배음 풍부',
+      'harmonic-sparse': '배음 적음',
+      percussive: '어택 강함',
+      'noisy-bright': '고역 노이즈',
+      'lead-tail-silence': '앞뒤 무음 큼',
+      clipped: '클리핑 주의',
+      quiet: '음량 작음',
+      silent: '무음',
+      'distinct-from-vowel': '별도 파일',
+    } as Record<SourceReasonCode, string>,
+    advisorVowelSwap: '더 적합한 모음 후보',
+    advisorConsonantPick: '추천 자음 소스',
+    advisorApplySource: '적용',
+    oneClickTitle: '원클릭 보정',
+    oneClickApply: '원클릭 보정 적용',
+    oneClickApplyCount: (n: number) => `원클릭 보정 (${n})`,
+    oneClickOptPitch: (toLabel: string) => `목표 음고 조정 포함 (${toLabel})`,
+    oneClickOptTrim: (label: string) => `무음 트림·정규화 새 파일 등록 (${label})`,
+    oneClickApplied: (parts: string[]) => `보정 적용됨: ${parts.join(' · ')}`,
+    oneClickUndo: '되돌리기',
+    oneClickOptimal: '현재 소재에 맞는 설정입니다.',
+    oneClickActionLabels: {
+      clarity: (from: string, to: string) => `명료도 ${from}→${to}`,
+      'vowel-mode': (from: string, to: string) => `모음 늘리기 ${from}→${to}`,
+      'flatten-pitch': () => '음 흔들림 펴기 ON',
+      'target-pitch': (from: string, to: string) => `목표 음고 ${from}→${to}`,
+      'trim-normalize': (_from: string, to: string) => `트림/정규화 (${to})`,
+    } as Record<string, (from: string, to: string) => string>,
+    oneClickDefaultNote: '기본은 설정 슬라이더만 변경하며, 음고·트림은 선택 항목입니다.',
   },
   en: {
     title: 'Easy Mode',
@@ -354,7 +408,7 @@ const TEXT = {
     extraLabels: { br1: 'br1 (short)', br2: 'br2 (long)', vf: 'vf (fry)' } as Record<string, string>,
     exportPreview: 'Preview files',
     phrasePresets: { twinkle: 'Twinkle Star', consonants: 'Consonant check', vowels: 'Vowel check', custom: 'Custom lyrics' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: 'e.g. cat stop sing / 가나다라 / あいうえお',
+    customLyricsPlaceholder: 'e.g. cat stop sing / 가나다라 / あいうえお·sakura',
     cpvPreviewLabel: 'C+V choppy preview',
     recipePresetsTitle: 'Recipe Presets',
     savePreset: 'Save current',
@@ -465,6 +519,50 @@ const TEXT = {
     gridKeyboardHint: 'Arrows navigate · Space play/stop · Esc clear',
     showAllIssues: (n: number) => `Show all ${n} issues`,
     showFewerIssues: 'Show fewer',
+    advisorTitle: 'Source advice',
+    advisorScanning: 'Scanning rack...',
+    advisorKinds: {
+      'voice-rich': 'Rich voice',
+      'tonal-sparse': 'Sparse tonal',
+      'percussive-short': 'Short percussive',
+      'noisy-unpitched': 'Noise / consonant',
+      silent: 'Silent / weak',
+    } as Record<SourceKind, string>,
+    advisorReasons: {
+      'steady-long': 'Steady sustain',
+      'steady-short': 'Short sustain',
+      pitched: 'Pitched',
+      unpitched: 'Unpitched',
+      'pitch-far': 'Large pitch shift',
+      'harmonic-rich': 'Rich harmonics',
+      'harmonic-sparse': 'Sparse harmonics',
+      percussive: 'Strong attack',
+      'noisy-bright': 'Bright noise',
+      'lead-tail-silence': 'Long silence',
+      clipped: 'Clipped',
+      quiet: 'Low level',
+      silent: 'Silent',
+      'distinct-from-vowel': 'Separate file',
+    } as Record<SourceReasonCode, string>,
+    advisorVowelSwap: 'Better vowel candidate',
+    advisorConsonantPick: 'Suggested consonant source',
+    advisorApplySource: 'Use',
+    oneClickTitle: 'One-click fix',
+    oneClickApply: 'Apply one-click fix',
+    oneClickApplyCount: (n: number) => `One-click fix (${n})`,
+    oneClickOptPitch: (toLabel: string) => `Include target pitch (${toLabel})`,
+    oneClickOptTrim: (label: string) => `Trim / normalize into new file (${label})`,
+    oneClickApplied: (parts: string[]) => `Applied: ${parts.join(' · ')}`,
+    oneClickUndo: 'Undo',
+    oneClickOptimal: 'Settings already match this source.',
+    oneClickActionLabels: {
+      clarity: (from: string, to: string) => `Clarity ${from}→${to}`,
+      'vowel-mode': (from: string, to: string) => `Vowel mode ${from}→${to}`,
+      'flatten-pitch': () => 'Flatten pitch ON',
+      'target-pitch': (from: string, to: string) => `Target pitch ${from}→${to}`,
+      'trim-normalize': (_from: string, to: string) => `Trim/norm (${to})`,
+    } as Record<string, (from: string, to: string) => string>,
+    oneClickDefaultNote: 'Sliders apply by default; pitch and trim are opt-in.',
   },
   ja: {
     title: '簡単モード',
@@ -542,7 +640,7 @@ const TEXT = {
     extraLabels: { br1: 'br1 (短)', br2: 'br2 (長)', vf: 'vf (フライ)' } as Record<string, string>,
     exportPreview: 'プレビュー',
     phrasePresets: { twinkle: 'きらきら星', consonants: '子音・発音チェック', vowels: '母音チェック', custom: '自由入力' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: '例: あいうえお / 가나다라 / cat stop sing',
+    customLyricsPlaceholder: '例: あいうえお·sakura / 가나다라 / cat stop sing',
     cpvPreviewLabel: 'C+V ぶつ切り試聴',
     recipePresetsTitle: 'レシピプリセット',
     savePreset: '現在の設定を保存',
@@ -653,6 +751,50 @@ const TEXT = {
     gridKeyboardHint: '矢印キー移動 · Space 再生/停止 · Esc 解除',
     showAllIssues: (n: number) => `全 ${n} 件を表示`,
     showFewerIssues: '折りたたむ',
+    advisorTitle: '素材おすすめ',
+    advisorScanning: 'ライブラリ解析中...',
+    advisorKinds: {
+      'voice-rich': '音声・倍音豊富',
+      'tonal-sparse': '単調・倍音少',
+      'percussive-short': '短い打撃音',
+      'noisy-unpitched': 'ノイズ・子音向け',
+      silent: '無音注意',
+    } as Record<SourceKind, string>,
+    advisorReasons: {
+      'steady-long': '持続区間十分',
+      'steady-short': '持続区間短い',
+      pitched: '音高あり',
+      unpitched: '無音高',
+      'pitch-far': '音高差大きい',
+      'harmonic-rich': '倍音豊富',
+      'harmonic-sparse': '倍音少ない',
+      percussive: 'アタック強い',
+      'noisy-bright': '高域ノイズ',
+      'lead-tail-silence': '前後無音長い',
+      clipped: 'クリップ注意',
+      quiet: '音量小さい',
+      silent: '無音',
+      'distinct-from-vowel': '別ファイル',
+    } as Record<SourceReasonCode, string>,
+    advisorVowelSwap: 'おすすめの母音候補',
+    advisorConsonantPick: 'おすすめの子音ソース',
+    advisorApplySource: '適用',
+    oneClickTitle: 'ワンクリック補正',
+    oneClickApply: 'ワンクリック補正を適用',
+    oneClickApplyCount: (n: number) => `ワンクリック補正 (${n})`,
+    oneClickOptPitch: (toLabel: string) => `目標音高の調整を含む (${toLabel})`,
+    oneClickOptTrim: (label: string) => `無音トリム・正規化を新規登録 (${label})`,
+    oneClickApplied: (parts: string[]) => `適用済み: ${parts.join(' · ')}`,
+    oneClickUndo: '元に戻す',
+    oneClickOptimal: '現在の素材に適した設定です。',
+    oneClickActionLabels: {
+      clarity: (from: string, to: string) => `明瞭度 ${from}→${to}`,
+      'vowel-mode': (from: string, to: string) => `母音延長 ${from}→${to}`,
+      'flatten-pitch': () => '音揺れ平坦化 ON',
+      'target-pitch': (from: string, to: string) => `目標音高 ${from}→${to}`,
+      'trim-normalize': (_from: string, to: string) => `トリム/正規化 (${to})`,
+    } as Record<string, (from: string, to: string) => string>,
+    oneClickDefaultNote: '既定では設定スライダーのみ適用し、音高・トリムは任意です。',
   },
 } as const;
 
@@ -667,33 +809,6 @@ const SOURCE_PITCH_OPTIONS = Array.from({ length: 64 }, (_, k) => {
   const midi = 33 + k;
   return { label: `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`, hz: Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100 };
 });
-
-const CLARITY_BALANCE_PRESETS: ReadonlyArray<{
-  step: number;
-  level: number;
-  material: number;
-  consonantLength: number;
-  consonantGainDb: number;
-  rawVowelDirect: boolean;
-}> = [
-  { step: 0, level: 0, material: 5, consonantLength: 1.0, consonantGainDb: -2, rawVowelDirect: true },
-  { step: 1, level: 1, material: 5, consonantLength: 1.0, consonantGainDb: -2, rawVowelDirect: false },
-  { step: 2, level: 2, material: 4, consonantLength: 1.0, consonantGainDb: -1, rawVowelDirect: false },
-  { step: 3, level: 3, material: 2, consonantLength: 1.0, consonantGainDb: 0, rawVowelDirect: false },
-  { step: 4, level: 4, material: 1, consonantLength: 1.1, consonantGainDb: 1, rawVowelDirect: false },
-  { step: 5, level: 5, material: 0, consonantLength: 1.2, consonantGainDb: 2, rawVowelDirect: false },
-];
-
-function matchClarityBalanceStep(s: TandokuSettings): number | null {
-  const mat = s.material ?? 5 - s.level;
-  const cLen = s.consonantLength ?? 1;
-  const cGain = s.consonantGainDb ?? 0;
-  const rawDirect = Boolean(s.rawVowelDirect);
-  const hit = CLARITY_BALANCE_PRESETS.find(
-    p => p.level === s.level && p.material === mat && p.rawVowelDirect === rawDirect && Math.abs(p.consonantLength - cLen) < 0.02 && Math.abs(p.consonantGainDb - cGain) < 0.25,
-  );
-  return hit ? hit.step : null;
-}
 
 /** Mono copy of a rack buffer (channels averaged). */
 const monoOf = (buffer: AudioBuffer) => {
@@ -814,6 +929,14 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const consonantBulkRef = useRef<HTMLInputElement>(null);
   const [checking, setChecking] = useState(false);
   const [autoFixSummary, setAutoFixSummary] = useState<AutoFixSummary | null>(null);
+  const [sourceAdvice, setSourceAdvice] = useState<SourceRecommendation | null>(null);
+  const [advisingSources, setAdvisingSources] = useState(false);
+  const [oneClickIncludePitch, setOneClickIncludePitch] = useState(false);
+  const [oneClickIncludeTrim, setOneClickIncludeTrim] = useState(false);
+  const [oneClickUndo, setOneClickUndo] = useState<{
+    recipe: EasyRecipe;
+    summaryParts: string[];
+  } | null>(null);
   const manualEditsRef = useRef<{
     consonantGainAliases: Set<string>;
     vowelMsAliases: Set<string>;
@@ -1136,6 +1259,45 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     onRecipeChange({ ...recipe, vowelSourceId: files[files.length - 1].id });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
+
+  // Background source recommendation scan across rack files (debounced; independent from slider edits).
+  const rackIdsKey = useMemo(() => files.map(f => `${f.id}:${f.buffer.length}`).join('|'), [files]);
+  useEffect(() => {
+    if (files.length === 0) {
+      setSourceAdvice(null);
+      setAdvisingSources(false);
+      return;
+    }
+    const signal = { cancelled: false };
+    setAdvisingSources(true);
+    const t = window.setTimeout(() => {
+      const inputs = files.map(f => {
+        const mono = monoOf(f.buffer);
+        return { id: f.id, name: f.name, samples: mono.samples, sampleRate: mono.sampleRate };
+      });
+      void synthClientRef.current!.adviseSources(
+        inputs,
+        {
+          targetHz: settings.targetHz,
+          currentVowelId: recipe.vowelSourceId,
+          currentConsonantId: recipe.consonantSourceId,
+        },
+        signal,
+      ).then(res => {
+        if (signal.cancelled) return;
+        if (res) setSourceAdvice(res);
+        setAdvisingSources(false);
+      }).catch(() => {
+        if (!signal.cancelled) setAdvisingSources(false);
+      });
+    }, 250);
+    return () => {
+      signal.cancelled = true;
+      synthClientRef.current?.cancelAdviseSources();
+      window.clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rackIdsKey, settings.targetHz, recipe.vowelSourceId, recipe.consonantSourceId]);
 
   // Step 1: analyse and pitch the default + per-vowel + per-consonant sources in the background worker.
   useEffect(() => {
@@ -1480,15 +1642,90 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const clarityBalanceStep = matchClarityBalanceStep(settings);
 
   const applyClarityBalance = (step: number) => {
-    const preset = CLARITY_BALANCE_PRESETS.find(p => p.step === step) ?? CLARITY_BALANCE_PRESETS[0];
     manualEditsRef.current.bankConsonantGainManual = false;
-    setSettings({
-      level: preset.level,
-      material: preset.material === 5 - preset.level ? undefined : preset.material,
-      consonantLength: preset.consonantLength === 1 ? undefined : preset.consonantLength,
-      consonantGainDb: preset.consonantGainDb === 0 ? undefined : preset.consonantGainDb,
-      rawVowelDirect: preset.rawVowelDirect ? true : undefined,
+    setSettings(clarityPresetSettingsPatch(step));
+  };
+
+  const activeVowelProfile = useMemo(
+    () => (vowelFile && sourceAdvice ? sourceAdvice.profiles.find(p => p.id === vowelFile.id) ?? null : null),
+    [vowelFile, sourceAdvice],
+  );
+  const betterVowelProfile = useMemo(
+    () => (sourceAdvice?.currentVowelBetterCandidateId ? sourceAdvice.profiles.find(p => p.id === sourceAdvice.currentVowelBetterCandidateId) ?? null : null),
+    [sourceAdvice],
+  );
+  const suggestedConsonantProfile = useMemo(
+    () => (sourceAdvice?.currentConsonantCandidateId ? sourceAdvice.profiles.find(p => p.id === sourceAdvice.currentConsonantCandidateId) ?? null : null),
+    [sourceAdvice],
+  );
+  const oneClickPlan = useMemo(
+    () => (activeVowelProfile ? buildOneClickFixPlan(activeVowelProfile, settings, { includePitch: oneClickIncludePitch, includeTrim: oneClickIncludeTrim }) : null),
+    [activeVowelProfile, settings, oneClickIncludePitch, oneClickIncludeTrim],
+  );
+
+  const applyOneClickFix = () => {
+    if (!oneClickPlan || !vowelFile) return;
+    const prevRecipe: EasyRecipe = {
+      ...recipe,
+      settings: { ...settings, overrides: { ...settings.overrides } },
+    };
+    const nextSettings: TandokuSettings = { ...settings, ...oneClickPlan.settingsPatch };
+    let nextVowelSourceId = recipe.vowelSourceId;
+    const summaryParts: string[] = [];
+
+    for (const action of oneClickPlan.actions) {
+      if (action.group === 'pitch' && !oneClickIncludePitch) continue;
+      if (action.group === 'trim' && !oneClickIncludeTrim) continue;
+      const fmt = text.oneClickActionLabels[action.kind];
+      summaryParts.push(fmt ? fmt(action.fromValue, action.toValue) : `${action.kind}: ${action.toValue}`);
+    }
+
+    if (oneClickIncludeTrim && oneClickPlan.trimSuggestion && onRegisterAudioBuffers) {
+      const mono = monoOf(vowelFile.buffer);
+      const processed = applyTrimAndNormalize(mono.samples, mono.sampleRate, oneClickPlan.trimSuggestion, -1);
+      const baseName = vowelFile.name.replace(/\.[^.]+$/, '');
+      const [newId] = onRegisterAudioBuffers([{
+        name: `${baseName}_fixed.wav`,
+        samples: processed,
+        sampleRate: mono.sampleRate,
+      }]);
+      if (newId) nextVowelSourceId = newId;
+    }
+
+    if (summaryParts.length === 0) return;
+    if ('vowelMode' in oneClickPlan.settingsPatch) manualEditsRef.current.vowelModeManual = false;
+    if ('consonantGainDb' in oneClickPlan.settingsPatch) manualEditsRef.current.bankConsonantGainManual = false;
+    setOneClickUndo({ recipe: prevRecipe, summaryParts });
+    setOneClickIncludePitch(false);
+    setOneClickIncludeTrim(false);
+    onRecipeChange({
+      ...recipe,
+      vowelSourceId: nextVowelSourceId,
+      settings: nextSettings,
     });
+  };
+
+  const applyRecommendedSource = (role: 'vowel' | 'consonant', fileId: string) => {
+    const prevRecipe: EasyRecipe = {
+      ...recipe,
+      settings: { ...settings, overrides: { ...settings.overrides } },
+    };
+    const targetFile = files.find(f => f.id === fileId);
+    if (!targetFile) return;
+    if (role === 'vowel') {
+      setOneClickUndo({ recipe: prevRecipe, summaryParts: [`${text.vowelSource}: ${targetFile.name}`] });
+      onRecipeChange({ ...recipe, vowelSourceId: fileId });
+    } else {
+      setOneClickUndo({ recipe: prevRecipe, summaryParts: [`${text.consonantSource}: ${targetFile.name}`] });
+      onRecipeChange({ ...recipe, consonantSourceId: fileId });
+    }
+  };
+
+  const undoOneClickFix = () => {
+    if (!oneClickUndo) return;
+    const prev = oneClickUndo.recipe;
+    setOneClickUndo(null);
+    onRecipeChange(prev);
   };
 
   const playExtraPart = (alias: string) => {
@@ -2013,6 +2250,72 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 </button>
               )}
             </div>
+            {(activeVowelProfile || betterVowelProfile || suggestedConsonantProfile || advisingSources) && (
+              <div data-testid="easy-source-advisor" className="mt-1.5 space-y-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 text-[10px] font-black text-indigo-700">
+                    <Wand2 size={11} /> {text.advisorTitle}
+                  </span>
+                  {advisingSources ? (
+                    <span className="flex items-center gap-1 text-[10px] font-bold text-slate-400">
+                      <Loader2 size={10} className="animate-spin" /> {text.advisorScanning}
+                    </span>
+                  ) : activeVowelProfile ? (
+                    <span
+                      data-testid="easy-source-kind-badge"
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-black ${
+                        activeVowelProfile.kind === 'voice-rich'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : activeVowelProfile.kind === 'silent'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-white text-indigo-700'
+                      }`}
+                    >
+                      {text.advisorKinds[activeVowelProfile.kind]}
+                    </span>
+                  ) : null}
+                </div>
+                {activeVowelProfile && activeVowelProfile.vowelReasons.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {activeVowelProfile.vowelReasons.slice(0, 3).map(code => (
+                      <span key={code} className="rounded bg-white/80 px-1.5 py-0.5 text-[9px] font-bold text-slate-600">
+                        {text.advisorReasons[code]}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {betterVowelProfile && (
+                  <div data-testid="easy-advisor-vowel-swap" className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white px-2 py-1">
+                    <span className="min-w-0 truncate text-[10px] font-bold text-slate-700" title={betterVowelProfile.name}>
+                      <b className="text-indigo-700">{text.advisorVowelSwap}:</b> {betterVowelProfile.name}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="easy-advisor-apply-vowel"
+                      onClick={() => applyRecommendedSource('vowel', betterVowelProfile.id)}
+                      className="shrink-0 rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-black text-white hover:bg-indigo-700"
+                    >
+                      {text.advisorApplySource}
+                    </button>
+                  </div>
+                )}
+                {suggestedConsonantProfile && (
+                  <div data-testid="easy-advisor-consonant-pick" className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-white px-2 py-1">
+                    <span className="min-w-0 truncate text-[10px] font-bold text-slate-700" title={suggestedConsonantProfile.name}>
+                      <b className="text-sky-700">{text.advisorConsonantPick}:</b> {suggestedConsonantProfile.name}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="easy-advisor-apply-consonant"
+                      onClick={() => applyRecommendedSource('consonant', suggestedConsonantProfile.id)}
+                      className="shrink-0 rounded bg-sky-600 px-2 py-0.5 text-[10px] font-black text-white hover:bg-sky-700"
+                    >
+                      {text.advisorApplySource}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div data-testid="easy-vowel-sources" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -2866,6 +3169,90 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 {text.autoFixedNotice(autoFixSummary)}
               </p>
             )}
+            {checkOpen && oneClickUndo && (
+              <div data-testid="easy-oneclick-undo-bar" className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[10px] font-bold text-indigo-800">
+                <span className="min-w-0 truncate" title={oneClickUndo.summaryParts.join(' · ')}>
+                  {text.oneClickApplied(oneClickUndo.summaryParts)}
+                </span>
+                <button
+                  type="button"
+                  data-testid="easy-oneclick-undo"
+                  onClick={undoOneClickFix}
+                  className="flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 text-[10px] font-black text-indigo-700 shadow-sm hover:bg-indigo-100"
+                >
+                  <RotateCcw size={10} /> {text.oneClickUndo}
+                </button>
+              </div>
+            )}
+            {checkOpen && oneClickPlan && activeVowelProfile && (
+              <div data-testid="easy-oneclick-card" className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 p-2">
+                {(() => {
+                  const selectedActionCount = oneClickPlan.actions.filter(a => {
+                    if (a.group === 'pitch') return oneClickIncludePitch;
+                    if (a.group === 'trim') return oneClickIncludeTrim;
+                    return true;
+                  }).length;
+                  const canApply = selectedActionCount > 0;
+                  const pitchAction = oneClickPlan.actions.find(a => a.kind === 'target-pitch');
+                  const trimAction = oneClickPlan.actions.find(a => a.kind === 'trim-normalize');
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="easy-oneclick-apply"
+                        disabled={!canApply}
+                        onClick={applyOneClickFix}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-black text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500"
+                      >
+                        <Wand2 size={12} />
+                        {canApply ? text.oneClickApplyCount(selectedActionCount) : text.oneClickApply}
+                      </button>
+                      {!oneClickPlan.hasAnyChange && (
+                        <p className="text-[10px] font-bold text-emerald-700">{text.oneClickOptimal}</p>
+                      )}
+                      {oneClickPlan.defaultChanged && (
+                        <div className="flex flex-wrap gap-1">
+                          {oneClickPlan.actions
+                            .filter(a => a.group === 'settings')
+                            .map((a, idx) => (
+                              <span key={`${a.kind}-${idx}`} className="rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-600 border border-slate-200">
+                                {text.oneClickActionLabels[a.kind]?.(a.fromValue, a.toValue) ?? a.toValue}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+                      {(pitchAction || (trimAction && onRegisterAudioBuffers)) && (
+                        <div className="space-y-1 border-t border-slate-200/80 pt-1.5">
+                          {pitchAction && (
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600">
+                              <input
+                                type="checkbox"
+                                data-testid="easy-oneclick-opt-pitch"
+                                checked={oneClickIncludePitch}
+                                onChange={e => setOneClickIncludePitch(e.target.checked)}
+                              />
+                              <span className="truncate">{text.oneClickOptPitch(pitchAction.toValue)}</span>
+                            </label>
+                          )}
+                          {trimAction && onRegisterAudioBuffers && (
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600">
+                              <input
+                                type="checkbox"
+                                data-testid="easy-oneclick-opt-trim"
+                                checked={oneClickIncludeTrim}
+                                onChange={e => setOneClickIncludeTrim(e.target.checked)}
+                              />
+                              <span className="truncate">{text.oneClickOptTrim(trimAction.toValue)}</span>
+                            </label>
+                          )}
+                        </div>
+                      )}
+                      <p className="text-[9px] font-bold leading-snug text-slate-400">{text.oneClickDefaultNote}</p>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             {checkOpen && bankIssues.map((i, idx) => (
               <p key={`${i.code}-${idx}`} className="flex gap-1.5 text-[10px] font-bold leading-snug text-amber-700">
                 <AlertTriangle size={12} className="mt-0.5 shrink-0" />
@@ -3136,10 +3523,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 <p key={k} className={`text-[10px] font-bold leading-snug ${i.severity === 'error' ? 'text-rose-600' : 'text-amber-700'}`}>{text.codes[i.code] ?? i.code}: {i.message}</p>
               ))}
             </div>
-          ) : (
-            <div className="rounded-2xl border border-dashed border-slate-300 p-4 text-xs font-bold text-slate-400">{text.cellHint}</div>
-          )}
-          <p className="mt-2 text-center text-[10px] font-bold text-slate-400">{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
+          ) : null}
+          <p className={`${selectedEntries.length > 1 || selectedEntry ? 'mt-2 ' : ''}text-center text-[10px] font-bold text-slate-400`}>{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
           </div>
           <div data-testid="easy-clarity-balance-card" className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
             <Slider

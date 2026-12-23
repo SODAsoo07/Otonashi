@@ -23,6 +23,11 @@ import {
   type ExtractedVoicebank,
   type ExtractVoicebankOptions,
 } from '../packages/engine-renderer/src/voicebank/voicebankExtractor';
+import {
+  recommendSources,
+  type SourceCandidateInput,
+  type SourceRecommendation,
+} from '../packages/engine-renderer/src/voicebank/sourceAdvisor';
 import type { EasyWorkerRequest, EasyWorkerResponse } from './easySynthWorker';
 
 export interface AsyncBankBuildResult {
@@ -52,6 +57,8 @@ export class EasySynthClient {
   private bankWorker: Worker | null = null;
   private phraseWorker: Worker | null = null;
   private phraseCancel: (() => void) | null = null;
+  private adviseWorker: Worker | null = null;
+  private adviseCancel: (() => void) | null = null;
   private nextJobId = 1;
   private nextPreparedId = 1;
   private nextBuildId = 1;
@@ -500,8 +507,105 @@ export class EasySynthClient {
     });
   }
 
+  /** Cancels any in-flight source advisor scan. */
+  cancelAdviseSources(): void {
+    if (this.adviseWorker) {
+      this.adviseWorker.terminate();
+      this.adviseWorker = null;
+    }
+    if (this.adviseCancel) {
+      const done = this.adviseCancel;
+      this.adviseCancel = null;
+      done();
+    }
+  }
+
+  /**
+   * Analyses rack audio files in a dedicated worker to rank vowel/consonant source candidates
+   * and compute non-destructive optimization suggestions without blocking the UI or bank cache.
+   */
+  async adviseSources(
+    inputs: SourceCandidateInput[],
+    options: { targetHz: number; currentVowelId: string | null; currentConsonantId: string | null },
+    signal?: { cancelled: boolean },
+  ): Promise<SourceRecommendation | null> {
+    this.cancelAdviseSources();
+    if (signal?.cancelled) return null;
+    if (inputs.length === 0) {
+      return {
+        profiles: [],
+        bestVowelId: null,
+        bestConsonantId: null,
+        currentVowelBetterCandidateId: null,
+        currentConsonantCandidateId: null,
+      };
+    }
+    if (typeof Worker === 'undefined') {
+      return recommendSources(inputs, options);
+    }
+    return new Promise<SourceRecommendation | null>((resolve, reject) => {
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL('./easySynthWorker.ts', import.meta.url), { type: 'module' });
+      } catch {
+        resolve(recommendSources(inputs, options));
+        return;
+      }
+      this.adviseWorker = worker;
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (this.adviseWorker === worker) this.adviseWorker = null;
+        if (this.adviseCancel === onCancel) this.adviseCancel = null;
+        worker.terminate();
+        fn();
+      };
+      const onCancel = () => finish(() => resolve(null));
+      this.adviseCancel = onCancel;
+      const jobId = this.nextJobId++;
+
+      worker.onmessage = (ev: MessageEvent<EasyWorkerResponse>) => {
+        const msg = ev.data;
+        if (!msg || msg.jobId !== jobId) return;
+        if (msg.type === 'sourceAdvice') {
+          finish(() => resolve(signal?.cancelled ? null : msg.recommendation));
+        } else if (msg.type === 'cancelled') {
+          finish(() => resolve(null));
+        } else if (msg.type === 'error') {
+          finish(() => reject(new Error(msg.message)));
+        }
+      };
+      worker.onerror = err => {
+        finish(() => reject(err.error instanceof Error ? err.error : new Error(err.message || 'Source advisor worker failed')));
+      };
+
+      // Clone slices so transferable postMessage avoids duplicating memory while preserving caller buffers.
+      const clonedInputs: SourceCandidateInput[] = [];
+      const transferables: Transferable[] = [];
+      for (const item of inputs) {
+        const copy = item.samples.slice();
+        clonedInputs.push({ id: item.id, name: item.name, samples: copy, sampleRate: item.sampleRate });
+        transferables.push(copy.buffer);
+      }
+
+      worker.postMessage(
+        {
+          type: 'adviseSources',
+          jobId,
+          inputs: clonedInputs,
+          targetHz: options.targetHz,
+          currentVowelId: options.currentVowelId,
+          currentConsonantId: options.currentConsonantId,
+        } satisfies EasyWorkerRequest,
+        transferables,
+      );
+    });
+  }
+
   /** Terminates all background workers (call on component unmount). */
   dispose(): void {
+    this.cancelAdviseSources();
     this.cancelTestPhrase();
     this.resetBankWorker();
     this.fallbackBuilds.clear();

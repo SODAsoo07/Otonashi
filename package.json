@@ -24,6 +24,7 @@
     "test:m11": "npm run engine:build --silent && node dist-engine/scripts/test-m11-extras.js",
     "test:recipe": "npm run engine:build --silent && node scripts/test-recipe-compat.mjs",
     "test:sources": "npm run engine:build --silent && node dist-engine/scripts/test-source-manager.js",
+    "test:advisor": "npm run engine:build --silent && node dist-engine/scripts/test-source-advisor.js",
     "presets:bake": "npm run engine:build --silent && node scripts/bake-preset-pack.mjs",
     "presets:fit": "npm run engine:build --silent && node scripts/fit-from-voicebanks.mjs",
     "presets:compare": "npm run engine:build --silent && node scripts/compare-to-voicebanks.mjs",

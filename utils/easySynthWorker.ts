@@ -23,6 +23,11 @@ import {
   type ExtractedVoicebank,
   type ExtractVoicebankOptions,
 } from '../packages/engine-renderer/src/voicebank/voicebankExtractor';
+import {
+  recommendSources,
+  type SourceCandidateInput,
+  type SourceRecommendation,
+} from '../packages/engine-renderer/src/voicebank/sourceAdvisor';
 
 export type EasyWorkerRequest =
   | {
@@ -88,6 +93,14 @@ export type EasyWorkerRequest =
       options: ExtractVoicebankOptions;
     }
   | {
+      type: 'adviseSources';
+      jobId: number;
+      inputs: SourceCandidateInput[];
+      targetHz: number;
+      currentVowelId: string | null;
+      currentConsonantId: string | null;
+    }
+  | {
       type: 'cancel';
       jobId: number;
     };
@@ -103,6 +116,7 @@ export type EasyWorkerResponse =
   | { type: 'testPhrase'; jobId: number; samples: Float32Array; sampleRate: number; lyrics: string; durationSec: number }
   | { type: 'rowAudio'; jobId: number; samples: Float32Array }
   | { type: 'extractedVoicebank'; jobId: number; extracted: ExtractedVoicebank }
+  | { type: 'sourceAdvice'; jobId: number; recommendation: SourceRecommendation }
   | { type: 'error'; jobId: number; message: string };
 
 let cachedPrepared: { id: number; value: PreparedTandoku } | null = null;
@@ -316,6 +330,20 @@ self.onmessage = async (event: MessageEvent<EasyWorkerRequest>) => {
         return;
       }
       post({ type: 'extractedVoicebank', jobId, extracted });
+      return;
+    }
+
+    if (req.type === 'adviseSources') {
+      const recommendation = recommendSources(req.inputs, {
+        targetHz: req.targetHz,
+        currentVowelId: req.currentVowelId,
+        currentConsonantId: req.currentConsonantId,
+      });
+      if (signal.cancelled) {
+        post({ type: 'cancelled', jobId });
+        return;
+      }
+      post({ type: 'sourceAdvice', jobId, recommendation });
       return;
     }
   } catch (err) {
