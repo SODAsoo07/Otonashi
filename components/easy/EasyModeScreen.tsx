@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bookmark, CheckCircle2, CheckSquare, ChevronDown, Dices, Download, Eye, Flame, FolderOpen, HelpCircle, Loader2, Music, Palette, Play, RotateCcw, Scissors, Search, Square, Trash2, Upload, Wand2, X, XCircle } from 'lucide-react';
 import { buildZipBlobAsync, type ZipFileInput } from '../../utils/zipAsync';
 import { triggerBlobDownload } from '../../utils/projectStorage';
@@ -25,7 +25,9 @@ import { resolveConsonantSourceId, resolvePreparedVowelSource, resolveVowelSourc
 import { selectTestPhrase, type TestPhrasePresetId } from '../../packages/engine-renderer/src/voicebank/testPhrase';
 import { extraEndingVowelKeys, renderSingleExtraPart } from '../../packages/engine-renderer/src/voicebank/extras';
 import { EasySynthClient } from '../../utils/easySynthAsync';
-import { matchFilenameToConsonantKey, matchFilenameToVowelKey } from '../../packages/engine-renderer/src/voicebank/otoParser';
+import { decodeOtoText, matchFilenameToConsonantKey, matchFilenameToVowelKey, parseOtoIni, type ParsedOtoEntry } from '../../packages/engine-renderer/src/voicebank/otoParser';
+import { applyVoicebankPackageExtras } from '../../packages/engine-renderer/src/voicebank/packaging';
+import { encodeWav16 } from '../../packages/engine-renderer/src/wav';
 import type { CheckIssue, VoicebankCheck } from '../../packages/engine-renderer/src/voicebank/check';
 import { computeVoicebankAutoFix, mergeAutoFixSummaries, type AutoFixSummary } from '../../packages/engine-renderer/src/voicebank/autoFix';
 import {
@@ -53,11 +55,19 @@ import { loadCustomTimbrePresets } from '../../utils/timbreStorage';
 import { gainForPeak, peakOf, resamplePcm, UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import type { BakedEntry } from '../../packages/engine-renderer/src/voicebank/bake';
 import { EASY_RENDERER_VERSION, recipeSourceMapping, type BakeRequest, type ConsonantEditRequest, type EasyBankFormat, type EasyBankLanguage, type EasyRecipe, type TractCellEditRequest } from './recipe';
+import { useIsMobile } from '../../utils/useIsMobile';
 import VoicebankImportModal, { type RegisteredAudioInput } from './VoicebankImportModal';
 import EasyQualityHelpModal from './EasyQualityHelpModal';
 import SourceRangePickerModal from './SourceRangePickerModal';
 import OtoSplitModal from './OtoSplitModal';
 import ExportPreviewModal, { type ExportPreviewEntry } from './ExportPreviewModal';
+import type { OtoTabSession } from '../OtoEditorTab';
+import { TEXT } from './easyText';
+import Slider from './EasySlider';
+import EasyMultiPitchCard from './EasyMultiPitchCard';
+import EasyTimbreSetCard from './EasyTimbreSetCard';
+import EasyTestPhraseCard from './EasyTestPhraseCard';
+import EasyVoicebankPackageCard, { type VoicebankIconAsset } from './EasyVoicebankPackageCard';
 import {
   applyPresetToRecipe,
   createPresetFromRecipe,
@@ -109,774 +119,17 @@ interface EasyModeScreenProps {
   onOpenInTract?: (request: Omit<TractCellEditRequest, 'token'>) => void;
   /** Opens the Advanced tab's Timbre Preset Editor. */
   onOpenTimbreEditor?: () => void;
+  /** Shared oto.ini fine-tuning overrides edited in the dedicated 원음설정 tab. */
+  otoOverrides?: Record<string, ParsedOtoEntry>;
+  onClearOtoOverrides?: () => void;
+  /** Opens the dedicated 원음설정 tab populated with the current bank's oto.ini entries. */
+  onOpenOtoEditor?: (session: OtoTabSession) => void;
+  /** Optional ref populated with a direct loader so the 원음설정 tab can pull the Easy Mode bank without exporting a ZIP. */
+  otoImportRef?: React.MutableRefObject<(() => Promise<OtoTabSession | null>) | null>;
   /** Exports the cell (at bank loudness) to the rack and opens it in the studio. */
   onOpenInStudio: (cell: { alias: string; samples: Float32Array; gain: number; phonemes: BakeRequest['phonemes']; original: Float32Array }) => void;
 }
 
-const TEXT = {
-  ko: {
-    title: '간편 모드',
-    subtitle: '소리를 넣고, 기본·모음별 소스와 강도를 고른 뒤 일본어(단독음·CVVC·연속음)·한국어(단독음·CVVC)·영어(ARPAsing) 음원 ZIP을 받습니다.',
-    vowelSource: '기본 모음 소스 (필수)',
-    perVowelSources: '모음별 개별 소스 (선택)',
-    perVowelSourcesHint: '개별 WAV를 지정한 모음은 해당 소스를 독립 분석·피치 보정해 사용합니다. 비워 둔 모음은 기본 모음 소스를 사용합니다.',
-    useDefaultVowel: '기본 모음 소스 사용',
-    resetVowelSources: '모두 기본으로',
-    consonantSource: '기본 자음 소스 (선택)',
-    perConsonantSources: '자음별 개별 소스 (선택)',
-    perConsonantSourcesHint: '특정 자음에 개별 WAV를 지정하면 해당 자음의 노이즈·질감에 우선 사용합니다. 비워 두면 기본 자음 소스 또는 프리셋을 사용합니다.',
-    useDefaultConsonant: '기본 자음 소스 / 프리셋',
-    resetConsonantSources: '자음 소스 초기화',
-    vowelPitchLabel: '음고',
-    bulkVowelPitch: '원본 음고 일괄 설정',
-    bulkVowelPitchPlaceholder: '모든 개별 모음 음고 변경...',
-    bulkVowelPitchAuto: '자동 (일괄 초기화)',
-    otoSplitButton: 'OTO로 자·모음 자동 분할',
-    trimRange: '구간 수동 선택',
-    quickPlay: '미리듣기',
-    importBank: '기존 UTAU 음원 불러와 확장',
-    bulkMapVowels: '모음 WAV 일괄 매핑',
-    bulkMapConsonants: '자음 WAV 일괄 매핑',
-    bulkMapResult: (matched: number, total: number) => `${total}개 중 ${matched}개 자동 매핑됨`,
-    consonantModeLabel: '자음 적용 방식',
-    consonantModeTexture: '질감 재사용',
-    consonantModeClip: '원본 클립 접합',
-    consonantModeHint: '개별 자음 WAV(또는 불러온 음원 자음)가 있을 때, 질감만 재사용해 새로 합성할지 원본 자음 클립을 그대로 접합할지 언제든 바꿀 수 있습니다.',
-    testPhraseButton: '테스트 노래 미리부르기',
-    testPhraseStop: '테스트 노래 정지',
-    testPhraseRendering: '노래 합성 중...',
-    clarityBalance: '개성 ↔ 발음 명료도 밸런스',
-    clarityBalanceHint: '모음 강도·소재 강도·자음 길이·자음 세기를 한 번에 조절합니다. 0은 인공 성대 펄스·Klatt 없이 원본 음원 그대로 직통 출력, 1~5는 개성에서 명료도 순으로 조절합니다.',
-    clarityLevels: ['원본 직통 (Klatt 0)', '개성 최우선', '개성 위주', '균형', '발음 위주', '명료도 최우선'] as readonly string[],
-    clarityCustom: '사용자 지정',
-    qualityGuideButton: '품질 확인 가이드',
-    clearAllBaked: (n: number) => `구운 칸 ${n}개 모두 해제`,
-    errorAnalyze: '소스 분석 중 오류가 발생했습니다',
-    errorBuild: '음원 점검 중 오류가 발생했습니다',
-    errorPreview: '미리듣기 합성 중 오류가 발생했습니다',
-    errorExport: 'ZIP 내보내기 중 오류가 발생했습니다',
-    dismissError: '닫기',
-    none: '없음 (자음 프리셋 사용)',
-    pick: '보관함에서 선택',
-    drop: '소리 파일을 끌어다 놓거나 눌러서 추가',
-    level: '모음 강도',
-    levelHint: '모음 포먼트를 얼마나 입힐지. 0은 소재 그대로(피치만 맞추고, 자음이 들리도록 자음 바로 뒤에만 짧게 포먼트를 입힘), 5는 모음 포먼트를 최대로 입힙니다.',
-    material: '소재 강도',
-    materialHint: '포먼트를 입히는 바탕에 소재를 얼마나 남길지. 5는 소재 위주, 0은 소재 45%에 성대 음을 섞습니다. 모음 강도를 올리면 모음이 들리도록 5에서도 성대 음의 배음을 조금 깔아 줍니다(모음 강도 5에서 0일 때의 30%). 높을수록 파열음(か·た·ぱ)에도 소재의 어택이 섞입니다. 모음 강도가 0이면 모음에는 차이가 거의 없습니다.',
-    materialLinked: '자동',
-    gender: '젠더 (포먼트)',
-    genderHint: '모든 모음과 자음 이음새의 포먼트를 함께 옮깁니다. 낮추면 굵고 어두운(남성적인) 목소리, 올리면 가늘고 밝은(여성적인) 목소리가 됩니다.',
-    materialUnlink: '모음 강도에 연동',
-    vowelShapes: '모음 모양 (음원 전체)',
-    vowelShapesHint: '성도 탭에서 혀·입술로 모음 모양을 바꿉니다. 이 모음을 부르는 모든 칸과 CVVC·연속음 줄에 쓰입니다. 칸에서 따로 편집한 모음은 그 칸의 것이 쓰입니다.',
-    vowelShapeEdited: '편집됨',
-    format: '형식',
-    bankLanguage: '언어',
-    bankLanguages: { ja: '일본어', ko: '한국어', en: '영어' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'OpenUtau 한국어 CV 포네마이저용 단독음: 초성 19 × 모음 17 = 323개와 받침 49개. oto.ini는 UTF-8입니다.',
-    koCvvcHint: 'OpenUtau의 KO CVVC 포네마이저용입니다. CV·VC·모음 연결·받침·어말 별칭을 만들며 oto.ini는 UTF-8입니다.',
-    koVcvHint: (lines: number, aliases: number) => `OpenUtau의 KO VCV 포네마이저용 연속음입니다. 모음·공명음 뒤 평음 유성음화(ㄱ/ㄷ/ㅂ/ㅈ)와 ㄹ 뒤 설측음화를 적용해 녹음 줄 ${lines}개·별칭 ${aliases}개를 생성하며 oto.ini는 UTF-8입니다.`,
-    koCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
-    arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau의 영어 ARPAsing 포네마이저용입니다. 16개 영어 모음·26개 자음과 필수 CC 자음군 ${cc}종을 포함해 녹음 줄 ${lines}개, 별칭 ${aliases}개를 생성하며 oto.ini는 UTF-8입니다.`,
-    enCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
-    includeCc: '받침→초성 CC 연결음 포함',
-    includeCcHint: '끄면 CC 연결 샘플을 생략합니다. OpenUtau가 CV와 받침으로 이어 부릅니다.',
-    includeExtras: '숨소리·어미숨·보컬 프라이 포함',
-    includeExtrasHint: 'br1·br2(숨소리), vf·vf V(보컬 프라이), 어미숨(V R)을 함께 생성합니다.',
-    extrasSectionLabel: '숨소리 · 보컬 프라이 · 어미숨',
-    extrasBreathRow: '숨/프라이',
-    extrasVfRow: '프라이+모음',
-    extrasEndingRow: '어미숨',
-    extraLabels: { br1: 'br1 (짧은 숨)', br2: 'br2 (긴 숨)', vf: 'vf (보컬 프라이)' } as Record<string, string>,
-    exportPreview: '미리보기',
-    phrasePresets: { twinkle: '반짝반짝 작은 별', consonants: '자음·발음 체크', vowels: '모음 체크', custom: '직접 입력' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: '예: 가나다라 / あいうえお·sakura / cat stop sing',
-    cpvPreviewLabel: 'C+V 끊어듣기',
-    recipePresetsTitle: '레시피 프리셋',
-    savePreset: '현재 설정 저장',
-    presetNamePlaceholder: '프리셋 이름...',
-    deletePreset: '삭제',
-    exportPresets: '내보내기',
-    importPresets: '가져오기',
-    noPresets: '저장된 프리셋 없음',
-    applyPreset: '적용',
-    batchim: '받침',
-    englishVowelsLabel: '영어 모음 (16)',
-    englishConsonantsLabel: '자음 + 모음 미리듣기',
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', 'ko-vcv': '연속음', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
-    vowelMode: '모음 늘리는 방식',
-    vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
-    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
-      ? `소리의 안정된 구간${loopMs !== null ? `(${loopMs} ms)` : ''}을 반복해 모음을 늘립니다. 구간이 짧으면 반복이 빠르게 들립니다.`
-      : `어택 뒤 소리 전체${tailMs !== null ? `(${tailMs} ms)` : ''}를 음높이는 그대로 모음 길이만큼 늘립니다. 짧은 효과음에 어울립니다.`,
-    shortLoop: '반복 구간이 짧아 반복이 빠르게 들릴 수 있습니다. "통째로 늘리기"를 써 보세요.',
-    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `단독음 ${JAPANESE_TANDOKU.length}개에 VC·VV·끝음 ${aliases}개(녹음 줄 ${lines}개)를 더합니다. OpenUtau의 일본어 CVVC 포네마이저로 부릅니다.`
-      : format === 'vcv'
-        ? `녹음 줄 ${lines}개를 한 음높이로 이어 부른 뒤 잘라 별칭 ${aliases}개(「a か」 등)를 만듭니다. OpenUtau의 일본어 VCV 포네마이저로 부릅니다.`
-        : '한 음에 파일 하나. UTAU와 OpenUtau 어디서나 바로 씁니다.',
-    lines: '녹음 줄',
-    linesHint: '줄을 누르면 들을 수 있습니다. 소리가 마음에 들지 않는 줄만 다시 뽑을 수 있습니다.',
-    problemOnly: '문제 있는 줄만',
-    rerollLine: '이 줄 다시 뽑기',
-    noProblemLines: '문제 있는 줄이 없습니다.',
-    building: (done: number, total: number) => `줄 ${done}/${total} 만드는 중`,
-    pitch: '목표 음고',
-    name: '음원 이름',
-    sourcePitch: '원본 음고',
-    sourcePitchAuto: (hz: number | null) => hz ? `자동 (감지: ${hz.toFixed(0)} Hz)` : '자동 (감지 못함)',
-    sourcePitchHint: '음고를 찾지 못했거나 잘못 찾았을 때, 소리의 음을 직접 고르면 그 음에서 목표 음고로 옮깁니다.',
-    flattenPitch: '음 흔들림 펴기',
-    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
-      ? '원본 음고를 직접 골랐을 때는 흔들림을 펴지 않습니다.'
-      : before === null ? '음높이를 따라갈 수 없는 소리라 펴지 않습니다.'
-        : applied ? `소리 자체의 음 흔들림 ${before.toFixed(0)} → ${(after ?? before).toFixed(0)} cents`
-          : `음 흔들림이 작아(${before.toFixed(0)} cents) 그대로 둡니다.`,
-    bankConsonantLength: '자음 길이 (전체)',
-    bankConsonantGain: '자음 세기 (전체)',
-    consonantHint: (match: number | null) => `자음 소리 크기는 소재가 실제로 들리는 크기에 자동으로 맞춥니다${match !== null ? ` (지금 ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}. 강도가 낮을수록 자음을 조금 더 길게(0에서 1.4배) 만듭니다. 두 슬라이더는 그 위에 더합니다.`,
-    reroll: '전체 다시 뽑기',
-    export: 'ZIP 내보내기',
-    exporting: '만드는 중...',
-    analyzing: '소스 분석 중...',
-    noSource: '모음 소스를 고르면 50음표가 채워집니다.',
-    check: '음원 점검',
-    checking: '점검 중...',
-    checkOk: '문제 없음',
-    errors: (n: number) => `오류 ${n}`,
-    warnings: (n: number) => `경고 ${n}`,
-    autoFixedNotice: (s: AutoFixSummary) => {
-      const parts: string[] = [];
-      if (s.levelRatioFixed > 0) parts.push(`자음 레벨 ${s.levelRatioFixed}칸`);
-      if (s.shortVowelFixed > 0) parts.push(`짧은 모음 ${s.shortVowelFixed}칸`);
-      if (s.stretchEnabled) parts.push('통째로 늘리기 전환');
-      if (s.seamFixed > 0) parts.push(`이음새 ${s.seamFixed}줄`);
-      return `자동 보정됨: ${parts.join(' · ')}`;
-    },
-    exportWithErrors: (n: number) => `음원 점검 오류가 ${n}개 있습니다. 그래도 내보낼까요?`,
-    rowPlay: '행 듣기',
-    cell: '선택한 칸',
-    cellHint: '칸을 누르면 바로 듣습니다. (Ctrl/Shift+클릭 또는 다중 선택으로 여러 칸 일괄 편집)',
-    multiSelectMode: '다중 선택',
-    selectAllCells: '전체 선택',
-    clearSelection: '선택 해제',
-    selectRow: '이 행 전체 선택/해제',
-    bulkCellsTitle: (n: number) => `선택한 칸 (${n}개 일괄 편집)`,
-    bulkMixed: '혼합',
-    bulkSkippedBaked: (n: number) => `구운 칸 ${n}개는 일괄 슬라이더에서 제외됩니다.`,
-    bulkReroll: '선택 칸 다시 뽑기',
-    bulkReset: '선택 칸 초기화',
-    quickListen: '바로 듣기',
-    consonantLength: '자음 길이',
-    consonantStrength: '자음 세기',
-    vowelLevel: '모음 강도',
-    followBank: '전체 설정 따름',
-    transition: '전이 속도',
-    vowelLength: '모음 길이',
-    rerollCell: '이 칸 다시 뽑기',
-    openAdvanced: '고급에서 열기',
-    openTract: '성도 탭에서 모음 편집',
-    editedInTract: '성도 탭에서 편집한 모음을 쓰는 중',
-    openStudio: '스튜디오에서 편집 (굽기)',
-    bakedNote: '구운 칸입니다. 스튜디오에서 편집한 파형을 그대로 쓰고, 다시 뽑기나 자연스러움 강도 변경에서 빠집니다.',
-    bakedMissing: '구운 파일이 보관함에 없어 다시 렌더한 소리를 쓰고 있습니다.',
-    unbake: '굽기 해제',
-    editedInAdvanced: '고급에서 편집한 자음을 쓰는 중',
-    resetCell: '기본값으로',
-    versionNotice: '이 레시피는 이전 렌더러 버전으로 만들어져 소리가 달라질 수 있습니다.',
-    versionOk: '확인',
-    sourceNotice: {
-      'source-not-sustained': '모음 소스에 지속되는 구간이 짧아 아주 짧은 구간을 반복해 모음을 만듭니다.',
-      'source-unpitched': '모음 소스에서 음높이를 찾지 못해 목표 음고로 옮기지 않았습니다. "원본 음고"에서 소리의 음을 직접 고를 수 있습니다.',
-    } as Record<string, string>,
-    codes: {
-      clipped: '클리핑', silent: '무음', missing: '누락', 'oto-invalid': 'oto 값 오류', 'level-ratio': '자음/모음 레벨비', 'short-vowel': '짧은 모음', seam: '이음새',
-      'source-not-sustained': '지속 구간 부족', 'source-unpitched': '음높이 없음',
-    } as Record<string, string>,
-    gridSearchPlaceholder: '음절 검색 (예: か, 가, ka)...',
-    gridFilterAll: '전체',
-    gridFilterIssues: '문제',
-    gridFilterEdited: '편집됨',
-    gridNoMatch: '조건에 맞는 칸이 없습니다.',
-    gridKeyboardHint: '방향키 이동 · Space 재생/정지 · Esc 해제',
-    showAllIssues: (n: number) => `이슈 ${n}개 모두 보기`,
-    showFewerIssues: '간략히 보기',
-    advisorTitle: '소재 추천',
-    advisorScanning: '보관함 분석 중...',
-    advisorKinds: {
-      'voice-rich': '음성·배음 풍부',
-      'tonal-sparse': '단조·배음 적음',
-      'percussive-short': '짧은 타격음',
-      'noisy-unpitched': '노이즈·자음형',
-      silent: '무음 주의',
-    } as Record<SourceKind, string>,
-    advisorReasons: {
-      'steady-long': '안정 구간 충분',
-      'steady-short': '안정 구간 짧음',
-      pitched: '음고 감지',
-      unpitched: '무음고',
-      'pitch-far': '음고 차 큼',
-      'harmonic-rich': '배음 풍부',
-      'harmonic-sparse': '배음 적음',
-      percussive: '어택 강함',
-      'noisy-bright': '고역 노이즈',
-      'lead-tail-silence': '앞뒤 무음 큼',
-      clipped: '클리핑 주의',
-      quiet: '음량 작음',
-      silent: '무음',
-      'distinct-from-vowel': '별도 파일',
-    } as Record<SourceReasonCode, string>,
-    advisorVowelSwap: '더 적합한 모음 후보',
-    advisorConsonantPick: '추천 자음 소스',
-    advisorApplySource: '적용',
-    oneClickTitle: '원클릭 보정',
-    oneClickApply: '원클릭 보정 적용',
-    oneClickApplyCount: (n: number) => `원클릭 보정 (${n})`,
-    oneClickOptPitch: (toLabel: string) => `목표 음고 조정 포함 (${toLabel})`,
-    oneClickOptTrim: (label: string) => `무음 트림·정규화 새 파일 등록 (${label})`,
-    oneClickApplied: (parts: string[]) => `보정 적용됨: ${parts.join(' · ')}`,
-    oneClickUndo: '되돌리기',
-    oneClickOptimal: '현재 소재에 맞는 설정입니다.',
-    oneClickActionLabels: {
-      clarity: (from: string, to: string) => `명료도 ${from}→${to}`,
-      'vowel-mode': (from: string, to: string) => `모음 늘리기 ${from}→${to}`,
-      'flatten-pitch': () => '음 흔들림 펴기 ON',
-      'target-pitch': (from: string, to: string) => `목표 음고 ${from}→${to}`,
-      'trim-normalize': (_from: string, to: string) => `트림/정규화 (${to})`,
-    } as Record<string, (from: string, to: string) => string>,
-    oneClickDefaultNote: '기본은 설정 슬라이더만 변경하며, 음고·트림은 선택 항목입니다.',
-    multiPitchTitle: '다중 음계 (prefix.map)',
-    multiPitchEnable: '다중 음계 내보내기 사용 (서브폴더)',
-    multiPitchAuto2: '2음계 자동',
-    multiPitchAuto3: '3음계 자동',
-    multiPitchAdd: '음계 추가',
-    multiPitchMaxHint: '최대 4음계까지 지원합니다.',
-    multiPitchTabLabel: '음계 전환',
-    multiPitchExporting: (done: number, total: number) => `음계 ${done}/${total}`,
-    multiPitchEstimate: (files: number, mb: string) => `예상: 약 ${files.toLocaleString()}파일 · ${mb} MB (비압축)`,
-    multiPitchHeavyWarn: '파일 수/용량이 커서 내보내기에 시간과 메모리가 많이 소요될 수 있습니다.',
-    multiPitchPreviewNote: '미리보기는 현재 선택한 음계 탭 기준으로 생성됩니다.',
-    quickPitchLabel: '미리듣기 음계',
-    quickPitchMultiGroup: '등록된 다중 음계',
-    quickPitchAllGroup: '전체 음계 (C3~C6)',
-    multiPitchClear: '초기화',
-    timbreSetTitle: '음색 변주 세트 (Voice Color)',
-    timbreSetEnable: '음색 변주 함께 내보내기',
-    timbreBaseLabel: '기본',
-    timbreTabLabel: '음색 전환',
-    timbreEditAdvanced: '고급 탭에서 음색 편집',
-    timbreBuiltInNames: { power: '파워', soft: '소프트', falsetto: '팔세토(가성)' } as Record<string, string>,
-    timbreExportLayer: (done: number, total: number) => `레이어 ${done}/${total}`,
-  },
-  en: {
-    title: 'Easy Mode',
-    subtitle: 'Drop in sounds, pick default or per-vowel sources and strengths, listen, and get a Japanese (CV/CVVC/VCV), Korean (CV/CVVC), or English (ARPAsing) voicebank ZIP.',
-    vowelSource: 'Default vowel source (required)',
-    perVowelSources: 'Per-vowel sources (optional)',
-    perVowelSourcesHint: 'Assigned vowels use their own WAV (analyzed and pitch-matched independently). Unassigned vowels fall back to the default vowel source.',
-    useDefaultVowel: 'Use default vowel source',
-    resetVowelSources: 'Reset all to default',
-    consonantSource: 'Default consonant source (optional)',
-    perConsonantSources: 'Per-consonant sources (optional)',
-    perConsonantSourcesHint: 'Assign a WAV to a specific consonant to drive its noise/texture. Unassigned consonants fall back to the default consonant source or preset.',
-    useDefaultConsonant: 'Default source / preset',
-    resetConsonantSources: 'Reset consonant sources',
-    vowelPitchLabel: 'Pitch',
-    bulkVowelPitch: 'Set pitch for all vowels',
-    bulkVowelPitchPlaceholder: 'Apply pitch to all vowels...',
-    bulkVowelPitchAuto: 'Auto (reset all)',
-    otoSplitButton: 'Auto-split via oto.ini',
-    trimRange: 'Pick range',
-    quickPlay: 'Preview',
-    importBank: 'Import & Expand Existing UTAU',
-    bulkMapVowels: 'Auto-map vowel WAVs',
-    bulkMapConsonants: 'Auto-map consonant WAVs',
-    bulkMapResult: (matched: number, total: number) => `Auto-mapped ${matched} of ${total} files`,
-    consonantModeLabel: 'Consonant mode',
-    consonantModeTexture: 'Texture (Klatt)',
-    consonantModeClip: 'Direct clip',
-    consonantModeHint: 'When per-consonant WAVs (or imported bank consonants) are set, switch anytime between reshaping their texture or splicing the original consonant clips directly.',
-    testPhraseButton: 'Sing test phrase',
-    testPhraseStop: 'Stop test phrase',
-    testPhraseRendering: 'Rendering song...',
-    clarityBalance: 'Character <-> Clarity balance',
-    clarityBalanceHint: 'Adjusts vowel strength, material strength, consonant length, and consonant gain together. 0 outputs raw original WAVs directly with zero Klatt/glottal synthesis; 1–5 balance character to clarity.',
-    clarityLevels: ['Raw direct (No Klatt)', 'Raw character', 'Character focus', 'Balanced', 'Clarity focus', 'Max clarity'] as readonly string[],
-    clarityCustom: 'Custom',
-    qualityGuideButton: 'Quality guide',
-    clearAllBaked: (n: number) => `Unbake all ${n} cells`,
-    errorAnalyze: 'Source analysis failed',
-    errorBuild: 'Voicebank check failed',
-    errorPreview: 'Preview rendering failed',
-    errorExport: 'ZIP export failed',
-    dismissError: 'Dismiss',
-    none: 'None (use consonant presets)',
-    pick: 'Pick from the rack',
-    drop: 'Drop a sound file here or click to add',
-    level: 'Vowel strength',
-    levelHint: 'How much vowel formant to apply. 0 keeps the material (pitch only, with a short formant transition right after each consonant so it is heard); 5 applies the vowel formants fully.',
-    material: 'Material strength',
-    materialHint: 'How much of the material the formants shape. 5 = mostly the material, 0 = 45% material mixed with a glottal voice. As the vowel strength rises, some glottal harmonics are laid under it even at 5 so the vowels are heard (30% of what 0 gives, at vowel strength 5). Higher also puts the material’s attack into the stops (か·た·ぱ). At vowel strength 0 the vowels barely change.',
-    materialLinked: 'auto',
-    gender: 'Gender (formants)',
-    genderHint: 'Moves every formant (vowels and the consonant joins) together: lower for a deeper, darker (masculine) voice, higher for a thinner, brighter (feminine) one.',
-    materialUnlink: 'Link to vowel strength',
-    vowelShapes: 'Vowel shapes (whole bank)',
-    vowelShapesHint: 'Reshape a vowel with the tongue and lips in the tract tab. Used by every cell and CVVC / VCV line that sings it; a cell with its own vowel edit keeps its own.',
-    vowelShapeEdited: 'edited',
-    format: 'Format',
-    bankLanguage: 'Language',
-    bankLanguages: { ja: 'Japanese', ko: 'Korean', en: 'English' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'Standalone CV for OpenUtau\'s KO CV phonemizer: 19 onsets x 17 vowels = 323 cells and 49 batchim. oto.ini is UTF-8.',
-    koCvvcHint: 'For OpenUtau\'s built-in KO CVVC phonemizer. Includes CV, VC, vowel joins, batchim, and endings. oto.ini is UTF-8.',
-    koVcvHint: (lines: number, aliases: number) => `For OpenUtau's built-in KO VCV phonemizer. Applies intervocalic/post-sonorant lenis voicing (ㄱ/ㄷ/ㅂ/ㅈ) and post-ㄹ lateralization across ${lines} lines and ${aliases} aliases. oto.ini is UTF-8.`,
-    koCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
-    arpasingHint: (lines: number, aliases: number, cc: number) => `For OpenUtau's built-in English ARPAsing phonemizer. Generates ${lines} recording lines and ${aliases} diphone aliases across 16 vowels, 26 consonants, and ${cc} mandatory CC clusters. oto.ini is UTF-8.`,
-    enCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
-    includeCc: 'Include batchim-to-onset CC transitions',
-    includeCcHint: 'When off, OpenUtau connects the CV and batchim samples without a CC transition sample.',
-    includeExtras: 'Include breath, ending breath & vocal fry',
-    includeExtrasHint: 'Adds br1/br2 breaths, vf & vf V vocal fry, and ending breaths (V R).',
-    extrasSectionLabel: 'Breath · Vocal Fry · Ending Breath',
-    extrasBreathRow: 'Breath',
-    extrasVfRow: 'Fry+V',
-    extrasEndingRow: 'Ending',
-    extraLabels: { br1: 'br1 (short)', br2: 'br2 (long)', vf: 'vf (fry)' } as Record<string, string>,
-    exportPreview: 'Preview files',
-    phrasePresets: { twinkle: 'Twinkle Star', consonants: 'Consonant check', vowels: 'Vowel check', custom: 'Custom lyrics' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: 'e.g. cat stop sing / 가나다라 / あいうえお·sakura',
-    cpvPreviewLabel: 'C+V choppy preview',
-    recipePresetsTitle: 'Recipe Presets',
-    savePreset: 'Save current',
-    presetNamePlaceholder: 'Preset name...',
-    deletePreset: 'Delete',
-    exportPresets: 'Export',
-    importPresets: 'Import',
-    noPresets: 'No saved presets',
-    applyPreset: 'Apply',
-    batchim: 'Batchim',
-    englishVowelsLabel: 'English vowels (16)',
-    englishConsonantsLabel: 'Consonant + vowel preview',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', 'ko-vcv': 'VCV', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
-    vowelMode: 'Vowel length from',
-    vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
-    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
-      ? `Repeats the sound's steady stretch${loopMs !== null ? ` (${loopMs} ms)` : ''}. A short stretch repeats audibly fast.`
-      : `Stretches everything after the attack${tailMs !== null ? ` (${tailMs} ms)` : ''} to the vowel's length, pitch kept. Suits short effects.`,
-    shortLoop: 'The steady stretch is short, so the loop may repeat audibly fast. Try "Stretch whole sound".',
-    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `Adds ${aliases} VC / VV / ending aliases (${lines} recording lines) to the ${JAPANESE_TANDOKU.length} CVs, for OpenUtau's Japanese CVVC phonemizer.`
-      : format === 'vcv'
-        ? `Sings ${lines} recording lines at one pitch and cuts them into ${aliases} aliases ("a か" ...), for OpenUtau's Japanese VCV phonemizer.`
-        : 'One file per mora; works as is in UTAU and OpenUtau.',
-    lines: 'Recording lines',
-    linesHint: 'Click a line to hear it. Re-roll only the lines you do not like.',
-    problemOnly: 'Problem lines only',
-    rerollLine: 'Re-roll this line',
-    noProblemLines: 'No line has a problem.',
-    building: (done: number, total: number) => `Building line ${done}/${total}`,
-    pitch: 'Target pitch',
-    name: 'Voicebank name',
-    sourcePitch: 'Source pitch',
-    sourcePitchAuto: (hz: number | null) => hz ? `Auto (detected: ${hz.toFixed(0)} Hz)` : 'Auto (not found)',
-    sourcePitchHint: "When the source's pitch is not found or found wrong, pick its note and it is moved from there to the target pitch.",
-    flattenPitch: 'Even out pitch wobble',
-    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
-      ? 'Not applied while the source pitch is set by hand.'
-      : before === null ? 'The pitch of this sound cannot be followed, so it is left as is.'
-        : applied ? `The sound's own pitch wobble ${before.toFixed(0)} -> ${(after ?? before).toFixed(0)} cents`
-          : `Pitch is already steady (${before.toFixed(0)} cents), left as is.`,
-    bankConsonantLength: 'Consonant length (all)',
-    bankConsonantGain: 'Consonant strength (all)',
-    consonantHint: (match: number | null) => `Consonant loudness follows how loud the material actually sounds${match !== null ? ` (now ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}. Lower strengths lengthen consonants a little (x1.4 at 0). The sliders add on top.`,
-    reroll: 'Re-roll all',
-    export: 'Export ZIP',
-    exporting: 'Building...',
-    analyzing: 'Analyzing source...',
-    noSource: 'Pick a vowel source to fill the grid.',
-    check: 'Voicebank check',
-    checking: 'Checking...',
-    checkOk: 'No problems',
-    errors: (n: number) => `${n} error${n === 1 ? '' : 's'}`,
-    warnings: (n: number) => `${n} warning${n === 1 ? '' : 's'}`,
-    autoFixedNotice: (s: AutoFixSummary) => {
-      const parts: string[] = [];
-      if (s.levelRatioFixed > 0) parts.push(`consonant level (${s.levelRatioFixed})`);
-      if (s.shortVowelFixed > 0) parts.push(`short vowel (${s.shortVowelFixed})`);
-      if (s.stretchEnabled) parts.push('stretch mode');
-      if (s.seamFixed > 0) parts.push(`seam (${s.seamFixed})`);
-      return `Auto-fixed: ${parts.join(' · ')}`;
-    },
-    exportWithErrors: (n: number) => `The voicebank check found ${n} error(s). Export anyway?`,
-    rowPlay: 'Play row',
-    cell: 'Selected cell',
-    cellHint: 'Click a cell to hear it. (Ctrl/Shift+click or Multi-select to bulk-edit multiple cells)',
-    multiSelectMode: 'Multi-select',
-    selectAllCells: 'Select all',
-    clearSelection: 'Clear',
-    selectRow: 'Select / deselect row',
-    bulkCellsTitle: (n: number) => `Selected cells (${n})`,
-    bulkMixed: 'Mixed',
-    bulkSkippedBaked: (n: number) => `${n} baked cell(s) are skipped by bulk sliders.`,
-    bulkReroll: 'Re-roll selected',
-    bulkReset: 'Reset selected',
-    quickListen: 'Quick listen',
-    consonantLength: 'Consonant length',
-    consonantStrength: 'Consonant strength',
-    vowelLevel: 'Vowel strength',
-    followBank: 'Follows the bank setting',
-    transition: 'Transition speed',
-    vowelLength: 'Vowel length',
-    rerollCell: 'Re-roll this cell',
-    openAdvanced: 'Open in advanced',
-    openTract: 'Edit the vowel in the tract tab',
-    editedInTract: 'Uses a vowel edited in the tract tab',
-    openStudio: 'Edit in studio (bake)',
-    bakedNote: 'Baked: this cell uses the waveform edited in the studio and is skipped by re-rolls and naturalness changes.',
-    bakedMissing: 'The baked file is no longer in the rack, so the rendered sound is used.',
-    unbake: 'Unbake',
-    editedInAdvanced: 'Uses a consonant edited in advanced mode',
-    resetCell: 'Reset',
-    versionNotice: 'This recipe was made with an earlier renderer; it may sound different now.',
-    versionOk: 'OK',
-    sourceNotice: {
-      'source-not-sustained': 'The vowel source has little steady sound, so vowels loop a very short stretch.',
-      'source-unpitched': 'No pitch was found in the vowel source, so it was not moved to the target pitch. You can pick its note under "Source pitch".',
-    } as Record<string, string>,
-    codes: {
-      clipped: 'Clipping', silent: 'Silent', missing: 'Missing', 'oto-invalid': 'oto values', 'level-ratio': 'Consonant/vowel level', 'short-vowel': 'Short vowel', seam: 'Seam',
-      'source-not-sustained': 'No steady part', 'source-unpitched': 'No pitch',
-    } as Record<string, string>,
-    gridSearchPlaceholder: 'Search cells (e.g. か, 가, ka)...',
-    gridFilterAll: 'All',
-    gridFilterIssues: 'Issues',
-    gridFilterEdited: 'Edited',
-    gridNoMatch: 'No cells match the current filter.',
-    gridKeyboardHint: 'Arrows navigate · Space play/stop · Esc clear',
-    showAllIssues: (n: number) => `Show all ${n} issues`,
-    showFewerIssues: 'Show fewer',
-    advisorTitle: 'Source advice',
-    advisorScanning: 'Scanning rack...',
-    advisorKinds: {
-      'voice-rich': 'Rich voice',
-      'tonal-sparse': 'Sparse tonal',
-      'percussive-short': 'Short percussive',
-      'noisy-unpitched': 'Noise / consonant',
-      silent: 'Silent / weak',
-    } as Record<SourceKind, string>,
-    advisorReasons: {
-      'steady-long': 'Steady sustain',
-      'steady-short': 'Short sustain',
-      pitched: 'Pitched',
-      unpitched: 'Unpitched',
-      'pitch-far': 'Large pitch shift',
-      'harmonic-rich': 'Rich harmonics',
-      'harmonic-sparse': 'Sparse harmonics',
-      percussive: 'Strong attack',
-      'noisy-bright': 'Bright noise',
-      'lead-tail-silence': 'Long silence',
-      clipped: 'Clipped',
-      quiet: 'Low level',
-      silent: 'Silent',
-      'distinct-from-vowel': 'Separate file',
-    } as Record<SourceReasonCode, string>,
-    advisorVowelSwap: 'Better vowel candidate',
-    advisorConsonantPick: 'Suggested consonant source',
-    advisorApplySource: 'Use',
-    oneClickTitle: 'One-click fix',
-    oneClickApply: 'Apply one-click fix',
-    oneClickApplyCount: (n: number) => `One-click fix (${n})`,
-    oneClickOptPitch: (toLabel: string) => `Include target pitch (${toLabel})`,
-    oneClickOptTrim: (label: string) => `Trim / normalize into new file (${label})`,
-    oneClickApplied: (parts: string[]) => `Applied: ${parts.join(' · ')}`,
-    oneClickUndo: 'Undo',
-    oneClickOptimal: 'Settings already match this source.',
-    oneClickActionLabels: {
-      clarity: (from: string, to: string) => `Clarity ${from}→${to}`,
-      'vowel-mode': (from: string, to: string) => `Vowel mode ${from}→${to}`,
-      'flatten-pitch': () => 'Flatten pitch ON',
-      'target-pitch': (from: string, to: string) => `Target pitch ${from}→${to}`,
-      'trim-normalize': (_from: string, to: string) => `Trim/norm (${to})`,
-    } as Record<string, (from: string, to: string) => string>,
-    oneClickDefaultNote: 'Sliders apply by default; pitch and trim are opt-in.',
-    multiPitchTitle: 'Multi-pitch (prefix.map)',
-    multiPitchEnable: 'Export multi-pitch subfolders',
-    multiPitchAuto2: 'Auto 2 pitches',
-    multiPitchAuto3: 'Auto 3 pitches',
-    multiPitchAdd: 'Add pitch',
-    multiPitchMaxHint: 'Up to 4 pitches supported.',
-    multiPitchTabLabel: 'Pitch layer',
-    multiPitchExporting: (done: number, total: number) => `Pitch ${done}/${total}`,
-    multiPitchEstimate: (files: number, mb: string) => `Est: ~${files.toLocaleString()} files · ${mb} MB raw`,
-    multiPitchHeavyWarn: 'Large bank: export may take longer and use more memory.',
-    multiPitchPreviewNote: 'Preview shows the currently selected pitch tab.',
-    quickPitchLabel: 'Preview pitch',
-    quickPitchMultiGroup: 'Multi-pitch layers',
-    quickPitchAllGroup: 'All pitches (C3–C6)',
-    multiPitchClear: 'Clear',
-    timbreSetTitle: 'Timbre variations (Voice Color)',
-    timbreSetEnable: 'Export voice color variations',
-    timbreBaseLabel: 'Base',
-    timbreTabLabel: 'Timbre',
-    timbreEditAdvanced: 'Edit timbres in Advanced',
-    timbreBuiltInNames: { power: 'Power', soft: 'Soft', falsetto: 'Falsetto' } as Record<string, string>,
-    timbreExportLayer: (done: number, total: number) => `Layer ${done}/${total}`,
-  },
-  ja: {
-    title: '簡単モード',
-    subtitle: '音を入れて、基本・母音別ソースと強さを選び、日本語 (単独音・CVVC・連続音)・韓国語 (単独音・CVVC)・英語 (ARPAsing) の音源 ZIP を受け取ります。',
-    vowelSource: '基本母音ソース (必須)',
-    perVowelSources: '母音別ソース (任意)',
-    perVowelSourcesHint: '個別に WAV を指定した母音はそのソースを独立解析・音高補正して使います。未指定の母音は基本母音ソースを使います。',
-    useDefaultVowel: '基本母音ソースを使用',
-    resetVowelSources: 'すべて基本に戻す',
-    consonantSource: '基本子音ソース (任意)',
-    perConsonantSources: '子音別ソース (任意)',
-    perConsonantSourcesHint: '特定の子音に WAV を指定すると、その子音のノイズ・質感に優先使用します。未指定は基本子音ソースまたはプリセットを使います。',
-    useDefaultConsonant: '基本子音ソース / プリセット',
-    resetConsonantSources: '子音ソースをリセット',
-    vowelPitchLabel: '音高',
-    bulkVowelPitch: '母音音高を一括設定',
-    bulkVowelPitchPlaceholder: '個別母音の音高を一括変更...',
-    bulkVowelPitchAuto: '自動 (一括リセット)',
-    otoSplitButton: 'oto.ini で自動分割',
-    trimRange: '区間を手動選択',
-    quickPlay: '試聴',
-    importBank: '既存 UTAU 音源から拡張',
-    bulkMapVowels: '母音 WAV 一括割当',
-    bulkMapConsonants: '子音 WAV 一括割当',
-    bulkMapResult: (matched: number, total: number) => `${total} 件中 ${matched} 件を自動割当`,
-    consonantModeLabel: '子音の適用方式',
-    consonantModeTexture: '質感再利用',
-    consonantModeClip: '元クリップ接合',
-    consonantModeHint: '子音別 WAV (または読み込んだ音源の子音) がある場合、質感を再利用して合成するか元クリップをそのまま接合するかをいつでも切り替えられます。',
-    testPhraseButton: 'テスト歌唱を試聴',
-    testPhraseStop: 'テスト歌唱を停止',
-    testPhraseRendering: '歌唱を合成中...',
-    clarityBalance: '個性 ↔ 発音明瞭度バランス',
-    clarityBalanceHint: '母音の強さ・素材の強さ・子音の長さ・子音の強さをまとめて調整します。0 は人工声帯パルス・Klatt なしで原音をそのまま直通出力、1〜5 は個性から明瞭さへ調整します。',
-    clarityLevels: ['原音直通 (Klatt 0)', '個性最優先', '個性重視', 'バランス', '発音重視', '明瞭度最優先'] as readonly string[],
-    clarityCustom: 'カスタム',
-    qualityGuideButton: '品質ガイド',
-    clearAllBaked: (n: number) => `焼き込み ${n} 件をすべて解除`,
-    errorAnalyze: 'ソース解析中にエラーが発生しました',
-    errorBuild: '音源チェック中にエラーが発生しました',
-    errorPreview: '試聴の合成中にエラーが発生しました',
-    errorExport: 'ZIP 書き出し中にエラーが発生しました',
-    dismissError: '閉じる',
-    none: 'なし (子音プリセットを使用)',
-    pick: 'ラックから選択',
-    drop: '音声ファイルをドロップ、またはクリックして追加',
-    level: '母音の強さ',
-    levelHint: '母音フォルマントをどれだけかけるか。0 は素材そのまま (ピッチのみ合わせ、子音が聞こえるよう子音の直後だけ短くフォルマントをかける)、5 は母音フォルマントを最大にかけます。',
-    material: '素材の強さ',
-    materialHint: 'フォルマントをかける土台に素材をどれだけ残すか。5 は素材中心、0 は素材 45% に声帯音を混ぜます。母音の強さを上げると、母音が聞こえるよう 5 でも声帯音の倍音を少し敷きます (母音の強さ 5 で 0 のときの 30%)。高いほど破裂音 (か·た·ぱ) にも素材のアタックが混ざります。母音の強さが 0 なら母音はほぼ変わりません。',
-    materialLinked: '自動',
-    gender: 'ジェンダー (フォルマント)',
-    genderHint: 'すべての母音と子音のつなぎ目のフォルマントをまとめて動かします。下げると太く暗い (男性的な) 声、上げると細く明るい (女性的な) 声になります。',
-    materialUnlink: '母音の強さに連動',
-    vowelShapes: '母音の形 (音源全体)',
-    vowelShapesHint: '声道タブで舌・唇を使って母音の形を変えます。この母音を歌うすべてのマスと CVVC・連続音の行に使われます。マスで個別に編集した母音はそのマスのものが使われます。',
-    vowelShapeEdited: '編集済み',
-    format: '形式',
-    bankLanguage: '言語',
-    bankLanguages: { ja: '日本語', ko: '韓国語', en: '英語' } as Record<EasyBankLanguage, string>,
-    koFormatHint: 'OpenUtau の韓国語 KO CV フォネマイザー用の単独音: 初声 19 × 母音 17 = 323 個とパッチム 49 個。oto.ini は UTF-8 です。',
-    koCvvcHint: 'OpenUtau 標準の KO CVVC フォネマイザー用です。CV・VC・母音接続・パッチム・語尾 alias を作成し、oto.ini は UTF-8 です。',
-    koVcvHint: (lines: number, aliases: number) => `OpenUtau 標準の KO VCV フォネマイザー用の連続音です。母音・共鳴音後の平音有声化 (ㄱ/ㄷ/ㅂ/ㅈ) と ㄹ 後の側面音化を適用し、${lines} 行・${aliases} エイリアスを作成します。oto.ini は UTF-8 です。`,
-    koCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
-    arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau 標準の英語 ARPAsing フォネマイザー用です。16 母音・26 子音と必須 CC 子音群 ${cc} 種を含む ${lines} 行・${aliases} エイリアスを作成し、oto.ini は UTF-8 です。`,
-    enCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
-    includeCc: 'パッチム→初声の CC 接続音を含める',
-    includeCcHint: 'オフにすると CC 接続音を省略し、OpenUtau が CV とパッチムの音源を接続します。',
-    includeExtras: '息・語尾ブレス・ボーカルフライを含める',
-    includeExtrasHint: 'br1・br2 (息), vf・vf V (ボーカルフライ), 語尾ブレス (V R) を追加します。',
-    extrasSectionLabel: '息 · ボーカルフライ · 語尾ブレス',
-    extrasBreathRow: '息/フライ',
-    extrasVfRow: 'フライ+母音',
-    extrasEndingRow: '語尾ブレス',
-    extraLabels: { br1: 'br1 (短)', br2: 'br2 (長)', vf: 'vf (フライ)' } as Record<string, string>,
-    exportPreview: 'プレビュー',
-    phrasePresets: { twinkle: 'きらきら星', consonants: '子音・発音チェック', vowels: '母音チェック', custom: '自由入力' } as Record<TestPhrasePresetId, string>,
-    customLyricsPlaceholder: '例: あいうえお·sakura / 가나다라 / cat stop sing',
-    cpvPreviewLabel: 'C+V ぶつ切り試聴',
-    recipePresetsTitle: 'レシピプリセット',
-    savePreset: '現在の設定を保存',
-    presetNamePlaceholder: 'プリセット名...',
-    deletePreset: '削除',
-    exportPresets: '書き出し',
-    importPresets: '読み込み',
-    noPresets: '保存済みプリセットなし',
-    applyPreset: '適用',
-    batchim: 'パッチム',
-    englishVowelsLabel: '英語母音 (16)',
-    englishConsonantsLabel: '子音＋母音プレビュー',
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', 'ko-vcv': '連続音', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
-    vowelMode: '母音の伸ばし方',
-    vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
-    vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
-      ? `音の安定した区間${loopMs !== null ? ` (${loopMs} ms)` : ''}を繰り返して母音を伸ばします。区間が短いと繰り返しが速く聞こえます。`
-      : `アタック後の音全体${tailMs !== null ? ` (${tailMs} ms)` : ''}を音高はそのまま母音の長さまで伸ばします。短い効果音に向いています。`,
-    shortLoop: '繰り返し区間が短く、ループが速く聞こえることがあります。「丸ごと伸ばす」を試してください。',
-    formatHint: (format: EasyBankFormat, lines: number, aliases: number) => format === 'cvvc'
-      ? `単独音 ${JAPANESE_TANDOKU.length} 個に VC・VV・語尾 ${aliases} 個 (録音行 ${lines} 行) を加えます。OpenUtau の日本語 CVVC フォネマイザーで歌います。`
-      : format === 'vcv'
-        ? `録音行 ${lines} 行を一つの音高で続けて歌い、切り分けて ${aliases} 個のエイリアス (「a か」など) を作ります。OpenUtau の日本語 VCV フォネマイザーで歌います。`
-        : '1 音 1 ファイル。UTAU でも OpenUtau でもそのまま使えます。',
-    lines: '録音行',
-    linesHint: '行をクリックすると聴けます。気に入らない行だけ引き直せます。',
-    problemOnly: '問題のある行のみ',
-    rerollLine: 'この行を引き直し',
-    noProblemLines: '問題のある行はありません。',
-    building: (done: number, total: number) => `${done}/${total} 行目を作成中`,
-    pitch: '目標の音高',
-    name: '音源名',
-    sourcePitch: '元の音高',
-    sourcePitchAuto: (hz: number | null) => hz ? `自動 (検出: ${hz.toFixed(0)} Hz)` : '自動 (検出できず)',
-    sourcePitchHint: '音高が見つからない・誤って検出されたときは、音の高さを直接選ぶとそこから目標の音高へ移します。',
-    flattenPitch: '音の揺れをならす',
-    flattenInfo: (before: number | null, after: number | null, applied: boolean, manual: boolean) => manual
-      ? '元の音高を直接選んだときは揺れをならしません。'
-      : before === null ? '音高を追えない音なので、そのままにします。'
-        : applied ? `音そのものの音高の揺れ ${before.toFixed(0)} → ${(after ?? before).toFixed(0)} cents`
-          : `揺れが小さい (${before.toFixed(0)} cents) のでそのままにします。`,
-    bankConsonantLength: '子音の長さ (全体)',
-    bankConsonantGain: '子音の強さ (全体)',
-    consonantHint: (match: number | null) => `子音の音量は素材の聞こえる大きさに自動で合わせます${match !== null ? ` (現在 ${match >= 0 ? '+' : ''}${match.toFixed(1)} dB)` : ''}。強さが低いほど子音を少し長くします (0 で 1.4 倍)。スライダーはその上に加えます。`,
-    reroll: '全体を引き直し',
-    export: 'ZIP 書き出し',
-    exporting: '作成中...',
-    analyzing: 'ソースを解析中...',
-    noSource: '母音ソースを選ぶと 50 音表が埋まります。',
-    check: '音源チェック',
-    checking: 'チェック中...',
-    checkOk: '問題なし',
-    errors: (n: number) => `エラー ${n}`,
-    warnings: (n: number) => `警告 ${n}`,
-    autoFixedNotice: (s: AutoFixSummary) => {
-      const parts: string[] = [];
-      if (s.levelRatioFixed > 0) parts.push(`子音音量 ${s.levelRatioFixed}件`);
-      if (s.shortVowelFixed > 0) parts.push(`短い母音 ${s.shortVowelFixed}件`);
-      if (s.stretchEnabled) parts.push('ストレッチ切替');
-      if (s.seamFixed > 0) parts.push(`つなぎ目 ${s.seamFixed}行`);
-      return `自動補正済み: ${parts.join(' · ')}`;
-    },
-    exportWithErrors: (n: number) => `音源チェックでエラーが ${n} 件あります。それでも書き出しますか？`,
-    rowPlay: '行を聴く',
-    cell: '選択したマス',
-    cellHint: 'マスを押すとすぐ試聴できます。(Ctrl/Shift+クリックまたは複数選択で一括編集)',
-    multiSelectMode: '複数選択',
-    selectAllCells: '全選択',
-    clearSelection: '選択解除',
-    selectRow: 'この行を全選択/解除',
-    bulkCellsTitle: (n: number) => `選択したマス (${n}件一括編集)`,
-    bulkMixed: '混在',
-    bulkSkippedBaked: (n: number) => `焼き込み済みの ${n} 件は一括スライダーの対象外です。`,
-    bulkReroll: '選択マスを引き直し',
-    bulkReset: '選択マスを初期化',
-    quickListen: 'すぐに試聴',
-    consonantLength: '子音の長さ',
-    consonantStrength: '子音の強さ',
-    vowelLevel: '母音の強さ',
-    followBank: '全体設定に従う',
-    transition: 'わたりの速さ',
-    vowelLength: '母音の長さ',
-    rerollCell: 'このマスを引き直し',
-    openAdvanced: '詳細で開く',
-    openTract: '声道タブで母音を編集',
-    editedInTract: '声道タブで編集した母音を使用中',
-    openStudio: 'スタジオで編集 (焼き込み)',
-    bakedNote: '焼き込み済みのマスです。スタジオで編集した波形をそのまま使い、引き直しや自然さの変更の対象外です。',
-    bakedMissing: '焼き込んだファイルがラックにないため、再レンダーした音を使っています。',
-    unbake: '焼き込みを解除',
-    editedInAdvanced: '詳細モードで編集した子音を使用中',
-    resetCell: '既定値に戻す',
-    versionNotice: 'このレシピは以前のレンダラーで作られたため、音が変わる場合があります。',
-    versionOk: 'OK',
-    sourceNotice: {
-      'source-not-sustained': '母音ソースに持続する部分が少なく、ごく短い区間を繰り返して母音を作ります。',
-      'source-unpitched': '母音ソースから音高が見つからず、目標の音高に移していません。「元の音高」で音の高さを直接選べます。',
-    } as Record<string, string>,
-    codes: {
-      clipped: 'クリップ', silent: '無音', missing: '欠落', 'oto-invalid': 'oto 値', 'level-ratio': '子音/母音レベル比', 'short-vowel': '短い母音', seam: 'つなぎ目',
-      'source-not-sustained': '持続部なし', 'source-unpitched': '音高なし',
-    } as Record<string, string>,
-    gridSearchPlaceholder: '音節を検索 (例: か, 가, ka)...',
-    gridFilterAll: 'すべて',
-    gridFilterIssues: '問題あり',
-    gridFilterEdited: '編集済み',
-    gridNoMatch: '条件に一致するマスがありません。',
-    gridKeyboardHint: '矢印キー移動 · Space 再生/停止 · Esc 解除',
-    showAllIssues: (n: number) => `全 ${n} 件を表示`,
-    showFewerIssues: '折りたたむ',
-    advisorTitle: '素材おすすめ',
-    advisorScanning: 'ライブラリ解析中...',
-    advisorKinds: {
-      'voice-rich': '音声・倍音豊富',
-      'tonal-sparse': '単調・倍音少',
-      'percussive-short': '短い打撃音',
-      'noisy-unpitched': 'ノイズ・子音向け',
-      silent: '無音注意',
-    } as Record<SourceKind, string>,
-    advisorReasons: {
-      'steady-long': '持続区間十分',
-      'steady-short': '持続区間短い',
-      pitched: '音高あり',
-      unpitched: '無音高',
-      'pitch-far': '音高差大きい',
-      'harmonic-rich': '倍音豊富',
-      'harmonic-sparse': '倍音少ない',
-      percussive: 'アタック強い',
-      'noisy-bright': '高域ノイズ',
-      'lead-tail-silence': '前後無音長い',
-      clipped: 'クリップ注意',
-      quiet: '音量小さい',
-      silent: '無音',
-      'distinct-from-vowel': '別ファイル',
-    } as Record<SourceReasonCode, string>,
-    advisorVowelSwap: 'おすすめの母音候補',
-    advisorConsonantPick: 'おすすめの子音ソース',
-    advisorApplySource: '適用',
-    oneClickTitle: 'ワンクリック補正',
-    oneClickApply: 'ワンクリック補正を適用',
-    oneClickApplyCount: (n: number) => `ワンクリック補正 (${n})`,
-    oneClickOptPitch: (toLabel: string) => `目標音高の調整を含む (${toLabel})`,
-    oneClickOptTrim: (label: string) => `無音トリム・正規化を新規登録 (${label})`,
-    oneClickApplied: (parts: string[]) => `適用済み: ${parts.join(' · ')}`,
-    oneClickUndo: '元に戻す',
-    oneClickOptimal: '現在の素材に適した設定です。',
-    oneClickActionLabels: {
-      clarity: (from: string, to: string) => `明瞭度 ${from}→${to}`,
-      'vowel-mode': (from: string, to: string) => `母音延長 ${from}→${to}`,
-      'flatten-pitch': () => '音揺れ平坦化 ON',
-      'target-pitch': (from: string, to: string) => `目標音高 ${from}→${to}`,
-      'trim-normalize': (_from: string, to: string) => `トリム/正規化 (${to})`,
-    } as Record<string, (from: string, to: string) => string>,
-    oneClickDefaultNote: '既定では設定スライダーのみ適用し、音高・トリムは任意です。',
-    multiPitchTitle: '多音階 (prefix.map)',
-    multiPitchEnable: '多音階サブフォルダで書き出し',
-    multiPitchAuto2: '2音階自動',
-    multiPitchAuto3: '3音階自動',
-    multiPitchAdd: '音階追加',
-    multiPitchMaxHint: '最大4音階まで対応しています。',
-    multiPitchTabLabel: '音階切替',
-    multiPitchExporting: (done: number, total: number) => `音階 ${done}/${total}`,
-    multiPitchEstimate: (files: number, mb: string) => `目安: 約 ${files.toLocaleString()}ファイル · ${mb} MB (非圧縮)`,
-    multiPitchHeavyWarn: '大容量のため書き出しに時間とメモリが多くかかる場合があります。',
-    multiPitchPreviewNote: 'プレビューは選択中の音階タブを基準に生成されます。',
-    quickPitchLabel: '試聴音階',
-    quickPitchMultiGroup: '登録済みの多音階',
-    quickPitchAllGroup: '全音階 (C3〜C6)',
-    multiPitchClear: 'クリア',
-    timbreSetTitle: '音色バリエーション (Voice Color)',
-    timbreSetEnable: '音色バリエーションを書き出し',
-    timbreBaseLabel: '基本',
-    timbreTabLabel: '音色切替',
-    timbreEditAdvanced: '詳細タブで音色を編集',
-    timbreBuiltInNames: { power: 'パワー', soft: 'ソフト', falsetto: 'ファルセット(裏声)' } as Record<string, string>,
-    timbreExportLayer: (done: number, total: number) => `レイヤー ${done}/${total}`,
-  },
-} as const;
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const PITCH_OPTIONS = Array.from({ length: 37 }, (_, k) => {
@@ -912,75 +165,7 @@ const monoOf = (buffer: AudioBuffer) => {
   return { samples: out, sampleRate: buffer.sampleRate };
 };
 
-/**
- * A slider that moves freely under the finger: the value is handed up at most every 150 ms while
- * dragging and once more on release, since each hand-up re-renders the whole screen (slow on phones).
- */
-const Slider: React.FC<{ label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void; testId?: string }> = ({ label, value, min, max, step, display, onChange, testId }) => {
-  const [draft, setDraft] = useState<number | null>(null);
-  const latest = useRef(value);
-  const timer = useRef<number | null>(null);
-  // The handler the drag began with: a value still pending goes there, even if the slider has
-  // meanwhile been handed another cell's value and handler.
-  const pending = useRef<((v: number) => void) | null>(null);
-  // Not dragging: follow the value from above (a reset, an undo, another cell).
-  if (timer.current === null && draft === null) latest.current = value;
-  const commit = () => {
-    if (timer.current !== null) { window.clearTimeout(timer.current); timer.current = null; }
-    const to = pending.current;
-    pending.current = null;
-    if (to) to(latest.current);
-  };
-  const flush = () => {
-    commit();
-    setDraft(null);
-  };
-  // Once the value from above has caught up (nothing pending), show it, not the draft: a drag
-  // that ended without a release event (touch cancelled) must not leave the handle behind.
-  useEffect(() => {
-    if (timer.current === null && pending.current === null) setDraft(null);
-  }, [value]);
-  // Unmounted mid-drag (another cell selected): the last value still reaches its own cell.
-  useEffect(() => () => commit(), []); // eslint-disable-line react-hooks/exhaustive-deps
-  return (
-    <label className="block space-y-1">
-      <span className="flex items-center justify-between text-[11px] font-black text-slate-500">
-        {label}
-        <span className="font-mono text-slate-700">{display}</span>
-      </span>
-      <input
-        data-testid={testId}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={draft ?? value}
-        onChange={e => {
-          const v = Number(e.target.value);
-          latest.current = v;
-          setDraft(v);
-          if (!pending.current) pending.current = onChange;
-          if (timer.current === null) {
-            timer.current = window.setTimeout(() => {
-              timer.current = null;
-              const to = pending.current;
-              pending.current = null;
-              to?.(latest.current);
-            }, 150);
-          }
-        }}
-        onPointerUp={flush}
-        onPointerCancel={flush}
-        onTouchEnd={flush}
-        onKeyUp={flush}
-        onBlur={flush}
-        className="w-full h-1.5 rounded-full appearance-none bg-slate-200 accent-indigo-500"
-      />
-    </label>
-  );
-};
-
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract, onOpenTimbreEditor }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract, onOpenTimbreEditor, otoOverrides = {}, onClearOtoOverrides, onOpenOtoEditor, otoImportRef }) => {
   const { language } = useLanguage();
   const feedback = useAppFeedback();
   const text = TEXT[language];
@@ -1007,6 +192,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
   const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
+  const [bankIcon, setBankIcon] = useState<VoicebankIconAsset | null>(null);
+  const [includeSampleWav, setIncludeSampleWav] = useState<boolean>(true);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [otoSplitOpen, setOtoSplitOpen] = useState(false);
   const [rangePicker, setRangePicker] = useState<{
@@ -1077,6 +264,36 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const [gridOpen, setGridOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('otonashi-easy-grid-open') !== '0'; } catch { return true; }
   });
+  const isMobile = useIsMobile();
+  const [mobileTab, setMobileTab] = useState<'preview' | 'source' | 'grid' | 'tune'>('preview');
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileAcc, setMobileAcc] = useState<{ output: boolean; advanced: boolean; tune: boolean }>({ output: false, advanced: false, tune: false });
+  const toggleMobileAcc = (key: 'output' | 'advanced' | 'tune') => setMobileAcc(prev => ({ ...prev, [key]: !prev[key] }));
+  const mobileTabLabels = useMemo(() => (
+    language === 'ko'
+      ? {
+          preview: '미리듣기', source: '소스', grid: '그리드', tune: '조정',
+          goSource: '소스 등록하러 가기', closeSheet: '닫기', sheetHint: '칸을 누르면 편집 시트가 열립니다.',
+          accOutput: '출력 규격 (언어 · 포맷 · 피치)',
+          accAdvanced: '고급 음색 · 피치 옵션',
+          accTune: '세부 음색 · 프리셋',
+        }
+      : language === 'ja'
+        ? {
+            preview: '試聴', source: '素材', grid: 'グリッド', tune: '調整',
+            goSource: '素材を登録する', closeSheet: '閉じる', sheetHint: 'マスを押すと編集シートが開きます。',
+            accOutput: '出力仕様 (言語・形式・音高)',
+            accAdvanced: '詳細音色・ピッチ設定',
+            accTune: '詳細音色・プリセット',
+          }
+        : {
+            preview: 'Preview', source: 'Source', grid: 'Grid', tune: 'Tune',
+            goSource: 'Go to Source', closeSheet: 'Close', sheetHint: 'Tap a cell to open the editor sheet.',
+            accOutput: 'Output (Language · Format · Pitch)',
+            accAdvanced: 'Advanced Timbre & Pitch',
+            accTune: 'Voice Details & Presets',
+          }
+  ), [language]);
   const toggleGrid = () => setGridOpen(open => {
     try { localStorage.setItem('otonashi-easy-grid-open', open ? '0' : '1'); } catch { /* storage unavailable */ }
     return !open;
@@ -1757,6 +974,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         const range = bankEntries.slice(lo, hi + 1).map(x => x.alias);
         setSelectedAliases(prev => Array.from(new Set(e.ctrlKey || e.metaKey || multiSelectMode ? [...prev, ...range] : range)));
         setSelected(entry.alias);
+        if (isMobile) setMobileSheetOpen(true);
         const r = renderCell(entry);
         if (r) void playSamples(r.samples, entry.alias);
         return;
@@ -1769,11 +987,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         setSelected(exists ? (next[next.length - 1] ?? null) : entry.alias);
         return next;
       });
+      if (isMobile) setMobileSheetOpen(true);
       const r = renderCell(entry);
       if (r) void playSamples(r.samples, entry.alias);
       return;
     }
     playCell(entry);
+    if (isMobile) setMobileSheetOpen(true);
   };
 
   const toggleRowSelection = (cells: Array<TandokuEntry | null>) => {
@@ -2094,7 +1314,38 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         }
       }
       if (!files) return;
-      const zipEntries: ZipFileInput[] = files.map(f => ({
+      let sampleWavBytes: Uint8Array | null = null;
+      if (includeSampleWav && synthClientRef.current) {
+        try {
+          const rendered = await synthClientRef.current.renderTestPhrase(
+            prepared,
+            settings,
+            bankLanguage,
+            bakedAudio,
+            {
+              presetId: phrasePresetId,
+              customLyrics: phrasePresetId === 'custom' ? customLyrics : undefined,
+              cpvStyle: cpvPreviewStyle,
+            },
+          );
+          if (rendered && rendered.samples.length > 0) {
+            const g = gainForPeak(peakOf(rendered.samples), -1);
+            const normalized = new Float32Array(rendered.samples.length);
+            for (let i = 0; i < rendered.samples.length; i++) normalized[i] = rendered.samples[i] * g;
+            sampleWavBytes = encodeWav16({ sampleRate: rendered.sampleRate, channels: [normalized] });
+          }
+        } catch {
+          // Non-fatal: still export the voicebank even if sample.wav preview rendering fails.
+        }
+      }
+      const packagedFiles = applyVoicebankPackageExtras(files, {
+        encoding: bankLanguage === 'ja' ? 'shift_jis' : 'utf-8',
+        iconBytes: bankIcon?.bytes ?? null,
+        iconFilename: bankIcon?.filename ?? null,
+        sampleWavBytes,
+        otoOverrides,
+      });
+      const zipEntries: ZipFileInput[] = packagedFiles.map(f => ({
         path: `${folderName}/${f.path}`,
         data: f.bytes,
         store: /\.wav$/i.test(f.path),
@@ -2163,6 +1414,86 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     const f = await synthClientRef.current!.getExportFile(buildId, path);
     return f ? f.bytes : null;
   };
+
+  const buildOtoTabSession = async (): Promise<OtoTabSession | null> => {
+    if (!prepared || !synthClientRef.current) {
+      feedback.toast(
+        language === 'ko'
+          ? '간편 모드에서 먼저 모음 소스를 선택해 주세요.'
+          : language === 'ja'
+            ? 'かんたんモードで先に母音素材を選択してください。'
+            : 'Please select a vowel source in Easy Mode first.',
+        'warning',
+      );
+      return null;
+    }
+    const client = synthClientRef.current;
+    let result = bank && bank.token === buildInputToken ? bank : null;
+    if (!result) {
+      result = await buildBank(prepared, buildInputToken);
+      if (!result) return null;
+      setBank(result);
+    }
+    let buildId = result.buildId;
+    let entries = null;
+    try {
+      entries = await client.listExportFiles(buildId);
+    } catch {
+      const rebuilt = await buildBank(prepared, buildInputToken);
+      if (!rebuilt) return null;
+      setBank(rebuilt);
+      buildId = rebuilt.buildId;
+      entries = await client.listExportFiles(buildId);
+    }
+    if (!entries) return null;
+
+    const encoding: 'shift_jis' | 'utf-8' = bankLanguage === 'ja' ? 'shift_jis' : 'utf-8';
+    const otoPaths = entries.filter(e => {
+      const low = e.path.toLowerCase();
+      return low === 'oto.ini' || low.endsWith('/oto.ini');
+    });
+    if (otoPaths.length === 0) return null;
+
+    const otoEntries: ParsedOtoEntry[] = [];
+    for (const op of otoPaths) {
+      const f = await client.getExportFile(buildId, op.path);
+      if (!f) continue;
+      for (const item of parseOtoIni(decodeOtoText(f.bytes, encoding))) {
+        otoEntries.push(item);
+      }
+    }
+    if (otoEntries.length === 0) return null;
+
+    const pathByLower = new Map<string, string>();
+    for (const e of entries) {
+      pathByLower.set(e.path.toLowerCase(), e.path);
+      const base = e.path.split('/').pop()?.toLowerCase();
+      if (base && !pathByLower.has(base)) pathByLower.set(base, e.path);
+    }
+
+    return {
+      token: Date.now(),
+      source: 'easy',
+      encoding,
+      entries: otoEntries,
+      wavBytesByPath: {},
+      fetchWavBytes: async filename => {
+        const resolved = pathByLower.get(filename.toLowerCase()) ?? pathByLower.get(filename.split('/').pop()?.toLowerCase() ?? '');
+        if (!resolved) return null;
+        const f = await client.getExportFile(buildId, resolved);
+        return f ? f.bytes : null;
+      },
+    };
+  };
+
+  if (otoImportRef) {
+    otoImportRef.current = buildOtoTabSession;
+  }
+  useEffect(() => {
+    return () => {
+      if (otoImportRef) otoImportRef.current = null;
+    };
+  }, [otoImportRef]);
 
   const handleSavePreset = () => {
     const name = newPresetName.trim() || `${settings.name || 'preset'} (${settings.level}/5)`;
@@ -2382,11 +1713,11 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   }, [isActive, importModalOpen, otoSplitOpen, rangePicker, qualityHelpOpen]);
 
   return (
-    <div data-testid="easy-mode-screen" className="flex-1 p-6 flex flex-col gap-5 overflow-y-auto custom-scrollbar font-sans">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+    <div data-testid="easy-mode-screen" className={`flex-1 flex flex-col overflow-y-auto custom-scrollbar font-sans ${isMobile ? 'p-3 pb-24 gap-3' : 'p-6 gap-5'}`}>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="flex items-center gap-2 text-xl font-black text-slate-800"><Wand2 size={22} className="text-indigo-500" /> {text.title}</h2>
+            <h2 className={`flex items-center gap-2 font-black text-slate-800 ${isMobile ? 'text-base' : 'text-xl'}`}><Wand2 size={isMobile ? 18 : 22} className="text-indigo-500" /> {text.title}</h2>
             <button
               type="button"
               data-testid="easy-quality-help-button"
@@ -2399,8 +1730,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               <span>{text.qualityGuideButton}</span>
             </button>
           </div>
-          <p className="mt-1 text-xs font-bold text-slate-500">{text.subtitle}</p>
+          {!isMobile && <p className="mt-1 text-xs font-bold text-slate-500">{text.subtitle}</p>}
         </div>
+        {!isMobile && (
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -2421,7 +1753,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} {exporting ? (exportProgress ? `${text.exporting} ${(multiPitchEnabled || timbreExportPresets.length > 0) ? text.timbreExportLayer(exportProgress[0], exportProgress[1]) : `${exportProgress[0]}/${exportProgress[1]}`}` : text.exporting) : text.export}
           </button>
         </div>
+        )}
       </div>
+
+      {isMobile && (
+        <div
+          data-testid="easy-mobile-tabs"
+          role="tablist"
+          className="sticky top-0 z-20 -mx-3 grid grid-cols-4 gap-1 border-y border-slate-200 bg-white/95 px-3 py-1.5 backdrop-blur-sm"
+        >
+          {(['preview', 'source', 'grid', 'tune'] as const).map(tab => {
+            const active = mobileTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                data-testid={`easy-mobile-tab-${tab}`}
+                aria-selected={active}
+                onClick={() => { setMobileTab(tab); setMobileSheetOpen(false); }}
+                className={`rounded-lg py-2 text-xs font-black transition-colors ${active ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'}`}
+              >
+                {mobileTabLabels[tab]}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {runtimeError && (
         <div data-testid="easy-runtime-error" className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800">
@@ -2445,7 +1803,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
       )}
 
       <div className="flex flex-col gap-5 xl:flex-row">
-        <div className="flex w-full flex-col gap-4 xl:w-80 xl:shrink-0">
+        <div className={`w-full flex-col gap-4 xl:w-80 xl:shrink-0 ${isMobile && mobileTab !== 'source' ? 'hidden' : 'flex'}`}>
           <div
             data-testid="easy-drop"
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
@@ -2856,6 +2214,24 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             )}
           </div>
 
+          {isMobile && (
+            <button
+              type="button"
+              data-testid="easy-mobile-acc-output"
+              aria-expanded={mobileAcc.output}
+              onClick={() => toggleMobileAcc('output')}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-black text-slate-700"
+            >
+              <span className="flex items-center gap-1.5">
+                <ChevronDown size={14} className={`transition-transform ${mobileAcc.output ? '' : '-rotate-90'}`} />
+                {mobileTabLabels.accOutput}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                {bankLanguage.toUpperCase()} · {text.formats[format]}
+              </span>
+            </button>
+          )}
+          <div className={`flex-col gap-4 ${isMobile && !mobileAcc.output ? 'hidden' : 'flex'}`}>
           <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.bankLanguage}</span>
             <div className="grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-100 p-1">
@@ -2996,201 +2372,85 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             </label>
           </div>
 
-          <div data-testid="easy-multipitch-card" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-black text-slate-600">{text.multiPitchTitle}</span>
-              <div className="flex items-center gap-1.5">
-                {multiPitchPitches.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="easy-multipitch-clear"
-                    onClick={() => updateMultiPitch(false, [])}
-                    className="rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    {text.multiPitchClear}
-                  </button>
-                )}
-                {multiPitchEnabled && (
-                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-700">
-                    {multiPitchPitches.length}
-                  </span>
-                )}
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
-              <input
-                type="checkbox"
-                data-testid="easy-multipitch-enable"
-                checked={multiPitchEnabled}
-                onChange={e => {
-                  if (e.target.checked) {
-                    const base = multiPitchPitches.length >= 2
-                      ? multiPitchPitches
-                      : generateMultiPitchSuggestions(activeVowelProfile?.recommendedBasePitchHz ?? settings.targetHz, 2);
-                    updateMultiPitch(true, base);
-                  } else {
-                    updateMultiPitch(false, multiPitchPitches);
-                  }
-                }}
-              />
-              {text.multiPitchEnable}
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                data-testid="easy-multipitch-auto-2"
-                onClick={() => applyMultiPitchPreset(2)}
-                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
-              >
-                {text.multiPitchAuto2}
-              </button>
-              <button
-                type="button"
-                data-testid="easy-multipitch-auto-3"
-                onClick={() => applyMultiPitchPreset(3)}
-                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
-              >
-                {text.multiPitchAuto3}
-              </button>
-            </div>
-            {multiPitchPitches.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {multiPitchPitches.map(p => {
-                  const active = Math.abs(settings.targetHz - p.hz) < 1;
-                  return (
-                    <span
-                      key={p.label}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black ${active ? 'border-indigo-400 bg-indigo-100 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => selectPreviewPitch(p.hz)}
-                        title={`${p.hz} Hz`}
-                      >
-                        {p.label}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`easy-multipitch-remove-${p.label}`}
-                        onClick={() => updateMultiPitch(multiPitchEnabled, multiPitchPitches.filter(x => x.label !== p.label))}
-                        className="ml-0.5 rounded-full p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
-                        aria-label={`Remove ${p.label}`}
-                      >
-                        <X size={10} />
-                      </button>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-            {multiPitchPitches.length < 4 && (
-              <div className="flex items-center gap-1.5">
-                <select
-                  data-testid="easy-multipitch-add-select"
-                  value={addPitchHz}
-                  onChange={e => setAddPitchHz(e.target.value)}
-                  className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-bold text-slate-700"
-                >
-                  {PITCH_OPTIONS.map(p => <option key={p.label} value={p.hz}>{p.label} ({p.hz} Hz)</option>)}
-                </select>
-                <button
-                  type="button"
-                  data-testid="easy-multipitch-add-btn"
-                  onClick={() => {
-                    const hit = PITCH_OPTIONS.find(p => Math.abs(p.hz - Number(addPitchHz)) < 0.5);
-                    if (!hit) return;
-                    const next = [...multiPitchPitches, { label: hit.label, hz: hit.hz, suffix: `_${hit.label}` }];
-                    updateMultiPitch(next.length >= 2, next);
-                  }}
-                  className="shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-black text-slate-700 hover:bg-slate-50"
-                >
-                  {text.multiPitchAdd}
-                </button>
-              </div>
-            )}
-            {(() => {
-              const est = SINGLE_PITCH_ESTIMATE[format];
-              const pitchCount = multiPitchEnabled ? Math.max(2, multiPitchPitches.length) : 1;
-              const layerCount = pitchCount * (1 + timbreExportPresets.length);
-              const estFiles = est.files * layerCount + 4;
-              const estMb = est.mb * layerCount;
-              const heavy = estFiles >= 900 || estMb >= 120;
-              return (
-                <>
-                  {(multiPitchEnabled || timbreExportPresets.length > 0) && (
-                    <p className={`rounded-lg px-2 py-1 text-[10px] font-bold ${heavy ? 'bg-amber-50 text-amber-800' : 'bg-slate-50 text-slate-600'}`}>
-                      {text.multiPitchEstimate(estFiles, estMb.toFixed(1))}
-                      {heavy ? ` · ${text.multiPitchHeavyWarn}` : ''}
-                    </p>
-                  )}
-                  <p className="text-[10px] font-bold leading-snug text-slate-400">
-                    {text.multiPitchMaxHint}
-                  </p>
-                </>
-              );
-            })()}
           </div>
 
-          <div data-testid="easy-timbre-set-card" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1 text-[11px] font-black text-slate-600">
-                <Palette size={12} className="text-indigo-500" /> {text.timbreSetTitle}
+          {isMobile && (
+            <button
+              type="button"
+              data-testid="easy-mobile-acc-advanced"
+              aria-expanded={mobileAcc.advanced}
+              onClick={() => toggleMobileAcc('advanced')}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-black text-slate-700"
+            >
+              <span className="flex items-center gap-1.5">
+                <ChevronDown size={14} className={`transition-transform ${mobileAcc.advanced ? '' : '-rotate-90'}`} />
+                {mobileTabLabels.accAdvanced}
               </span>
-              {timbreExportPresets.length > 0 && (
-                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-700">
-                  +{timbreExportPresets.length}
-                </span>
-              )}
-            </div>
-            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
-              <input
-                type="checkbox"
-                data-testid="easy-timbre-enable"
-                checked={timbreSet.enabled && timbreSet.selectedPresetIds.length > 0}
-                onChange={e => onRecipeChange({
-                  ...recipe,
-                  timbreSet: {
-                    ...timbreSet,
-                    enabled: e.target.checked && (timbreSet.selectedPresetIds.length > 0 || allTimbrePresets.length > 0),
-                    selectedPresetIds: e.target.checked && timbreSet.selectedPresetIds.length === 0
-                      ? ['power', 'soft', 'falsetto']
-                      : timbreSet.selectedPresetIds,
-                  },
-                })}
-              />
-              {text.timbreSetEnable}
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {allTimbrePresets.map(p => {
-                const checked = timbreSet.selectedPresetIds.includes(p.id);
-                return (
-                  <label
-                    key={p.id}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black transition-colors ${checked ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`}
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`easy-timbre-toggle-${p.id}`}
-                      checked={checked}
-                      onChange={() => toggleTimbreExportId(p.id)}
-                      className="h-3 w-3 accent-indigo-600"
-                    />
-                    {timbreLabel(p)}
-                  </label>
-                );
-              })}
-            </div>
-            {onOpenTimbreEditor && (
-              <button
-                type="button"
-                data-testid="easy-timbre-open-advanced"
-                onClick={() => { stopAllPreview(); onOpenTimbreEditor(); }}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-1.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100"
-              >
-                <Palette size={11} /> {text.timbreEditAdvanced}
-              </button>
-            )}
-          </div>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                {multiPitchEnabled ? `${multiPitchPitches.length}P` : '1P'}{timbreExportPresets.length > 0 ? ` · ${timbreExportPresets.length}T` : ''}
+              </span>
+            </button>
+          )}
+          <div className={`flex-col gap-4 ${isMobile && !mobileAcc.advanced ? 'hidden' : 'flex'}`}>
+          <EasyMultiPitchCard
+            multiPitchEnabled={multiPitchEnabled}
+            multiPitchPitches={multiPitchPitches}
+            targetHz={settings.targetHz}
+            recommendedBasePitchHz={activeVowelProfile?.recommendedBasePitchHz ?? settings.targetHz}
+            addPitchHz={addPitchHz}
+            onAddPitchHzChange={setAddPitchHz}
+            pitchOptions={PITCH_OPTIONS}
+            format={format}
+            singlePitchEstimate={SINGLE_PITCH_ESTIMATE}
+            timbreExportCount={timbreExportPresets.length}
+            onUpdateMultiPitch={updateMultiPitch}
+            onApplyPreset={applyMultiPitchPreset}
+            onSelectPreviewPitch={selectPreviewPitch}
+            labels={{
+              title: text.multiPitchTitle,
+              clear: text.multiPitchClear,
+              enable: text.multiPitchEnable,
+              auto2: text.multiPitchAuto2,
+              auto3: text.multiPitchAuto3,
+              add: text.multiPitchAdd,
+              maxHint: text.multiPitchMaxHint,
+              heavyWarn: text.multiPitchHeavyWarn,
+              estimate: text.multiPitchEstimate,
+            }}
+          />
+
+          <EasyTimbreSetCard
+            timbreSet={timbreSet}
+            allTimbrePresets={allTimbrePresets}
+            timbreExportCount={timbreExportPresets.length}
+            timbreLabel={timbreLabel}
+            onToggleEnable={checked => onRecipeChange({
+              ...recipe,
+              timbreSet: {
+                ...timbreSet,
+                enabled: checked && (timbreSet.selectedPresetIds.length > 0 || allTimbrePresets.length > 0),
+                selectedPresetIds: checked && timbreSet.selectedPresetIds.length === 0
+                  ? ['power', 'soft', 'falsetto']
+                  : timbreSet.selectedPresetIds,
+              },
+            })}
+            onTogglePresetId={toggleTimbreExportId}
+            onOpenAdvanced={onOpenTimbreEditor ? () => { stopAllPreview(); onOpenTimbreEditor(); } : undefined}
+            labels={{
+              title: text.timbreSetTitle,
+              enable: text.timbreSetEnable,
+              editAdvanced: text.timbreEditAdvanced,
+            }}
+          />
+
+          <EasyVoicebankPackageCard
+            icon={bankIcon}
+            onIconChange={setBankIcon}
+            includeSampleWav={includeSampleWav}
+            onIncludeSampleWavChange={setIncludeSampleWav}
+            otoOverrideCount={Object.keys(otoOverrides).length}
+            onClearOtoOverrides={() => onClearOtoOverrides?.()}
+          />
 
           <label className="block space-y-1">
             <span className="text-[11px] font-black text-slate-500">{text.sourcePitch}</span>
@@ -3227,6 +2487,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               )}
             </span>
           </label>
+          </div>
 
           <button data-testid="easy-reroll" onClick={() => setSettings({ seed: Math.floor(Math.random() * 1e9) })} disabled={!prepared} className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-black text-slate-600 hover:bg-slate-50 disabled:opacity-40">
             <Dices size={14} /> {text.reroll}
@@ -3234,9 +2495,20 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div className={`min-w-0 flex-1 ${isMobile && mobileTab !== 'preview' && mobileTab !== 'grid' ? 'hidden' : ''}`}>
           {!vowelFile ? (
-            <div className="flex h-full min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/50 text-sm font-bold text-slate-400">{text.noSource}</div>
+            <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white/50 p-6 text-center text-sm font-bold text-slate-400">
+              <span>{text.noSource}</span>
+              {isMobile && (
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('source')}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-black text-white shadow-sm"
+                >
+                  {mobileTabLabels.goSource}
+                </button>
+              )}
+            </div>
           ) : (
             <>
               {(multiPitchEnabled || timbreExportPresets.length > 0) && (
@@ -3292,60 +2564,31 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   )}
                 </div>
               )}
-              <div data-testid="easy-test-phrase" className="mb-4 space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-indigo-800">
-                      <Music size={14} className="shrink-0 text-indigo-500" />
-                      <span>{phraseSpec.title}</span>
-                      <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">{text.bankLanguages[bankLanguage]}</span>
-                    </div>
-                    <p data-testid="easy-test-phrase-lyrics" className="mt-0.5 truncate text-[11px] font-bold text-slate-600">{phraseSpec.lyrics}</p>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="easy-test-phrase-play"
-                    disabled={!prepared}
-                    onClick={() => void playTestPhrase()}
-                    className={`flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-black shadow-sm transition-colors disabled:opacity-40 ${playing === 'test-phrase' || renderingPhrase ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
-                  >
-                    {renderingPhrase ? <Loader2 size={14} className="animate-spin" /> : playing === 'test-phrase' ? <Square size={12} /> : <Play size={13} />}
-                    {renderingPhrase ? text.testPhraseRendering : playing === 'test-phrase' ? text.testPhraseStop : text.testPhraseButton}
-                  </button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 border-t border-indigo-200/60 pt-2">
-                  <select
-                    data-testid="easy-test-phrase-preset"
-                    value={phrasePresetId}
-                    onChange={e => setPhrasePresetId(e.target.value as TestPhrasePresetId)}
-                    className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-400"
-                  >
-                    {(['twinkle', 'consonants', 'vowels', 'custom'] as TestPhrasePresetId[]).map(id => (
-                      <option key={id} value={id}>{text.phrasePresets[id]}</option>
-                    ))}
-                  </select>
-                  {phrasePresetId === 'custom' && (
-                    <input
-                      data-testid="easy-test-phrase-custom"
-                      type="text"
-                      value={customLyrics}
-                      onChange={e => setCustomLyrics(e.target.value)}
-                      placeholder={text.customLyricsPlaceholder}
-                      className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-indigo-400"
-                    />
-                  )}
-                  <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-indigo-800">
-                    <input
-                      data-testid="easy-test-phrase-cpv"
-                      type="checkbox"
-                      checked={cpvPreviewStyle}
-                      onChange={e => setCpvPreviewStyle(e.target.checked)}
-                    />
-                    {text.cpvPreviewLabel}
-                  </label>
-                </div>
-              </div>
-              <div data-testid="easy-grid" className="space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4">
+              <EasyTestPhraseCard
+                title={phraseSpec.title}
+                lyrics={phraseSpec.lyrics}
+                languageLabel={text.bankLanguages[bankLanguage]}
+                prepared={Boolean(prepared)}
+                isPlaying={playing === 'test-phrase'}
+                isRendering={renderingPhrase}
+                hidden={isMobile && mobileTab !== 'preview'}
+                presetId={phrasePresetId}
+                customLyrics={customLyrics}
+                cpvPreviewStyle={cpvPreviewStyle}
+                onPlay={() => void playTestPhrase()}
+                onPresetChange={setPhrasePresetId}
+                onCustomLyricsChange={setCustomLyrics}
+                onCpvPreviewStyleChange={setCpvPreviewStyle}
+                labels={{
+                  play: text.testPhraseButton,
+                  stop: text.testPhraseStop,
+                  rendering: text.testPhraseRendering,
+                  presets: text.phrasePresets,
+                  customPlaceholder: text.customLyricsPlaceholder,
+                  cpvPreviewLabel: text.cpvPreviewLabel,
+                }}
+              />
+              <div data-testid="easy-grid" className={`space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4 ${isMobile && mobileTab !== 'grid' ? 'hidden' : ''}`}>
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <button data-testid="easy-grid-toggle" aria-expanded={gridOpen} onClick={toggleGrid} className="flex items-center gap-1 text-xs font-black text-slate-700">
                   <ChevronDown size={14} className={`transition-transform ${gridOpen ? '' : '-rotate-90'}`} /> {text.quickListen}
@@ -3621,7 +2864,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             const problemLineCount = bank.lines.reduce((acc, l) => acc + (issuesOf(l).length > 0 ? 1 : 0), 0);
             const shown = bank.lines.filter(l => !problemOnly || issuesOf(l).length > 0);
             return (
-              <div data-testid="easy-lines" className="mt-4 rounded-2xl border border-slate-200 bg-white/70 p-3">
+              <div data-testid="easy-lines" className={`mt-4 rounded-2xl border border-slate-200 bg-white/70 p-3 ${isMobile && mobileTab !== 'grid' ? 'hidden' : ''}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -3685,8 +2928,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         </div>
 
         {/* Right column: the bank's state and its voice, then the selected cell (left: sources and output). */}
-        <div className="flex w-full flex-col gap-4 xl:w-72 xl:shrink-0">
-          <div data-testid="easy-check" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className={`w-full flex-col gap-4 xl:w-72 xl:shrink-0 ${isMobile && mobileTab !== 'tune' && !mobileSheetOpen ? 'hidden' : 'flex'}`}>
+          <div data-testid="easy-check" className={`space-y-2 rounded-xl border border-slate-200 bg-white p-3 ${isMobile && mobileTab !== 'tune' ? 'hidden' : ''}`}>
             <div className="flex items-center justify-between gap-2">
               <button data-testid="easy-check-toggle" aria-expanded={checkOpen} onClick={toggleCheck} className="flex items-center gap-1 text-xs font-black text-slate-700">
                 <ChevronDown size={14} className={`transition-transform ${checkOpen ? '' : '-rotate-90'}`} /> {text.check}
@@ -3844,7 +3087,21 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               </div>
             )}
           </div>
-          <div>
+          <div className={isMobile && (!mobileSheetOpen || !(selectedEntries.length > 1 || (selectedEntry && prepared))) ? 'hidden' : (isMobile && mobileSheetOpen ? 'fixed inset-0 z-50 flex items-end bg-slate-900/40 backdrop-blur-[1px]' : '')} onClick={isMobile && mobileSheetOpen ? e => { if (e.target === e.currentTarget) setMobileSheetOpen(false); } : undefined}>
+          <div className={isMobile && mobileSheetOpen && (selectedEntries.length > 1 || (selectedEntry && prepared)) ? 'max-h-[80vh] w-full overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-slate-50 p-3 shadow-2xl' : ''}>
+          {isMobile && mobileSheetOpen && (selectedEntries.length > 1 || (selectedEntry && prepared)) && (
+            <div className="mb-2 flex items-center justify-between px-1">
+              <div className="h-1 w-10 rounded-full bg-slate-300" />
+              <button
+                type="button"
+                data-testid="easy-mobile-sheet-close"
+                onClick={() => setMobileSheetOpen(false)}
+                className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-black text-slate-600"
+              >
+                <X size={13} /> {mobileTabLabels.closeSheet}
+              </button>
+            </div>
+          )}
           {selectedEntries.length > 1 && prepared ? (() => {
             const editable = selectedEntries.filter(e => !settings.overrides[e.alias]?.baked);
             const bakedInSel = selectedEntries.length - editable.length;
@@ -4074,6 +3331,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           ) : null}
           <p className={`${selectedEntries.length > 1 || selectedEntry ? 'mt-2 ' : ''}text-center text-[10px] font-bold text-slate-400`}>{text.pitch}: {pitchLabel} · {text.level} {settings.level} · {text.material} {settings.material ?? 5 - settings.level}</p>
           </div>
+          </div>
+          <div className={`flex flex-col gap-4 ${isMobile && mobileTab !== 'tune' ? 'hidden' : ''}`}>
           <div data-testid="easy-clarity-balance-card" className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
             <Slider
               testId="easy-clarity-balance"
@@ -4118,7 +3377,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
           </div>
 
           {onOpenInTract && (
-            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
+          <div className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3">
               <span className="text-[11px] font-black text-slate-500">{text.vowelShapes}</span>
               <div className={`grid gap-1.5 ${bankLanguage === 'ko' ? 'grid-cols-7' : bankLanguage === 'en' ? 'grid-cols-4' : 'grid-cols-5'}`}>
                 {langAdapter.vowels.map(v => {
@@ -4168,6 +3427,24 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               })()}
             </div>
           )}
+          {isMobile && (
+            <button
+              type="button"
+              data-testid="easy-mobile-acc-tune"
+              aria-expanded={mobileAcc.tune}
+              onClick={() => toggleMobileAcc('tune')}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-black text-slate-700"
+            >
+              <span className="flex items-center gap-1.5">
+                <ChevronDown size={14} className={`transition-transform ${mobileAcc.tune ? '' : '-rotate-90'}`} />
+                {mobileTabLabels.accTune}
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                {recipePresets.length > 0 ? `${recipePresets.length}` : text.consonantModeLabel}
+              </span>
+            </button>
+          )}
+          <div className={`flex-col gap-4 ${isMobile && !mobileAcc.tune ? 'hidden' : 'flex'}`}>
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -4282,6 +3559,8 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
               </div>
             )}
           </div>
+          </div>
+          </div>
         </div>
       </div>
       {importModalOpen && onRegisterAudioBuffers && (
@@ -4356,7 +3635,36 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         error={exportPreviewError}
         onFetchFile={fetchExportPreviewFile}
         onDownloadZip={() => void handleExport()}
+        encoding={bankLanguage === 'ja' ? 'shift_jis' : 'utf-8'}
+        otoOverrides={otoOverrides}
+        onOpenOtoTab={onOpenOtoEditor}
       />
+      {isMobile && (
+        <div
+          data-testid="easy-mobile-action-bar"
+          className="fixed bottom-0 left-0 right-0 z-30 flex items-center gap-2 border-t border-slate-200 bg-white/95 px-3 py-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur-sm"
+          style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
+        >
+          <button
+            type="button"
+            data-testid="easy-export-preview"
+            onClick={() => void openExportPreview()}
+            disabled={!prepared || exporting}
+            className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-black text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-40"
+          >
+            <Eye size={15} />
+            {text.exportPreview}
+          </button>
+          <button
+            data-testid="easy-export"
+            onClick={handleExport}
+            disabled={!prepared || exporting}
+            className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-xs font-black text-white shadow-md hover:bg-slate-900 disabled:bg-slate-300"
+          >
+            {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} {exporting ? (exportProgress ? `${text.exporting} ${(multiPitchEnabled || timbreExportPresets.length > 0) ? text.timbreExportLayer(exportProgress[0], exportProgress[1]) : `${exportProgress[0]}/${exportProgress[1]}`}` : text.exporting) : text.export}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

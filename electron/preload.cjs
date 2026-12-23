@@ -1,17 +1,6 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge } = require('electron');
 
+// Minimal preload surface; add explicit, allow-listed IPC methods here if desktop features need them.
 contextBridge.exposeInMainWorld('electron', {
-  send: (channel, data) => {
-    const validChannels = ['toMain'];
-    if (validChannels.includes(channel)) {
-      ipcRenderer.send(channel, data);
-    }
-  },
-  receive: (channel, handler) => {
-    const validChannels = ['fromMain'];
-    if (validChannels.includes(channel) && typeof handler === 'function') {
-      ipcRenderer.on(channel, (_event, ...args) => handler(...args));
-    }
-  },
+  platform: process.platform,
 });
-

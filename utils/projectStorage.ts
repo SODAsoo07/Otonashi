@@ -3,7 +3,7 @@ import type { UIConfig } from '../types';
 import type { EasyRecipe } from '../components/easy/recipe';
 
 export type ProjectTabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder' | 'timbre';
-export type ProjectAppMode = 'easy' | 'advanced';
+export type ProjectAppMode = 'easy' | 'advanced' | 'oto';
 
 export interface AdvancedTabHandle<T = Record<string, unknown>> {
   /** Returns serializable tab state if modified from defaults, or null if untouched. */

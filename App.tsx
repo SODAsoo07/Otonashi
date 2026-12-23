@@ -4,6 +4,7 @@ import type JSZip from 'jszip';
 import FileRack from './components/FileRack';
 import HelpModal from './components/HelpModal';
 import EasyModeScreen from './components/easy/EasyModeScreen';
+import ErrorBoundary from './components/ui/ErrorBoundary';
 
 const StudioTab = lazy(() => import('./components/StudioTab'));
 const ConsonantTab = lazy(() => import('./components/ConsonantTab'));
@@ -11,6 +12,10 @@ const AdvancedTractTab = lazy(() => import('./components/AdvancedTractTab'));
 const ConsonantGeneratorTab = lazy(() => import('./components/ConsonantGeneratorTab'));
 const VocoderTab = lazy(() => import('./components/VocoderTab'));
 const TimbrePresetTab = lazy(() => import('./components/TimbrePresetTab'));
+const OtoEditorTab = lazy(() => import('./components/OtoEditorTab'));
+const AudioStatusModal = lazy(() => import('./components/AudioStatusModal'));
+import type { OtoTabSession } from './components/OtoEditorTab';
+import type { ParsedOtoEntry } from './packages/engine-renderer/src/voicebank/otoParser';
 import { DEFAULT_TIMBRE_SET, type TimbrePreset } from './packages/engine-renderer/src/voicebank/timbrePresets';
 import { loadCustomTimbrePresets, saveCustomTimbrePresets } from './utils/timbreStorage';
 import { createDefaultEasyRecipe, sanitizeEasyRecipe, type BakeRequest, type ConsonantEditRequest, type EasyRecipe, type TractCellEditRequest } from './components/easy/recipe';
@@ -85,7 +90,11 @@ type TabHistory = {
 /** Easy mode (M2) is the first screen; the five tool tabs live under "advanced". */
 const APP_MODE_KEY = 'otonashi.appMode';
 const readAppMode = (): AppMode => {
-    try { return localStorage.getItem(APP_MODE_KEY) === 'advanced' ? 'advanced' : 'easy'; } catch { return 'easy'; }
+    try {
+        const v = localStorage.getItem(APP_MODE_KEY);
+        if (v === 'advanced' || v === 'oto') return v;
+        return 'easy';
+    } catch { return 'easy'; }
 };
 
 /** Monotonic identity per AudioBuffer so length-preserving studio edits always update autosaveSignature and IDB audio keys. */
@@ -228,6 +237,40 @@ const AppContent: React.FC = () => {
     const [activeFileId, setActiveFileId] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<TabId>('editor');
     const [showHelp, setShowHelp] = useState(false);
+    const [otoOverrides, setOtoOverrides] = useState<Record<string, ParsedOtoEntry>>({});
+    const [otoSession, setOtoSession] = useState<OtoTabSession | null>(null);
+    const [otoMounted, setOtoMounted] = useState<boolean>(() => readAppMode() === 'oto');
+    const easyOtoImporterRef = useRef<(() => Promise<OtoTabSession | null>) | null>(null);
+    const [showAudioStatus, setShowAudioStatus] = useState(false);
+    useEffect(() => {
+        const onAndroidDownload = (ev: Event) => {
+            const detail = (ev as CustomEvent<{ ok: boolean; filename?: string; location?: string; error?: string }>).detail;
+            if (!detail) return;
+            if (!detail.ok) {
+                const msg = language === 'ko'
+                    ? `저장 실패 (${detail.filename ?? ''}): ${detail.error ?? '알 수 없는 오류'}`
+                    : language === 'ja'
+                        ? `保存失敗 (${detail.filename ?? ''}): ${detail.error ?? '不明なエラー'}`
+                        : `Export failed (${detail.filename ?? ''}): ${detail.error ?? 'Unknown error'}`;
+                feedback.toast(msg, 'error', 6500);
+            }
+        };
+        window.addEventListener('otonashi-android-download', onAndroidDownload);
+        return () => window.removeEventListener('otonashi-android-download', onAndroidDownload);
+    }, [feedback, language]);
+    const helpCloseStreakRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+    const handleCloseHelp = useCallback(() => {
+        setShowHelp(false);
+        const now = Date.now();
+        const prev = helpCloseStreakRef.current;
+        const nextCount = now - prev.lastAt <= 10000 ? prev.count + 1 : 1;
+        if (nextCount >= 5) {
+            helpCloseStreakRef.current = { count: 0, lastAt: 0 };
+            setShowAudioStatus(true);
+        } else {
+            helpCloseStreakRef.current = { count: nextCount, lastAt: now };
+        }
+    }, []);
     const [appMode, setAppModeState] = useState<AppMode>(readAppMode);
     const [easyRecipe, setEasyRecipe] = useState<EasyRecipe>(createDefaultEasyRecipe);
     // Easy mode's own undo / redo (its settings, cell edits and bake-ins), separate from the
@@ -322,6 +365,10 @@ const AppContent: React.FC = () => {
         readAppMode() === 'advanced' ? { editor: true } : {}
     );
     useEffect(() => {
+        if (appMode === 'oto') {
+            setOtoMounted(true);
+            return;
+        }
         if (appMode !== 'advanced') return;
         setMountedTabs(prev => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
     }, [appMode, activeTab]);
@@ -397,6 +444,7 @@ const AppContent: React.FC = () => {
 
     const handleGlobalUndo = useCallback(() => {
         // In easy mode, undo is easy mode's own (not the rack's: that removed the source file).
+        if (appMode === 'oto') return;
         if (appMode === 'easy') { stepEasyHistory('undo'); return; }
         const currentHistory = tabHistories[activeTab];
         if (!currentHistory || currentHistory.undo.length === 0) return;
@@ -432,6 +480,7 @@ const AppContent: React.FC = () => {
     }, [tabHistories, activeTab, files, activeFileId, appMode, stepEasyHistory]);
 
     const handleGlobalRedo = useCallback(() => {
+        if (appMode === 'oto') return;
         if (appMode === 'easy') { stepEasyHistory('redo'); return; }
         const currentHistory = tabHistories[activeTab];
         if (!currentHistory || currentHistory.redo.length === 0) return;
@@ -568,7 +617,7 @@ const AppContent: React.FC = () => {
         setFileCounter(validCounter);
         setTabHistories(createEmptyTabHistories());
         resetEasyRecipe(sanitizeEasyRecipe(data.easyRecipe) ?? createDefaultEasyRecipe());
-        if (data.appMode === 'easy' || data.appMode === 'advanced') setAppMode(data.appMode);
+        if (data.appMode === 'easy' || data.appMode === 'advanced' || data.appMode === 'oto') setAppMode(data.appMode);
 
         const safeAdvanced = sanitizeAdvancedTabsState(data.advancedTabs);
         const tabHandles: Array<[TabId, React.MutableRefObject<AdvancedTabHandle | null>]> = [
@@ -1168,18 +1217,20 @@ const AppContent: React.FC = () => {
                         <Activity size={18} />
                     </div>
                     <div className="flex shrink-0 rounded-xl border border-slate-200 bg-slate-100 p-1" role="tablist">
-                        {(['easy', 'advanced'] as const).map(mode => (
+                        {(['easy', 'advanced', 'oto'] as const).map(mode => (
                             <button
                                 key={mode}
                                 data-testid={`app-mode-${mode}`}
                                 role="tab"
                                 aria-selected={appMode === mode}
                                 onClick={() => { ensureAudioContext(); setAppMode(mode); }}
-                                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500'}`}
+                                className={`whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-black transition-all ${appMode === mode ? 'bg-white dynamic-primary-text shadow-sm border border-slate-200' : 'text-slate-500'}`}
                             >
                                 {mode === 'easy'
                                     ? (language === 'ko' ? '간편' : language === 'ja' ? '簡単' : 'Easy')
-                                    : (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')}
+                                    : mode === 'advanced'
+                                        ? (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')
+                                        : (language === 'ko' ? '원음설정' : language === 'ja' ? '原音設定' : 'Otoing')}
                             </button>
                         ))}
                     </div>
@@ -1195,10 +1246,10 @@ const AppContent: React.FC = () => {
                             <span className="dynamic-primary absolute -right-0.5 -top-0.5 min-w-[1.1rem] rounded-full px-1 text-center text-[10px] font-black leading-[1.1rem] text-white">{files.length}</span>
                         )}
                     </button>
-                    <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : activeTabHistory.undo.length === 0} aria-label={text.undo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
+                    <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : appMode === 'oto' ? true : activeTabHistory.undo.length === 0} aria-label={text.undo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
                         <Undo2 size={20} />
                     </button>
-                    <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : activeTabHistory.redo.length === 0} aria-label={text.redo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
+                    <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : appMode === 'oto' ? true : activeTabHistory.redo.length === 0} aria-label={text.redo} className="rounded-lg p-2 text-slate-500 active:bg-slate-100 disabled:opacity-30">
                         <Redo2 size={20} />
                     </button>
                     <button
@@ -1261,7 +1312,7 @@ const AppContent: React.FC = () => {
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
                 <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200" role="tablist">
-                    {(['easy', 'advanced'] as const).map(mode => (
+                    {(['easy', 'advanced', 'oto'] as const).map(mode => (
                         <button
                             key={mode}
                             data-testid={`app-mode-${mode}`}
@@ -1272,7 +1323,9 @@ const AppContent: React.FC = () => {
                         >
                             {mode === 'easy'
                                 ? (language === 'ko' ? '간편' : language === 'ja' ? '簡単' : 'Easy')
-                                : (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')}
+                                : mode === 'advanced'
+                                    ? (language === 'ko' ? '고급' : language === 'ja' ? '詳細' : 'Advanced')
+                                    : (language === 'ko' ? '원음설정' : language === 'ja' ? '原音設定' : 'Otoing')}
                         </button>
                     ))}
                 </div>
@@ -1316,10 +1369,10 @@ const AppContent: React.FC = () => {
                         <span className="text-[9px] text-slate-400 font-bold">{text.monitor}</span>
                     </div>
                     <div className="flex items-center gap-1 bg-slate-100 rounded-lg p-0.5 border border-slate-200">
-                        <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : activeTabHistory.undo.length === 0} title={text.undo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
+                        <button data-testid="global-undo" onClick={handleGlobalUndo} disabled={appMode === 'easy' ? easyHistorySize.undo === 0 : appMode === 'oto' ? true : activeTabHistory.undo.length === 0} title={text.undo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
                             <Undo2 size={16} />
                         </button>
-                        <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : activeTabHistory.redo.length === 0} title={text.redo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
+                        <button data-testid="global-redo" onClick={handleGlobalRedo} disabled={appMode === 'easy' ? easyHistorySize.redo === 0 : appMode === 'oto' ? true : activeTabHistory.redo.length === 0} title={text.redo} className="p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600 rounded-md transition-all disabled:opacity-30">
                             <Redo2 size={16} />
                         </button>
                     </div>
@@ -1443,6 +1496,7 @@ const AppContent: React.FC = () => {
                                 </span>
                             </div>
                         )}
+                        <ErrorBoundary scopeLabel="Easy Mode" resetKey={appMode}>
                         <EasyModeScreen
                             audioContext={audioContext}
                             files={files}
@@ -1509,9 +1563,18 @@ const AppContent: React.FC = () => {
                                 setActiveTab('timbre');
                                 setAppMode('advanced');
                             }}
+                            otoOverrides={otoOverrides}
+                            onOtoOverrideChange={(key, entry) => setOtoOverrides(prev => ({ ...prev, [key]: entry }))}
+                            onClearOtoOverrides={() => setOtoOverrides({})}
+                            onOpenOtoEditor={session => {
+                                setOtoSession(session);
+                                setAppMode('oto');
+                            }}
+                            otoImportRef={easyOtoImporterRef}
                             isActive={appMode === 'easy'}
                             monitorGainValue={monitorGainValue}
                         />
+                        </ErrorBoundary>
                     </div>
                     <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'advanced' ? 'flex' : 'none' }}>
                     {bakeRequest && (
@@ -1541,6 +1604,7 @@ const AppContent: React.FC = () => {
                     }>
                     {mountedTabs.editor && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Studio" resetKey={activeTab}>
                         <StudioTab
                             audioContext={audioContext}
                             activeFile={activeFile}
@@ -1558,10 +1622,12 @@ const AppContent: React.FC = () => {
                             onGlobalRedo={handleGlobalRedo}
                             onCommitCustomHistory={(undo, redo) => commitCustomHistory(undo, redo, 'editor')}
                         />
+                        </ErrorBoundary>
                     </div>
                     )}
                     {mountedTabs.generator && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'generator' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Consonant Generator" resetKey={activeTab}>
                         <ConsonantGeneratorTab
                             audioContext={audioContext}
                             files={files}
@@ -1587,15 +1653,19 @@ const AppContent: React.FC = () => {
                             }}
                             onEditCancel={() => { setConsonantEditRequest(null); setAppMode('easy'); }}
                         />
+                        </ErrorBoundary>
                     </div>
                     )}
                     {mountedTabs.consonant && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'consonant' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Consonant" resetKey={activeTab}>
                         <ConsonantTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'consonant'} monitorGainValue={monitorGainValue} projectHandleRef={consonantHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
+                        </ErrorBoundary>
                     </div>
                     )}
                     {mountedTabs.sim && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'sim' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Vocal Tract" resetKey={activeTab}>
                         <AdvancedTractTab
                             audioContext={audioContext}
                             files={files}
@@ -1632,15 +1702,19 @@ const AppContent: React.FC = () => {
                             }}
                             onCellEditCancel={() => { setTractCellRequest(null); setAppMode('easy'); }}
                         />
+                        </ErrorBoundary>
                     </div>
                     )}
                     {mountedTabs.vocoder && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'vocoder' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Vocoder" resetKey={activeTab}>
                         <VocoderTab audioContext={audioContext} files={files} onAddToRack={addToRack} isActive={appMode === 'advanced' && activeTab === 'vocoder'} monitorGainValue={monitorGainValue} projectHandleRef={vocoderHandleRef.current} onProjectStateChange={notifyAdvancedStateChange} />
+                        </ErrorBoundary>
                     </div>
                     )}
                     {mountedTabs.timbre && (
                     <div className="absolute inset-0 flex flex-col transition-opacity" style={{ display: activeTab === 'timbre' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel="Timbre" resetKey={activeTab}>
                         <TimbrePresetTab
                             audioContext={audioContext}
                             files={files}
@@ -1664,29 +1738,85 @@ const AppContent: React.FC = () => {
                             isActive={appMode === 'advanced' && activeTab === 'timbre'}
                             monitorGainValue={monitorGainValue}
                         />
+                        </ErrorBoundary>
                     </div>
                     )}
                     </Suspense>
                     </div>
                     </div>
+                    {otoMounted && (
+                    <div className="absolute inset-0 flex flex-col" style={{ display: appMode === 'oto' ? 'flex' : 'none' }}>
+                        <ErrorBoundary scopeLabel={language === 'ko' ? '원음설정' : language === 'ja' ? '原音設定' : 'Otoing'} resetKey={appMode}>
+                        <Suspense fallback={
+                            <div className="flex flex-1 items-center justify-center text-xs font-black text-slate-400">
+                                {language === 'ko' ? '원음설정 불러오는 중...' : language === 'ja' ? '原音設定を読み込み中...' : 'Loading Otoing...'}
+                            </div>
+                        }>
+                            <OtoEditorTab
+                                audioContext={audioContext}
+                                files={files}
+                                session={otoSession}
+                                otoOverrides={otoOverrides}
+                                onOtoOverrideChange={(key, entry) => setOtoOverrides(prev => ({ ...prev, [key]: entry }))}
+                                onClearOtoOverrides={() => setOtoOverrides({})}
+                                onReturnToEasy={() => setAppMode('easy')}
+                                onImportFromEasy={async () => (easyOtoImporterRef.current ? easyOtoImporterRef.current() : null)}
+                                isActive={appMode === 'oto'}
+                            />
+                        </Suspense>
+                        </ErrorBoundary>
+                    </div>
+                    )}
                 </div>
             </main>
             {isMobile && appMode === 'advanced' && (
-                <nav data-testid="mobile-tab-bar" className="z-20 flex shrink-0 border-t border-slate-300 bg-white" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+                <nav data-testid="mobile-tab-bar" className="z-20 flex shrink-0 overflow-x-auto snap-x border-t border-slate-300 bg-white px-1 custom-scrollbar" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
                     {tabConfig.map(({ id, label, Icon }) => (
                         <button
                             key={id}
                             onClick={() => { ensureAudioContext(); setActiveTab(id); }}
                             aria-current={activeTab === id ? 'page' : undefined}
-                            className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 px-0.5 pb-1.5 pt-2 text-[10px] font-black leading-tight transition-colors ${activeTab === id ? 'dynamic-primary-text' : 'text-slate-400'}`}
+                            className={`flex min-w-[76px] shrink-0 snap-start flex-col items-center gap-0.5 px-2 pb-1.5 pt-2 text-[10px] font-black leading-tight whitespace-nowrap transition-colors ${activeTab === id ? 'dynamic-primary-text' : 'text-slate-400'}`}
                         >
                             <Icon size={20} />
-                            <span className="w-full truncate text-center">{label}</span>
+                            <span>{label}</span>
                         </button>
                     ))}
                 </nav>
             )}
-            {showHelp &&<HelpModal onClose={() => setShowHelp(false)} />}
+            {showHelp &&<HelpModal onClose={handleCloseHelp} />}
+            {showAudioStatus && (() => {
+                const pickExisting = (id: string | null | undefined): string | null =>
+                    id && files.some((f) => f.id === id) ? id : null;
+                const easyVowelId =
+                    pickExisting(easyRecipe.vowelSourceId) ??
+                    Object.values(easyRecipe.vowelSources ?? {}).map(pickExisting).find(Boolean) ??
+                    null;
+                const easyConsonantId =
+                    pickExisting(easyRecipe.consonantSourceId) ??
+                    Object.values(easyRecipe.consonantSources ?? {}).map(pickExisting).find(Boolean) ??
+                    null;
+                const preferredId = appMode === 'easy'
+                    ? (easyVowelId ?? easyConsonantId ?? pickExisting(activeFileId))
+                    : (pickExisting(activeFileId) ?? easyVowelId ?? easyConsonantId);
+                const preferredSourceTag =
+                    preferredId && preferredId === easyVowelId
+                        ? 'easy-vowel'
+                        : preferredId && preferredId === easyConsonantId
+                            ? 'easy-consonant'
+                            : null;
+                return (
+                    <Suspense fallback={null}>
+                        <AudioStatusModal
+                            files={files}
+                            activeFileId={preferredId}
+                            preferredSourceTag={preferredSourceTag}
+                            audioContext={audioContext}
+                            onClose={() => setShowAudioStatus(false)}
+                        />
+                    </Suspense>
+                );
+            })()}
             {pendingRecoveryTs !== null && (
                 <div role="dialog" aria-modal="true" className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
                     <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4">
@@ -1725,11 +1855,13 @@ const AppContent: React.FC = () => {
 };
 
 const App: React.FC = () => (
-    <LanguageProvider>
-        <AppFeedbackProvider>
-            <AppContent />
-        </AppFeedbackProvider>
-    </LanguageProvider>
+    <ErrorBoundary fullScreen>
+        <LanguageProvider>
+            <AppFeedbackProvider>
+                <AppContent />
+            </AppFeedbackProvider>
+        </LanguageProvider>
+    </ErrorBoundary>
 );
 
 export default App;

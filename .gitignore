@@ -32,3 +32,4 @@ dist-ssr
 # Engine and test build output
 dist-engine
 dist-test
+dist-electron

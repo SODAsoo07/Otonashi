@@ -64,8 +64,18 @@ run(gradleCmd, [gradleTask], androidDir, {
   ANDROID_SDK_ROOT: sdkDir,
 });
 
+const hasSigningEnv = Boolean(
+  process.env.OTONASHI_KEYSTORE_PATH &&
+  process.env.OTONASHI_KEYSTORE_PASSWORD &&
+  process.env.OTONASHI_KEY_ALIAS &&
+  process.env.OTONASHI_KEY_PASSWORD,
+);
+if (isRelease && !hasSigningEnv) {
+  console.warn('[android] Release signing env vars not set (OTONASHI_KEYSTORE_PATH, OTONASHI_KEYSTORE_PASSWORD, OTONASHI_KEY_ALIAS, OTONASHI_KEY_PASSWORD). Building unsigned APK.');
+}
+
 const apkSrc = isRelease
-  ? path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk')
+  ? path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release', hasSigningEnv ? 'app-release.apk' : 'app-release-unsigned.apk')
   : path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
 
 if (!fs.existsSync(apkSrc)) {
@@ -75,7 +85,7 @@ if (!fs.existsSync(apkSrc)) {
 
 fs.mkdirSync(releaseDir, { recursive: true });
 const outName = isRelease
-  ? `OTONASHI-${version}-android-unsigned.apk`
+  ? (hasSigningEnv ? `OTONASHI-${version}-android-release.apk` : `OTONASHI-${version}-android-unsigned.apk`)
   : `OTONASHI-${version}-android.apk`;
 const apkDst = path.join(releaseDir, outName);
 fs.copyFileSync(apkSrc, apkDst);

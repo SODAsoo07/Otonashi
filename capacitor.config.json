@@ -3,8 +3,7 @@
   "appName": "OTONASHI",
   "webDir": "dist",
   "android": {
-    "backgroundColor": "#f8f8f6",
-    "allowMixedContent": true
+    "backgroundColor": "#f8f8f6"
   },
   "server": {
     "androidScheme": "https"
