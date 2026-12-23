@@ -14,6 +14,7 @@ export * from './japanese.js';
 export * from './korean.js';
 export * from './koreanCpv.js';
 export * from './koreanCvvc.js';
+export * from './koreanVcv.js';
 export * from './languageAdapter.js';
 export * from './loudness.js';
 export * from './oto.js';

@@ -526,6 +526,11 @@ const BANK_FORMATS = {
     phonemizer: 'OpenUtau.Plugin.Builtin.KoreanCVVCPhonemizer',
     encoding: 'utf-8',
   },
+  'ko-vcv': {
+    label: 'Korean VCV (KO VCV: "- ga" / "a ga" / "n ga" / "l ra" / "a n" / "a R" aliases)',
+    phonemizer: 'OpenUtau.Plugin.Builtin.KoreanVCVPhonemizer',
+    encoding: 'utf-8',
+  },
   'ko-cpv': {
     label: 'Korean C+V (KO C+V)',
     phonemizer: 'OpenUtau.Plugin.KoreanCplusV.KoreanCVPhonemizer',
@@ -554,7 +559,7 @@ const BANK_FORMATS = {
   },
 } as Record<string, { label: string; phonemizer: string; encoding?: 'utf-8'; note?: string }>;
 
-export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'ko-cpv' | 'arpasing' | 'en-cpv';
+export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'ko-vcv' | 'ko-cpv' | 'arpasing' | 'en-cpv';
 
 /**
  * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,

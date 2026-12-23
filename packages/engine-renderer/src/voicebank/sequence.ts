@@ -37,6 +37,8 @@ export type Phoneme =
       tract?: CellTract;
       formants?: VowelFormants;
       glide?: VowelFormants;
+      /** Optional duration (ms) for `glide` (defaults to GLIDE_MS = 90 ms). */
+      glideMs?: number;
       offGlide?: VowelFormants;
       korean?: KoreanVowel;
       recording?: Float32Array;
@@ -239,9 +241,13 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         : (ctx.consonantLevelDb ?? 0);
       const isStrictCoda = !next || next.kind === 'rest';
       const specTotalMs = spec.segments.reduce((acc, seg) => acc + seg.durationMs, 0);
-      // Unreleased stop codas (e.g. Korean batchim ㄱ/ㄷ/ㅂ) and long sustained codas (ㄴ/ㅁ/ㅇ/ㄹ)
+      // Unreleased stop codas (e.g. Korean batchim ㄱ/ㄷ/ㅂ, including ㄱ's closure + damped burst check) and long sustained codas (ㄴ/ㅁ/ㅇ/ㄹ)
       // stay on synthesis so onset bursts never leak into unreleased codas and held murmurs keep full length.
-      const isUnreleasedCoda = spec.segments.length > 0 && spec.segments.every(seg => seg.kind === 'closure');
+      const isCodaBurstStop = isStrictCoda
+        && spec.segments.length === 2
+        && spec.segments[0].kind === 'closure'
+        && spec.segments[1].kind === 'burst';
+      const isUnreleasedCoda = (spec.segments.length > 0 && spec.segments.every(seg => seg.kind === 'closure')) || isCodaBurstStop;
       const isLongSustainedCoda = isStrictCoda && specTotalMs > 260;
       // Cross-language / line-format original CV preservation: when a baked original CV matches
       // this exact consonant + following non-glide vowel (e.g. "k aa" / "k a" / "ㄱ a"), splice its
@@ -327,7 +333,21 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const voice = specificConsonant && spec.family === 'sonorant'
         ? customSonorantVoice(specificConsonant, adjSrc.f0)
         : voiceFor(adjSrc);
-      const r = renderConsonant(spec, {
+      const baseSpecForRender = isCodaBurstStop && spec.id === 'ㄱ' && prev?.kind === 'vowel'
+        ? (() => {
+            const vf = scaleF(prev.formants ?? JAPANESE_VOWEL_FORMANTS[prev.vowel]);
+            const isFront = vf.f2 > 1650;
+            const peakHz = isFront
+              ? Math.round(Math.max(2000, Math.min(2800, (vf.f2 + vf.f3) * 0.5 - 150)))
+              : Math.round(Math.max(1100, Math.min(1750, vf.f2 + 250)));
+            const lowpassHz = isFront ? Math.min(4800, peakHz + 1700) : Math.min(3400, Math.max(2300, peakHz + 1250));
+            return {
+              ...spec,
+              segments: spec.segments.map(seg => (seg.kind === 'burst' ? { ...seg, peakHz, lowpassHz } : seg)),
+            };
+          })()
+        : spec;
+      const r = renderConsonant(baseSpecForRender, {
         sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : scaleF(JAPANESE_VOWEL_FORMANTS.a), f0: adjSrc.f0, vowelRmsDb: ctx.vowelRmsDb + cLevelDb, seed,
       }, { noise, voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx, adjSrc);
@@ -396,8 +416,26 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
     // closure cuts the vowel short; another vowel or ん crossfades into it (VV).
     const nextConsonant = next?.kind === 'consonant' ? next : null;
-    const endLocus = nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
     const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
+    const isKoreanKCodaNext = Boolean(
+      nextConsonant
+      && nextSpec?.id === 'ㄱ'
+      && nextSpec.segments.length === 2
+      && nextSpec.segments[0].kind === 'closure'
+      && nextSpec.segments[1].kind === 'burst',
+    );
+    const endLocus = isKoreanKCodaNext
+      ? (() => {
+          const vf = ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel];
+          const isFront = vf.f2 > 1650;
+          const fullF2 = isFront ? vf.f2 + 40 : vf.f2 + 80;
+          const fullF3 = isFront
+            ? Math.min(vf.f3, fullF2 + 520)
+            : Math.max(fullF2 + 450, Math.min(vf.f3 - 400, 1950 + (vf.f2 - 1300) * 0.35));
+          // Half-strength VC velar pinch: clear ㄱ cue without sounding clenched/tense like 앆.
+          return { f2: vf.f2 + (fullF2 - vf.f2) * 0.5, f3: vf.f3 + (fullF3 - vf.f3) * 0.5, ms: VC_TRANSITION_MS };
+        })()
+      : nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
     const fromFormants = ph.glide
       ? scaleF(ph.glide)
@@ -406,7 +444,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         : prev?.kind === 'moraic-nasal'
           ? scaleF(NASAL_FORMANTS)
           : undefined;
-    const startGlideMs = ph.glide ? GLIDE_MS : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
+    const startGlideMs = ph.glide ? (ph.glideMs ?? GLIDE_MS) : locus ? locus.ms : fromFormants ? VV_GLIDE_MS : undefined;
     const diphthongOffKey = ph.offGlide && ph.vowelKey
       ? ({ ay: 'iy', aw: 'uw', oy: 'iy', ey: 'iy', ow: 'uw' } as Record<string, string>)[ph.vowelKey]
       : undefined;

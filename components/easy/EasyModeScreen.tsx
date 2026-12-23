@@ -44,6 +44,7 @@ const LINE_COUNT: Record<EasyBankFormat, number> = {
   cvvc: FORMAT_ADAPTERS.cvvc.lineCount,
   vcv: FORMAT_ADAPTERS.vcv.lineCount,
   'ko-cvvc': FORMAT_ADAPTERS['ko-cvvc'].lineCount,
+  'ko-vcv': FORMAT_ADAPTERS['ko-vcv'].lineCount,
   'ko-cpv': FORMAT_ADAPTERS['ko-cpv'].lineCount,
   arpasing: FORMAT_ADAPTERS.arpasing.lineCount,
   'en-cpv': FORMAT_ADAPTERS['en-cpv'].lineCount,
@@ -53,6 +54,7 @@ const ALIAS_COUNT: Record<EasyBankFormat, number> = {
   cvvc: FORMAT_ADAPTERS.cvvc.aliasCount,
   vcv: FORMAT_ADAPTERS.vcv.aliasCount,
   'ko-cvvc': FORMAT_ADAPTERS['ko-cvvc'].aliasCount,
+  'ko-vcv': FORMAT_ADAPTERS['ko-vcv'].aliasCount,
   'ko-cpv': FORMAT_ADAPTERS['ko-cpv'].aliasCount,
   arpasing: FORMAT_ADAPTERS.arpasing.aliasCount,
   'en-cpv': FORMAT_ADAPTERS['en-cpv'].aliasCount,
@@ -140,6 +142,7 @@ const TEXT = {
     bankLanguages: { ja: '일본어', ko: '한국어', en: '영어' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'OpenUtau 한국어 CV 포네마이저용 단독음: 초성 19 × 모음 17 = 323개와 받침 49개. oto.ini는 UTF-8입니다.',
     koCvvcHint: 'OpenUtau의 KO CVVC 포네마이저용입니다. CV·VC·모음 연결·받침·어말 별칭을 만들며 oto.ini는 UTF-8입니다.',
+    koVcvHint: (lines: number, aliases: number) => `OpenUtau의 KO VCV 포네마이저용 연속음입니다. 모음·공명음 뒤 평음 유성음화(ㄱ/ㄷ/ㅂ/ㅈ)와 ㄹ 뒤 설측음화를 적용해 녹음 줄 ${lines}개·별칭 ${aliases}개를 생성하며 oto.ini는 UTF-8입니다.`,
     koCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
     arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau의 영어 ARPAsing 포네마이저용입니다. 16개 영어 모음·26개 자음과 필수 CC 자음군 ${cc}종을 포함해 녹음 줄 ${lines}개, 별칭 ${aliases}개를 생성하며 oto.ini는 UTF-8입니다.`,
     enCpvHint: '자음과 모음을 따로 분리해 생성하는 형식입니다. oto.ini는 UTF-8입니다.',
@@ -148,7 +151,7 @@ const TEXT = {
     batchim: '받침',
     englishVowelsLabel: '영어 모음 (16)',
     englishConsonantsLabel: '자음 + 모음 미리듣기',
-    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '단독음', cvvc: 'CVVC', vcv: '연속음', 'ko-cvvc': 'CVVC', 'ko-vcv': '연속음', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: '모음 늘리는 방식',
     vowelModes: { loop: '반복 (루프)', stretch: '통째로 늘리기' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -308,6 +311,7 @@ const TEXT = {
     bankLanguages: { ja: 'Japanese', ko: 'Korean', en: 'English' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'Standalone CV for OpenUtau\'s KO CV phonemizer: 19 onsets x 17 vowels = 323 cells and 49 batchim. oto.ini is UTF-8.',
     koCvvcHint: 'For OpenUtau\'s built-in KO CVVC phonemizer. Includes CV, VC, vowel joins, batchim, and endings. oto.ini is UTF-8.',
+    koVcvHint: (lines: number, aliases: number) => `For OpenUtau's built-in KO VCV phonemizer. Applies intervocalic/post-sonorant lenis voicing (ㄱ/ㄷ/ㅂ/ㅈ) and post-ㄹ lateralization across ${lines} lines and ${aliases} aliases. oto.ini is UTF-8.`,
     koCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
     arpasingHint: (lines: number, aliases: number, cc: number) => `For OpenUtau's built-in English ARPAsing phonemizer. Generates ${lines} recording lines and ${aliases} diphone aliases across 16 vowels, 26 consonants, and ${cc} mandatory CC clusters. oto.ini is UTF-8.`,
     enCpvHint: 'A format that generates consonants and vowels separately. oto.ini is UTF-8.',
@@ -316,7 +320,7 @@ const TEXT = {
     batchim: 'Batchim',
     englishVowelsLabel: 'English vowels (16)',
     englishConsonantsLabel: 'Consonant + vowel preview',
-    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: 'Standalone CV', cvvc: 'CVVC', vcv: 'VCV', 'ko-cvvc': 'CVVC', 'ko-vcv': 'VCV', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: 'Vowel length from',
     vowelModes: { loop: 'Loop', stretch: 'Stretch whole sound' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -476,6 +480,7 @@ const TEXT = {
     bankLanguages: { ja: '日本語', ko: '韓国語', en: '英語' } as Record<EasyBankLanguage, string>,
     koFormatHint: 'OpenUtau の韓国語 KO CV フォネマイザー用の単独音: 初声 19 × 母音 17 = 323 個とパッチム 49 個。oto.ini は UTF-8 です。',
     koCvvcHint: 'OpenUtau 標準の KO CVVC フォネマイザー用です。CV・VC・母音接続・パッチム・語尾 alias を作成し、oto.ini は UTF-8 です。',
+    koVcvHint: (lines: number, aliases: number) => `OpenUtau 標準の KO VCV フォネマイザー用の連続音です。母音・共鳴音後の平音有声化 (ㄱ/ㄷ/ㅂ/ㅈ) と ㄹ 後の側面音化を適用し、${lines} 行・${aliases} エイリアスを作成します。oto.ini は UTF-8 です。`,
     koCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
     arpasingHint: (lines: number, aliases: number, cc: number) => `OpenUtau 標準の英語 ARPAsing フォネマイザー用です。16 母音・26 子音と必須 CC 子音群 ${cc} 種を含む ${lines} 行・${aliases} エイリアスを作成し、oto.ini は UTF-8 です。`,
     enCpvHint: '子音と母音を分けて別々に生成する形式です。oto.ini は UTF-8 です。',
@@ -484,7 +489,7 @@ const TEXT = {
     batchim: 'パッチム',
     englishVowelsLabel: '英語母音 (16)',
     englishConsonantsLabel: '子音＋母音プレビュー',
-    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
+    formats: { tandoku: '単独音', cvvc: 'CVVC', vcv: '連続音', 'ko-cvvc': 'CVVC', 'ko-vcv': '連続音', 'ko-cpv': 'C+V', arpasing: 'ARPAsing', 'en-cpv': 'C+V' } as Record<EasyBankFormat, string>,
     vowelMode: '母音の伸ばし方',
     vowelModes: { loop: 'ループ', stretch: '丸ごと伸ばす' } as Record<VowelMode, string>,
     vowelModeHint: (mode: VowelMode, loopMs: number | null, tailMs: number | null) => mode === 'loop'
@@ -2120,7 +2125,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
           <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
             <span className="text-[11px] font-black text-slate-500">{text.format}</span>
-            <div className={`grid rounded-lg border border-slate-200 bg-slate-100 p-1 ${langAdapter.supportedFormats.length === 3 ? 'grid-cols-3' : langAdapter.supportedFormats.length === 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <div className={`grid rounded-lg border border-slate-200 bg-slate-100 p-1 ${langAdapter.supportedFormats.length >= 4 ? 'grid-cols-2 gap-1' : langAdapter.supportedFormats.length === 3 ? 'grid-cols-3' : langAdapter.supportedFormats.length === 2 ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {langAdapter.supportedFormats.map(f => (
                 <button
                   key={f}
@@ -2133,7 +2138,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                       ? { ...settings, name: langAdapter.defaultBankName(f) }
                       : settings,
                   })}
-                  className={`rounded-md py-1.5 text-xs font-black ${format === f ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                  className={`min-w-0 whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-black ${format === f ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                 >
                   {text.formats[f]}
                 </button>
@@ -2142,7 +2147,13 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             {bankLanguage === 'ko' ? (
               <>
                 <p data-testid="easy-ko-format-hint" className="text-[10px] font-bold leading-snug text-slate-500">
-                  {format === 'ko-cvvc' ? text.koCvvcHint : format === 'ko-cpv' ? text.koCpvHint : text.koFormatHint}
+                  {format === 'ko-cvvc'
+                    ? text.koCvvcHint
+                    : format === 'ko-vcv'
+                      ? text.koVcvHint(LINE_COUNT['ko-vcv'], ALIAS_COUNT['ko-vcv'])
+                      : format === 'ko-cpv'
+                        ? text.koCpvHint
+                        : text.koFormatHint}
                 </p>
                 {format === 'ko-cvvc' && (
                   <label className="block space-y-1 text-[11px] font-bold text-slate-600">

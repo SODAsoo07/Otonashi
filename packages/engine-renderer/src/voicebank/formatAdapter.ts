@@ -14,6 +14,7 @@ import { JAPANESE_TANDOKU, type TandokuEntry } from './japanese.js';
 import { KOREAN_CODA_LIST, KOREAN_TANDOKU } from './korean.js';
 import { buildKoreanCpvVoicebankAsync, koreanCpvRequiredAliases } from './koreanCpv.js';
 import { buildKoreanCvvcVoicebankAsync, koreanCvvcReclist } from './koreanCvvc.js';
+import { buildKoreanVcvVoicebankAsync, koreanVcvReclist, koreanVcvRequiredAliases } from './koreanVcv.js';
 import type { EasyFormatId, VoicebankLanguageId } from './languageAdapter.js';
 import { buildVcvVoicebank, vcvReclist, vcvRequiredAliases } from './vcv.js';
 
@@ -113,6 +114,17 @@ export const FORMAT_ADAPTERS: Record<EasyFormatId, VoicebankFormatAdapter> = {
     aliasCount: 0,
     buildAsync: async ({ prepared, settings, includeCc, baked, options }) => {
       const r = await buildKoreanCvvcVoicebankAsync(prepared, settings, includeCc !== false, baked ?? {}, options);
+      if (!r) return null;
+      return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: r.filesAsync };
+    },
+  },
+  'ko-vcv': {
+    id: 'ko-vcv',
+    languages: ['ko'],
+    lineCount: koreanVcvReclist().length,
+    aliasCount: koreanVcvRequiredAliases().length,
+    buildAsync: async ({ prepared, settings, baked, options }) => {
+      const r = await buildKoreanVcvVoicebankAsync(prepared, settings, { ...options, baked });
       if (!r) return null;
       return { check: r.check, gain: r.gain, lines: r.lines.map(lineFromCvvc), files: r.filesAsync };
     },

@@ -74,19 +74,23 @@ export const KOREAN_ONSETS: Record<string, ConsonantSpec> = {
 
 /** Codas: stops are unreleased (closure only); sonorants are sustained and fill their span. */
 export const KOREAN_CODAS: Record<string, ConsonantSpec> = {
-  'ㄱ': { id: 'ㄱ', family: 'voiceless-stop', segments: [closure(60)] },
+  // ㄱ uses a short, damped velar check (midpoint between silent closure and tense 앆) for crisp unreleased [k̚] clarity.
+  'ㄱ': { id: 'ㄱ', family: 'voiceless-stop', segments: [
+    closure(50),
+    { kind: 'burst', durationMs: 5, levelDb: -17, shape: 'compact', peakHz: 'f2f3', lowpassHz: 2900 },
+  ] },
   'ㄷ': { id: 'ㄷ', family: 'voiceless-stop', segments: [closure(60)] },
   'ㅂ': { id: 'ㅂ', family: 'voiceless-stop', segments: [closure(60)] },
   'ㄴ': { id: 'ㄴ', family: 'sonorant', segments: [
-    { kind: 'voicing', durationMs: 90, levelDb: -6, formants: [250, 1500, 2600], toVowel: false, nasal: true, dip: false },
+    { kind: 'voicing', durationMs: 90, levelDb: -0.5, formants: [250, 1500, 2600], toVowel: false, nasal: true, dip: false },
   ] },
   'ㅁ': { id: 'ㅁ', family: 'sonorant', segments: [
-    { kind: 'voicing', durationMs: 90, levelDb: -6, formants: [250, 1100, 2400], toVowel: false, nasal: true, dip: false },
+    { kind: 'voicing', durationMs: 90, levelDb: -2.5, formants: [250, 1100, 2400], toVowel: false, nasal: true, dip: false },
   ] },
   'ㅇ': { id: 'ㅇ', family: 'sonorant', segments: [
-    { kind: 'voicing', durationMs: 90, levelDb: -6, formants: [250, 1200, 2400], toVowel: false, nasal: true, dip: false },
+    { kind: 'voicing', durationMs: 90, levelDb: -2.5, formants: [250, 1200, 2400], toVowel: false, nasal: true, dip: false },
   ] },
   'ㄹ': { id: 'ㄹ', family: 'sonorant', segments: [
-    { kind: 'voicing', durationMs: 90, levelDb: -7, formants: [350, 1200, 2700], toVowel: false, nasal: false, dip: false },
+    { kind: 'voicing', durationMs: 90, levelDb: -3, formants: [350, 1200, 2700], toVowel: false, nasal: false, dip: false },
   ] },
 };
