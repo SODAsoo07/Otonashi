@@ -15,6 +15,7 @@ const TimbrePresetTab = lazy(() => import('./components/TimbrePresetTab'));
 const OtoEditorTab = lazy(() => import('./components/OtoEditorTab'));
 const AudioStatusModal = lazy(() => import('./components/AudioStatusModal'));
 import type { OtoTabSession } from './components/OtoEditorTab';
+import type { VoicebankIconAsset } from './components/easy/EasyVoicebankPackageCard';
 import type { ParsedOtoEntry } from './packages/engine-renderer/src/voicebank/otoParser';
 import { DEFAULT_TIMBRE_SET, type TimbrePreset } from './packages/engine-renderer/src/voicebank/timbrePresets';
 import { loadCustomTimbrePresets, saveCustomTimbrePresets } from './utils/timbreStorage';
@@ -34,6 +35,7 @@ import {
     AUTOSAVE_INTERVAL_MS,
     AUTOSAVE_OTZ_PREFIX,
     MAX_FILE_BYTES,
+    MAX_ICON_BASE64_LENGTH,
     MAX_PROJECT_BYTES,
     MAX_TOTAL_UPLOAD_BYTES,
     MAX_UPLOAD_FILES,
@@ -42,6 +44,7 @@ import {
     MAX_ZIP_TOTAL_BYTES,
     PROJECT_VERSION,
     ProjectStorageError,
+    arrayBufferToBase64,
     base64ToArrayBuffer,
     clearAutosavePayload,
     decodeAudioDataUrl,
@@ -54,6 +57,8 @@ import {
     readPackedManifestOnly,
     safeZipAudioPath,
     sanitizeAdvancedTabsState,
+    sanitizeEasyPackage,
+    sanitizeOtoOverrides,
     sanitizeUiConfig,
     triggerBlobDownload,
     validateLegacyProjectData,
@@ -62,6 +67,7 @@ import {
     type AdvancedTabHandle,
     type AdvancedTabsProjectState,
     type AutosavePayload,
+    type EasyPackageState,
     type LegacySerializedProjectData,
     type PackedProjectFileData,
     type PackedSerializedProjectData,
@@ -238,9 +244,25 @@ const AppContent: React.FC = () => {
     const [activeTab, setActiveTab] = useState<TabId>('editor');
     const [showHelp, setShowHelp] = useState(false);
     const [otoOverrides, setOtoOverrides] = useState<Record<string, ParsedOtoEntry>>({});
+    const [bankIcon, setBankIcon] = useState<VoicebankIconAsset | null>(null);
+    const [includeSampleWav, setIncludeSampleWav] = useState<boolean>(true);
     const [otoSession, setOtoSession] = useState<OtoTabSession | null>(null);
     const [otoMounted, setOtoMounted] = useState<boolean>(() => readAppMode() === 'oto');
     const easyOtoImporterRef = useRef<(() => Promise<OtoTabSession | null>) | null>(null);
+    const easyPackage = useMemo<EasyPackageState | undefined>(() => {
+        const out: EasyPackageState = {};
+        if (!includeSampleWav) out.includeSampleWav = false;
+        if (bankIcon && bankIcon.bytes.byteLength > 0) {
+            const copy = new Uint8Array(bankIcon.bytes.byteLength);
+            copy.set(bankIcon.bytes);
+            const b64 = arrayBufferToBase64(copy.buffer);
+            if (b64.length <= MAX_ICON_BASE64_LENGTH) {
+                out.iconFilename = bankIcon.filename;
+                out.iconBase64 = b64;
+            }
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    }, [bankIcon, includeSampleWav]);
     const [showAudioStatus, setShowAudioStatus] = useState(false);
     useEffect(() => {
         const onAndroidDownload = (ev: Event) => {
@@ -350,6 +372,8 @@ const AppContent: React.FC = () => {
     const autosaveEpochRef = useRef(0);
     const lastAutosaveSignatureRef = useRef('');
     const autosaveSignatureRef = useRef('');
+    const lastSavedDataSignatureRef = useRef('');
+    const dataSignatureRef = useRef('');
     const [projectImportSeq, setProjectImportSeq] = useState(0);
     const lastProjectImportSeqRef = useRef(0);
     const [isProjectBusy, setIsProjectBusy] = useState(false);
@@ -590,6 +614,8 @@ const AppContent: React.FC = () => {
         fileCounter?: number;
         appMode?: AppMode;
         easyRecipe?: unknown;
+        easyPackage?: unknown;
+        otoOverrides?: unknown;
         advancedTabs?: unknown;
     }) => {
         // Cancel any in-flight autosave from the previous project and avoid immediate redundant re-save.
@@ -600,6 +626,23 @@ const AppContent: React.FC = () => {
         setBakeRequest(null);
         setConsonantEditRequest(null);
         setTractCellRequest(null);
+        setOtoSession(null);
+        setOtoOverrides(sanitizeOtoOverrides(data.otoOverrides) ?? {});
+
+        const pkg = sanitizeEasyPackage(data.easyPackage);
+        setIncludeSampleWav(pkg?.includeSampleWav !== false);
+        if (pkg?.iconBase64) {
+            try {
+                const iconBuf = base64ToArrayBuffer(pkg.iconBase64);
+                const iconBytes = new Uint8Array(iconBuf);
+                const previewUrl = URL.createObjectURL(new Blob([iconBytes], { type: 'image/png' }));
+                setBankIcon({ filename: pkg.iconFilename ?? 'icon.png', bytes: iconBytes, previewUrl });
+            } catch {
+                setBankIcon(null);
+            }
+        } else {
+            setBankIcon(null);
+        }
 
         const safeUi = sanitizeUiConfig(data.ui);
         if (safeUi) setUiConfig(safeUi);
@@ -683,9 +726,11 @@ const AppContent: React.FC = () => {
             appMode,
             easyRecipe,
         };
+        if (easyPackage) manifest.easyPackage = easyPackage;
+        if (Object.keys(otoOverrides).length > 0) manifest.otoOverrides = otoOverrides;
         if (advancedTabs) manifest.advancedTabs = advancedTabs;
         return manifest;
-    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe, collectAdvancedTabsState]);
+    }, [files, uiConfig, activeFileId, activeTab, fileCounter, appMode, easyRecipe, easyPackage, otoOverrides, collectAdvancedTabsState]);
 
     /** `store`: audio kept uncompressed (fallback autosave: faster, size matters less than in a project file). */
     const buildPackedProjectBlob = useCallback(async (options: { store?: boolean } = {}): Promise<Blob> => {
@@ -804,15 +849,23 @@ const AppContent: React.FC = () => {
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [handleGlobalUndo, handleGlobalRedo]);
 
-    // Easy-mode recipe, buffer identity, and advanced tab revisions all count toward autosave.
-    const autosaveSignature = useMemo(() => {
+    // Easy-mode recipe, packaging options, oto overrides, buffer identity, and advanced tab revisions all count toward autosave.
+    const dataSignature = useMemo(() => {
         const fileSig = files.map(f => `${f.id}:${f.name}:${getBufferVersion(f.buffer)}:${f.buffer.length}:${f.buffer.sampleRate}`).join('|');
-        return `${activeTab}::${activeFileId ?? ''}::${fileCounter}::${JSON.stringify(uiConfig)}::${fileSig}::${appMode}::${JSON.stringify(easyRecipe)}::${advancedRevision}`;
-    }, [files, activeTab, activeFileId, fileCounter, uiConfig, appMode, easyRecipe, advancedRevision]);
+        return `${fileCounter}::${fileSig}::${JSON.stringify(easyRecipe)}::${JSON.stringify(easyPackage ?? null)}::${JSON.stringify(otoOverrides)}::${advancedRevision}`;
+    }, [files, fileCounter, easyRecipe, easyPackage, otoOverrides, advancedRevision]);
+    dataSignatureRef.current = dataSignature;
+
+    const autosaveSignature = useMemo(
+        () => `${activeTab}::${activeFileId ?? ''}::${JSON.stringify(uiConfig)}::${appMode}::${dataSignature}`,
+        [activeTab, activeFileId, uiConfig, appMode, dataSignature],
+    );
     autosaveSignatureRef.current = autosaveSignature;
 
     useEffect(() => {
         let mounted = true;
+        const sigAtBoot = autosaveSignatureRef.current;
+        const dataSigAtBoot = dataSignatureRef.current;
         const loadRecovery = async () => {
             let foundPending = false;
             try {
@@ -827,9 +880,10 @@ const AppContent: React.FC = () => {
                 console.warn('Failed to read autosave', err);
             } finally {
                 if (mounted) {
-                    // Fresh untouched session should not autosave an empty project 10s after boot.
+                    // Use the boot-time signature so any edit made while IDB was still opening is not treated as saved.
                     if (!foundPending) {
-                        lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
+                        lastAutosaveSignatureRef.current = sigAtBoot;
+                        lastSavedDataSignatureRef.current = dataSigAtBoot;
                     }
                     setRecoveryChecked(true);
                 }
@@ -846,6 +900,8 @@ const AppContent: React.FC = () => {
         }
         const epochAtStart = autosaveEpochRef.current;
         const sigAtStart = autosaveSignatureRef.current;
+        const dataSigAtStart = dataSignatureRef.current;
+        const isStale = () => autosaveEpochRef.current !== epochAtStart;
         autosaveInFlightRef.current = true;
         autosaveQueuedRef.current = false;
         setAutosaveState('saving');
@@ -857,26 +913,35 @@ const AppContent: React.FC = () => {
                 getBytes: () => encodeProjectWav(f.buffer),
             }));
             // Fast path: incremental IndexedDB write (zero re-encoding of unchanged audio files).
-            const wroteIncremental = await writeIncrementalAutosave(manifest, audioInputs);
-            if (!wroteIncremental) {
-                if (autosaveEpochRef.current !== epochAtStart) return;
+            const result = await writeIncrementalAutosave(manifest, audioInputs, { isStale });
+            if (result.status === 'aborted' || isStale()) return;
+            if (result.status === 'failed') {
+                // Skip expensive uncompressed ZIP fallback when the entry itself is too large or storage quota is exhausted.
+                if (result.reason === 'entry_too_large' || result.reason === 'quota') {
+                    throw new ProjectStorageError(
+                        result.reason === 'entry_too_large' ? 'ENTRY_TOO_LARGE' : 'PROJECT_TOO_LARGE',
+                        `Incremental autosave failed: ${result.reason}`,
+                    );
+                }
                 const packed = await buildPackedProjectBlob({ store: true });
-                if (autosaveEpochRef.current !== epochAtStart) return;
-                await writeAutosavePayload(packed);
+                if (isStale()) return;
+                const wroteFallback = await writeAutosavePayload(packed, { isStale });
+                if (!wroteFallback || isStale()) return;
             }
-            if (autosaveEpochRef.current === epochAtStart) {
+            if (!isStale()) {
                 lastAutosaveSignatureRef.current = sigAtStart;
+                lastSavedDataSignatureRef.current = dataSigAtStart;
                 setLastAutosavedAt(Date.now());
                 setAutosaveState('saved');
             }
         } catch (err) {
             console.warn('Autosave failed', err);
-            if (autosaveEpochRef.current === epochAtStart) {
+            if (!isStale()) {
                 setAutosaveState('pending');
             }
         } finally {
             autosaveInFlightRef.current = false;
-            if (autosaveQueuedRef.current && autosaveEpochRef.current === epochAtStart && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
+            if (autosaveQueuedRef.current && !isStale() && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
                 autosaveQueuedRef.current = false;
                 void saveAutosaveNow();
             }
@@ -888,6 +953,7 @@ const AppContent: React.FC = () => {
         if (projectImportSeq !== lastProjectImportSeqRef.current) {
             lastProjectImportSeqRef.current = projectImportSeq;
             lastAutosaveSignatureRef.current = autosaveSignature;
+            lastSavedDataSignatureRef.current = dataSignature;
             setAutosaveState('idle');
             return;
         }
@@ -906,37 +972,57 @@ const AppContent: React.FC = () => {
                 autosaveTimerRef.current = null;
             }
         };
-    }, [autosaveSignature, projectImportSeq, saveAutosaveNow, autosaveBlocked]);
+    }, [autosaveSignature, dataSignature, projectImportSeq, saveAutosaveNow, autosaveBlocked]);
 
     useEffect(() => {
         const flushAutosave = () => {
-            if (!autosaveBlocked && lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
+            if (autosaveBlocked) return;
+            if (autosaveTimerRef.current) {
+                window.clearTimeout(autosaveTimerRef.current);
+                autosaveTimerRef.current = null;
+            }
+            if (lastAutosaveSignatureRef.current !== autosaveSignatureRef.current) {
                 void saveAutosaveNow();
+            }
+        };
+        const onBeforeUnload = (e: BeforeUnloadEvent) => {
+            flushAutosave();
+            if (
+                !autosaveBlocked &&
+                (autosaveInFlightRef.current || lastSavedDataSignatureRef.current !== dataSignatureRef.current)
+            ) {
+                e.preventDefault();
+                e.returnValue = '';
             }
         };
         const onVisibilityChange = () => {
             if (document.visibilityState === 'hidden') flushAutosave();
         };
-        window.addEventListener('beforeunload', flushAutosave);
+        window.addEventListener('beforeunload', onBeforeUnload);
         window.addEventListener('pagehide', flushAutosave);
         document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
-            window.removeEventListener('beforeunload', flushAutosave);
+            window.removeEventListener('beforeunload', onBeforeUnload);
             window.removeEventListener('pagehide', flushAutosave);
             document.removeEventListener('visibilitychange', onVisibilityChange);
         };
     }, [saveAutosaveNow, autosaveBlocked]);
 
     const handleRecoverAutosave = useCallback(async () => {
+        if (isRecovering) return;
+        const epochAtStart = autosaveEpochRef.current;
         try {
             setIsRecovering(true);
             const raw = await readAutosavePayload();
+            if (autosaveEpochRef.current !== epochAtStart) return;
             if (!raw) {
                 lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
+                lastSavedDataSignatureRef.current = dataSignatureRef.current;
                 setPendingRecoveryTs(null);
                 return;
             }
             const missingNames = await applyAutosavePayload(raw);
+            if (autosaveEpochRef.current !== epochAtStart + 1 && autosaveEpochRef.current !== epochAtStart) return;
             // Keep the autosave intact until overwritten by the next edit or discarded/saved,
             // so closing within 10s of recovery never loses the recovered session.
             setPendingRecoveryTs(null);
@@ -949,14 +1035,16 @@ const AppContent: React.FC = () => {
         } finally {
             setIsRecovering(false);
         }
-    }, [applyAutosavePayload, feedback, text]);
+    }, [applyAutosavePayload, feedback, text, isRecovering]);
 
     const handleDiscardAutosave = useCallback(() => {
+        if (isRecovering) return;
         autosaveEpochRef.current += 1;
         lastAutosaveSignatureRef.current = autosaveSignatureRef.current;
+        lastSavedDataSignatureRef.current = dataSignatureRef.current;
         void clearAutosavePayload();
         setPendingRecoveryTs(null);
-    }, []);
+    }, [isRecovering]);
 
     const handleFileUpload = async (filesToUpload: FileList | File[]) => {
         await ensureAudioContext();
@@ -1566,6 +1654,10 @@ const AppContent: React.FC = () => {
                             otoOverrides={otoOverrides}
                             onOtoOverrideChange={(key, entry) => setOtoOverrides(prev => ({ ...prev, [key]: entry }))}
                             onClearOtoOverrides={() => setOtoOverrides({})}
+                            bankIcon={bankIcon}
+                            onBankIconChange={setBankIcon}
+                            includeSampleWav={includeSampleWav}
+                            onIncludeSampleWavChange={setIncludeSampleWav}
                             onOpenOtoEditor={session => {
                                 setOtoSession(session);
                                 setAppMode('oto');
@@ -1722,16 +1814,18 @@ const AppContent: React.FC = () => {
                             customPresets={easyRecipe.timbreSet?.customPresets ?? loadCustomTimbrePresets()}
                             onCustomPresetsChange={(nextPresets: TimbrePreset[]) => {
                                 saveCustomTimbrePresets(nextPresets);
-                                const cur = easyRecipe.timbreSet ?? { ...DEFAULT_TIMBRE_SET };
                                 const validIds = new Set(['power', 'soft', 'falsetto', ...nextPresets.map(p => p.id)]);
-                                setEasyRecipe({
-                                    ...easyRecipe,
-                                    timbreSet: {
-                                        ...cur,
-                                        customPresets: nextPresets,
-                                        selectedPresetIds: cur.selectedPresetIds.filter(id => validIds.has(id)),
-                                        activePresetId: cur.activePresetId && validIds.has(cur.activePresetId) ? cur.activePresetId : null,
-                                    },
+                                setEasyRecipe(prev => {
+                                    const cur = prev.timbreSet ?? { ...DEFAULT_TIMBRE_SET };
+                                    return {
+                                        ...prev,
+                                        timbreSet: {
+                                            ...cur,
+                                            customPresets: nextPresets,
+                                            selectedPresetIds: cur.selectedPresetIds.filter(id => validIds.has(id)),
+                                            activePresetId: cur.activePresetId && validIds.has(cur.activePresetId) ? cur.activePresetId : null,
+                                        },
+                                    };
                                 });
                             }}
                             onReturnToEasy={() => setAppMode('easy')}
@@ -1762,6 +1856,7 @@ const AppContent: React.FC = () => {
                                 onReturnToEasy={() => setAppMode('easy')}
                                 onImportFromEasy={async () => (easyOtoImporterRef.current ? easyOtoImporterRef.current() : null)}
                                 isActive={appMode === 'oto'}
+                                resetKey={projectImportSeq}
                             />
                         </Suspense>
                         </ErrorBoundary>
@@ -1833,7 +1928,8 @@ const AppContent: React.FC = () => {
                         <div className="flex items-center justify-end gap-2 pt-2">
                             <button
                                 onClick={handleDiscardAutosave}
-                                className="px-3 py-2 rounded-lg border border-slate-300 text-slate-600 text-xs font-black hover:bg-slate-50"
+                                disabled={isRecovering}
+                                className="px-3 py-2 rounded-lg border border-slate-300 text-slate-600 text-xs font-black hover:bg-slate-50 disabled:opacity-40"
                             >
                                 {language === 'ko' ? '폐기' : language === 'ja' ? '破棄' : 'Discard'}
                             </button>

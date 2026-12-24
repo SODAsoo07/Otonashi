@@ -17,11 +17,13 @@ export interface BuildZipOptions {
 const isCompactMobileViewport = (): boolean =>
   typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
 
-const toStandaloneArrayBuffer = (data: ArrayBuffer | Uint8Array): ArrayBuffer => {
-  if (data instanceof ArrayBuffer) return data;
-  if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength && data.buffer instanceof ArrayBuffer) {
-    return data.buffer;
-  }
+/**
+ * Returns an owned copy of `data` as a standalone ArrayBuffer so transferring it
+ * to a Web Worker never detaches caller-held buffers (e.g. cached icon bytes)
+ * and keeps main-thread fallback inputs intact if the worker errors after postMessage.
+ */
+const toCopiedArrayBuffer = (data: ArrayBuffer | Uint8Array): ArrayBuffer => {
+  if (data instanceof ArrayBuffer) return data.slice(0);
   const copy = new Uint8Array(data.byteLength);
   copy.set(data);
   return copy.buffer;
@@ -41,18 +43,12 @@ export async function buildZipBlobAsync(files: ZipFileInput[], options: BuildZip
       try {
         const entries: ZipWorkerEntry[] = [];
         const transferables: Transferable[] = [];
-        const seenBuffers = new Set<ArrayBuffer>();
 
         for (const f of files) {
           if (typeof f.data === 'string') {
             entries.push({ path: f.path, data: f.data, store: f.store });
           } else {
-            let ab = toStandaloneArrayBuffer(f.data);
-            // If two entries share the exact same ArrayBuffer reference, copy once so transferring doesn't detach both.
-            if (seenBuffers.has(ab)) {
-              ab = ab.slice(0);
-            }
-            seenBuffers.add(ab);
+            const ab = toCopiedArrayBuffer(f.data);
             transferables.push(ab);
             entries.push({ path: f.path, data: ab, store: f.store });
           }

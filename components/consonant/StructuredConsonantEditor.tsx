@@ -308,7 +308,12 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const isEdited = !custom && Boolean(edits[consonantId]);
 
   // Saved in this browser: the editor's own edits (a cell being edited is not one of them).
+  // Skip writing back to global localStorage right after importing a project so opening someone
+  // else's .otz file never clobbers the user's personal consonant workbench.
+  const lastImportedWorkbenchRef = useRef<{ customs: ConsonantSpec[]; edits: Record<string, ConsonantSpec> } | null>(null);
   useEffect(() => {
+    const imported = lastImportedWorkbenchRef.current;
+    if (imported && imported.customs === customs && imported.edits === edits) return;
     const stash = stashedEditRef.current;
     const own = { ...edits };
     if (stash) { if (stash.spec) own[stash.id] = stash.spec; else delete own[stash.id]; }
@@ -366,23 +371,24 @@ const StructuredConsonantEditor: React.FC<StructuredConsonantEditorProps> = ({ a
   const applySnapshot = useCallback((raw: Record<string, unknown> | null | undefined) => {
     stashedEditRef.current = null;
     const s = isPlainObject(raw) ? raw : {};
+    const nextCustoms: ConsonantSpec[] = [];
+    const nextEdits: Record<string, ConsonantSpec> = {};
     if (isPlainObject(s.workbench)) {
-      const nextCustoms: ConsonantSpec[] = [];
       for (const c of Array.isArray(s.workbench.customs) ? s.workbench.customs : []) {
         const sanitized = sanitizeConsonantSpec(c);
         if (sanitized && !isPresetId(sanitized.id) && !nextCustoms.some(x => x.id === sanitized.id)) {
           nextCustoms.push(sanitized);
         }
       }
-      const nextEdits: Record<string, ConsonantSpec> = {};
       const rawEdits = isPlainObject(s.workbench.edits) ? s.workbench.edits : {};
       for (const c of Object.values(rawEdits)) {
         const sanitized = sanitizeConsonantSpec(c);
         if (sanitized && findConsonantPreset(sanitized.id)) nextEdits[sanitized.id] = sanitized;
       }
-      setCustoms(nextCustoms);
-      setEdits(nextEdits);
     }
+    lastImportedWorkbenchRef.current = { customs: nextCustoms, edits: nextEdits };
+    setCustoms(nextCustoms);
+    setEdits(nextEdits);
     setConsonantId(typeof s.consonantId === 'string' && s.consonantId.length > 0 ? s.consonantId : 'k');
     setVowel(VOWELS.includes(s.vowel as JapaneseVowel) ? (s.vowel as JapaneseVowel) : 'a');
     setF0(typeof s.f0 === 'number' && Number.isFinite(s.f0) ? Math.max(50, Math.min(800, s.f0)) : 150);

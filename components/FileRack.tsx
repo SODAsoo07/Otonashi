@@ -5,6 +5,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { useAppFeedback } from '../contexts/AppFeedbackContext';
 import { AudioFile } from '../types';
 import { AudioUtils } from '../utils/audioUtils';
+import { triggerBlobDownload } from '../utils/projectStorage';
 
 interface FileRackProps {
   files: AudioFile[];
@@ -268,12 +269,7 @@ const FileRack: React.FC<FileRackProps> = ({
       }
 
       const zipBlob = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `otonashi_rack_${Date.now()}.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(zipBlob, `otonashi_rack_${Date.now()}.zip`);
     } finally {
       setIsZipExporting(false);
     }

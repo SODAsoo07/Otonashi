@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FlaskConical, Play, Upload } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { AudioFile } from '../../types';
+import { triggerBlobDownload } from '../../utils/projectStorage';
 import {
   JAPANESE_CONSONANTS,
   MEASURE_BANDS,
@@ -315,12 +316,7 @@ const ConsonantFitPanel: React.FC<ConsonantFitPanelProps> = ({ audioContext, fil
     const consonants = Object.values(edits) as ConsonantSpec[];
     if (!consonants.length) { setMessage(text.packEmpty); return; }
     const pack: ConsonantPresetPack = { schema: 'otonashi-consonant-presets-1', source: `otonashi ${new Date().toISOString().slice(0, 10)}`, consonants };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'otonashi-consonant-presets.json';
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }), 'otonashi-consonant-presets.json');
   };
 
   const importPack = async (file: File) => {

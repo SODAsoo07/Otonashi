@@ -122,6 +122,11 @@ interface EasyModeScreenProps {
   /** Shared oto.ini fine-tuning overrides edited in the dedicated 원음설정 tab. */
   otoOverrides?: Record<string, ParsedOtoEntry>;
   onClearOtoOverrides?: () => void;
+  /** Lifted packaging options persisted with the project (.otz / autosave). */
+  bankIcon?: VoicebankIconAsset | null;
+  onBankIconChange?: (icon: VoicebankIconAsset | null) => void;
+  includeSampleWav?: boolean;
+  onIncludeSampleWavChange?: (include: boolean) => void;
   /** Opens the dedicated 원음설정 tab populated with the current bank's oto.ini entries. */
   onOpenOtoEditor?: (session: OtoTabSession) => void;
   /** Optional ref populated with a direct loader so the 원음설정 tab can pull the Easy Mode bank without exporting a ZIP. */
@@ -165,7 +170,7 @@ const monoOf = (buffer: AudioBuffer) => {
   return { samples: out, sampleRate: buffer.sampleRate };
 };
 
-const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract, onOpenTimbreEditor, otoOverrides = {}, onClearOtoOverrides, onOpenOtoEditor, otoImportRef }) => {
+const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, recipe, onRecipeChange, onUploadFiles, onRegisterAudioBuffers, isActive, monitorGainValue = 1, onOpenInAdvanced, onOpenInStudio, onOpenInTract, onOpenTimbreEditor, otoOverrides = {}, onClearOtoOverrides, bankIcon: bankIconProp, onBankIconChange, includeSampleWav: includeSampleWavProp, onIncludeSampleWavChange, onOpenOtoEditor, otoImportRef }) => {
   const { language } = useLanguage();
   const feedback = useAppFeedback();
   const text = TEXT[language];
@@ -192,8 +197,12 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
   const vowelMode: VowelMode = recipe.settings.vowelMode ?? 'loop';
   const [vowelSourcesOpen, setVowelSourcesOpen] = useState(false);
   const [consonantSourcesOpen, setConsonantSourcesOpen] = useState(false);
-  const [bankIcon, setBankIcon] = useState<VoicebankIconAsset | null>(null);
-  const [includeSampleWav, setIncludeSampleWav] = useState<boolean>(true);
+  const [localBankIcon, setLocalBankIcon] = useState<VoicebankIconAsset | null>(null);
+  const [localIncludeSampleWav, setLocalIncludeSampleWav] = useState<boolean>(true);
+  const bankIcon = bankIconProp !== undefined ? bankIconProp : localBankIcon;
+  const setBankIcon = onBankIconChange ?? setLocalBankIcon;
+  const includeSampleWav = includeSampleWavProp !== undefined ? includeSampleWavProp : localIncludeSampleWav;
+  const setIncludeSampleWav = onIncludeSampleWavChange ?? setLocalIncludeSampleWav;
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [otoSplitOpen, setOtoSplitOpen] = useState(false);
   const [rangePicker, setRangePicker] = useState<{

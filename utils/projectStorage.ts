@@ -1,6 +1,15 @@
 import JSZip from 'jszip';
 import type { UIConfig } from '../types';
 import type { EasyRecipe } from '../components/easy/recipe';
+import type { ParsedOtoEntry } from '../packages/engine-renderer/src/voicebank/otoParser';
+
+export interface EasyPackageState {
+  includeSampleWav?: boolean;
+  iconFilename?: string;
+  iconBase64?: string;
+}
+
+export const MAX_ICON_BASE64_LENGTH = 512 * 1024;
 
 export type ProjectTabId = 'editor' | 'generator' | 'consonant' | 'sim' | 'vocoder' | 'timbre';
 export type ProjectAppMode = 'easy' | 'advanced' | 'oto';
@@ -36,6 +45,8 @@ export interface LegacySerializedProjectData {
   fileCounter?: number;
   appMode?: ProjectAppMode;
   easyRecipe?: EasyRecipe;
+  easyPackage?: EasyPackageState;
+  otoOverrides?: Record<string, ParsedOtoEntry>;
   advancedTabs?: AdvancedTabsProjectState;
 }
 
@@ -56,6 +67,8 @@ export interface PackedSerializedProjectData {
   fileCounter?: number;
   appMode?: ProjectAppMode;
   easyRecipe?: EasyRecipe;
+  easyPackage?: EasyPackageState;
+  otoOverrides?: Record<string, ParsedOtoEntry>;
   advancedTabs?: AdvancedTabsProjectState;
 }
 
@@ -148,6 +161,50 @@ export const sanitizeAdvancedTabsState = (raw: unknown): AdvancedTabsProjectStat
     if (isPlainObject(val) && Object.keys(val).length > 0) {
       out[key] = val;
     }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
+export const sanitizeOtoOverrides = (raw: unknown): Record<string, ParsedOtoEntry> | undefined => {
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, ParsedOtoEntry> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (!key || !isPlainObject(val)) continue;
+    if (typeof val.filename !== 'string' || typeof val.alias !== 'string') continue;
+    if (
+      typeof val.offsetMs !== 'number' || !Number.isFinite(val.offsetMs) ||
+      typeof val.consonantMs !== 'number' || !Number.isFinite(val.consonantMs) ||
+      typeof val.cutoffMs !== 'number' || !Number.isFinite(val.cutoffMs) ||
+      typeof val.preutterMs !== 'number' || !Number.isFinite(val.preutterMs) ||
+      typeof val.overlapMs !== 'number' || !Number.isFinite(val.overlapMs)
+    ) {
+      continue;
+    }
+    out[key] = {
+      folder: typeof val.folder === 'string' ? val.folder : '',
+      filename: val.filename,
+      alias: val.alias,
+      offsetMs: val.offsetMs,
+      consonantMs: val.consonantMs,
+      cutoffMs: val.cutoffMs,
+      preutterMs: val.preutterMs,
+      overlapMs: val.overlapMs,
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
+export const sanitizeEasyPackage = (raw: unknown): EasyPackageState | undefined => {
+  if (!isPlainObject(raw)) return undefined;
+  const out: EasyPackageState = {};
+  if (typeof raw.includeSampleWav === 'boolean') {
+    out.includeSampleWav = raw.includeSampleWav;
+  }
+  if (typeof raw.iconBase64 === 'string' && raw.iconBase64.length > 0 && raw.iconBase64.length <= MAX_ICON_BASE64_LENGTH) {
+    out.iconBase64 = raw.iconBase64;
+    const rawName = typeof raw.iconFilename === 'string' ? raw.iconFilename.trim() : '';
+    const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    out.iconFilename = safeName && safeName.length <= 128 ? safeName : 'icon.png';
   }
   return Object.keys(out).length > 0 ? out : undefined;
 };
@@ -425,6 +482,29 @@ export interface IncrementalAudioInput {
   getBytes: () => ArrayBuffer;
 }
 
+export interface IncrementalAutosaveResult {
+  status: 'saved' | 'aborted' | 'failed';
+  reason?: 'entry_too_large' | 'quota' | 'other';
+}
+
+export interface AutosaveWriteOptions {
+  isStale?: () => boolean;
+}
+
+const isQuotaError = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+};
+
+// Serializes IDB autosave writes and clears so an earlier in-flight write can never overwrite a later discard/clear.
+let autosaveOpChain: Promise<unknown> = Promise.resolve();
+const enqueueAutosaveOp = <T>(op: () => Promise<T>): Promise<T> => {
+  const next = autosaveOpChain.then(op, op);
+  autosaveOpChain = next.then(() => undefined, () => undefined);
+  return next;
+};
+
 /**
  * Incrementally writes autosave manifest + ONLY newly added/edited WAV blobs to IndexedDB.
  * Unchanged rack files are never re-encoded or rewritten, eliminating mobile GC spikes.
@@ -432,67 +512,103 @@ export interface IncrementalAudioInput {
 export const writeIncrementalAutosave = async (
   manifest: PackedSerializedProjectData,
   audioInputs: IncrementalAudioInput[],
-): Promise<boolean> => {
-  try {
-    await withAutosaveDb(
-      db =>
-        new Promise<void>((resolve, reject) => {
-          const tx = db.transaction([AUTOSAVE_STORE, AUTOSAVE_AUDIO_STORE], 'readwrite');
-          const sessionStore = tx.objectStore(AUTOSAVE_STORE);
-          const audioStore = tx.objectStore(AUTOSAVE_AUDIO_STORE);
+  options: AutosaveWriteOptions = {},
+): Promise<IncrementalAutosaveResult> =>
+  enqueueAutosaveOp(async () => {
+    if (options.isStale?.()) {
+      return { status: 'aborted' };
+    }
+    try {
+      let aborted = false;
+      await withAutosaveDb(
+        db =>
+          new Promise<void>((resolve, reject) => {
+            if (options.isStale?.()) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            const tx = db.transaction([AUTOSAVE_STORE, AUTOSAVE_AUDIO_STORE], 'readwrite');
+            const sessionStore = tx.objectStore(AUTOSAVE_STORE);
+            const audioStore = tx.objectStore(AUTOSAVE_AUDIO_STORE);
 
-          const keysReq = audioStore.getAllKeys();
-          keysReq.onerror = () => reject(keysReq.error);
-          keysReq.onsuccess = () => {
-            try {
-              const existing = new Set((keysReq.result as IDBValidKey[]).map(String));
-              const desired = new Set<string>();
-              const audioKeys: Record<string, string> = {};
+            const keysReq = audioStore.getAllKeys();
+            keysReq.onerror = () => {
+              try { tx.abort(); } catch { /* ignore */ }
+              reject(keysReq.error);
+            };
+            keysReq.onsuccess = () => {
+              try {
+                if (options.isStale?.()) {
+                  aborted = true;
+                  tx.abort();
+                  resolve();
+                  return;
+                }
+                const existing = new Set((keysReq.result as IDBValidKey[]).map(String));
+                const desired = new Set<string>();
+                const audioKeys: Record<string, string> = {};
 
-              for (const input of audioInputs) {
-                desired.add(input.key);
-                audioKeys[input.id] = input.key;
-                if (!existing.has(input.key)) {
-                  const bytes = input.getBytes();
-                  if (bytes.byteLength <= MAX_ZIP_ENTRY_BYTES) {
+                for (const input of audioInputs) {
+                  desired.add(input.key);
+                  audioKeys[input.id] = input.key;
+                  if (!existing.has(input.key)) {
+                    const bytes = input.getBytes();
+                    if (bytes.byteLength > MAX_ZIP_ENTRY_BYTES) {
+                      throw new ProjectStorageError(
+                        'ENTRY_TOO_LARGE',
+                        `Audio entry "${input.id}" exceeds autosave size limit`,
+                      );
+                    }
                     audioStore.put(bytes, input.key);
                   }
                 }
-              }
 
-              for (const oldKey of existing) {
-                if (!desired.has(oldKey)) {
-                  audioStore.delete(oldKey);
+                for (const oldKey of existing) {
+                  if (!desired.has(oldKey)) {
+                    audioStore.delete(oldKey);
+                  }
                 }
+
+                const record: IncrementalAutosaveRecord = {
+                  kind: 'incremental-v2',
+                  manifest,
+                  audioKeys,
+                };
+                sessionStore.put(record, AUTOSAVE_RECORD_ID);
+              } catch (err) {
+                try { tx.abort(); } catch { /* ignore */ }
+                reject(err);
               }
+            };
 
-              const record: IncrementalAutosaveRecord = {
-                kind: 'incremental-v2',
-                manifest,
-                audioKeys,
-              };
-              sessionStore.put(record, AUTOSAVE_RECORD_ID);
-            } catch (err) {
-              tx.abort();
-              reject(err);
-            }
-          };
-
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error ?? new Error('IDB incremental write aborted'));
-        }),
-    );
-    try {
-      localStorage.removeItem(AUTOSAVE_KEY);
-    } catch {
-      /* ignore */
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => {
+              if (aborted) resolve();
+              else reject(tx.error ?? new Error('IDB incremental write aborted'));
+            };
+          }),
+      );
+      if (aborted || options.isStale?.()) {
+        return { status: 'aborted' };
+      }
+      try {
+        localStorage.removeItem(AUTOSAVE_KEY);
+      } catch {
+        /* ignore */
+      }
+      return { status: 'saved' };
+    } catch (err) {
+      if (err instanceof ProjectStorageError && err.code === 'ENTRY_TOO_LARGE') {
+        return { status: 'failed', reason: 'entry_too_large' };
+      }
+      if (isQuotaError(err)) {
+        return { status: 'failed', reason: 'quota' };
+      }
+      return { status: 'failed', reason: 'other' };
     }
-    return true;
-  } catch {
-    return false;
-  }
-};
+  });
 
 /** Reads all audio blobs referenced by an IncrementalAutosaveRecord in a single readonly IDB transaction. */
 export const readIncrementalAutosaveAudio = async (
@@ -583,70 +699,86 @@ export const readAutosavePayload = async (): Promise<AutosavePayload | null> => 
   }
 };
 
-export const writeAutosavePayload = async (payload: string | Blob | ArrayBuffer): Promise<void> => {
-  try {
-    await withAutosaveDb(
-      db =>
-        new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(AUTOSAVE_STORE, 'readwrite');
-          tx.objectStore(AUTOSAVE_STORE).put(payload, AUTOSAVE_RECORD_ID);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error ?? new Error('IDB write aborted'));
-        }),
-    );
-    // Clean up any stale fallback copy so localStorage quota isn't wasted.
+export const writeAutosavePayload = async (
+  payload: string | Blob | ArrayBuffer,
+  options: AutosaveWriteOptions = {},
+): Promise<boolean> =>
+  enqueueAutosaveOp(async () => {
+    if (options.isStale?.()) return false;
+    try {
+      let aborted = false;
+      await withAutosaveDb(
+        db =>
+          new Promise<void>((resolve, reject) => {
+            if (options.isStale?.()) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            const tx = db.transaction(AUTOSAVE_STORE, 'readwrite');
+            tx.objectStore(AUTOSAVE_STORE).put(payload, AUTOSAVE_RECORD_ID);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error ?? new Error('IDB write aborted'));
+          }),
+      );
+      if (aborted || options.isStale?.()) return false;
+      // Clean up any stale fallback copy so localStorage quota isn't wasted.
+      try {
+        localStorage.removeItem(AUTOSAVE_KEY);
+      } catch {
+        /* ignore */
+      }
+      return true;
+    } catch {
+      if (options.isStale?.()) return false;
+      // Fallback to localStorage only for reasonably small payloads
+      if (typeof payload === 'string') {
+        if (payload.length <= MAX_LOCALSTORAGE_AUTOSAVE_BYTES) {
+          localStorage.setItem(AUTOSAVE_KEY, payload);
+        }
+        return true;
+      }
+      const byteSize = payload instanceof Blob ? payload.size : payload.byteLength;
+      if (byteSize > MAX_LOCALSTORAGE_AUTOSAVE_BYTES) {
+        throw new ProjectStorageError('PROJECT_TOO_LARGE', 'Autosave payload too large for localStorage fallback');
+      }
+      const arr = payload instanceof Blob ? await payload.arrayBuffer() : payload;
+      if (options.isStale?.()) return false;
+      localStorage.setItem(AUTOSAVE_KEY, `${AUTOSAVE_OTZ_PREFIX}${arrayBufferToBase64(arr)}`);
+      return true;
+    }
+  });
+
+/** Clears autosave from both IndexedDB (manifest + audio blobs) and localStorage without ever throwing. */
+export const clearAutosavePayload = async (): Promise<void> =>
+  enqueueAutosaveOp(async () => {
+    try {
+      await withAutosaveDb(
+        db =>
+          new Promise<void>((resolve, reject) => {
+            const stores = db.objectStoreNames.contains(AUTOSAVE_AUDIO_STORE)
+              ? [AUTOSAVE_STORE, AUTOSAVE_AUDIO_STORE]
+              : [AUTOSAVE_STORE];
+            const tx = db.transaction(stores, 'readwrite');
+            tx.objectStore(AUTOSAVE_STORE).delete(AUTOSAVE_RECORD_ID);
+            if (stores.includes(AUTOSAVE_AUDIO_STORE)) {
+              tx.objectStore(AUTOSAVE_AUDIO_STORE).clear();
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error ?? new Error('IDB delete aborted'));
+          }),
+      );
+    } catch {
+      /* ignore IDB failure so caller isn't trapped */
+    }
     try {
       localStorage.removeItem(AUTOSAVE_KEY);
     } catch {
       /* ignore */
     }
-    return;
-  } catch {
-    // Fallback to localStorage only for reasonably small payloads
-    if (typeof payload === 'string') {
-      if (payload.length <= MAX_LOCALSTORAGE_AUTOSAVE_BYTES) {
-        localStorage.setItem(AUTOSAVE_KEY, payload);
-      }
-      return;
-    }
-    const byteSize = payload instanceof Blob ? payload.size : payload.byteLength;
-    if (byteSize > MAX_LOCALSTORAGE_AUTOSAVE_BYTES) {
-      throw new ProjectStorageError('PROJECT_TOO_LARGE', 'Autosave payload too large for localStorage fallback');
-    }
-    const arr = payload instanceof Blob ? await payload.arrayBuffer() : payload;
-    localStorage.setItem(AUTOSAVE_KEY, `${AUTOSAVE_OTZ_PREFIX}${arrayBufferToBase64(arr)}`);
-  }
-};
-
-/** Clears autosave from both IndexedDB (manifest + audio blobs) and localStorage without ever throwing. */
-export const clearAutosavePayload = async (): Promise<void> => {
-  try {
-    await withAutosaveDb(
-      db =>
-        new Promise<void>((resolve, reject) => {
-          const stores = db.objectStoreNames.contains(AUTOSAVE_AUDIO_STORE)
-            ? [AUTOSAVE_STORE, AUTOSAVE_AUDIO_STORE]
-            : [AUTOSAVE_STORE];
-          const tx = db.transaction(stores, 'readwrite');
-          tx.objectStore(AUTOSAVE_STORE).delete(AUTOSAVE_RECORD_ID);
-          if (stores.includes(AUTOSAVE_AUDIO_STORE)) {
-            tx.objectStore(AUTOSAVE_AUDIO_STORE).clear();
-          }
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error ?? new Error('IDB delete aborted'));
-        }),
-    );
-  } catch {
-    /* ignore IDB failure so caller isn't trapped */
-  }
-  try {
-    localStorage.removeItem(AUTOSAVE_KEY);
-  } catch {
-    /* ignore */
-  }
-};
+  });
 
 /** Triggers a safe file download with deferred Blob URL cleanup (safe for Electron & mobile WebViews). */
 export const triggerBlobDownload = (blob: Blob, filename: string): void => {

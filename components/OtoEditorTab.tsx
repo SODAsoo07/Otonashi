@@ -51,6 +51,8 @@ interface OtoEditorTabProps {
   onReturnToEasy?: () => void;
   onImportFromEasy?: () => Promise<OtoTabSession | null>;
   isActive: boolean;
+  /** Incremented when a project is imported/recovered so stale sessions are cleared. */
+  resetKey?: number;
 }
 
 const TEXT = {
@@ -144,6 +146,7 @@ export const OtoEditorTab: React.FC<OtoEditorTabProps> = ({
   onReturnToEasy,
   onImportFromEasy,
   isActive,
+  resetKey = 0,
 }) => {
   const { language } = useLanguage();
   const t = TEXT[language];
@@ -159,6 +162,18 @@ export const OtoEditorTab: React.FC<OtoEditorTabProps> = ({
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [query, setQuery] = useState('');
   const [dragOver, setDragOver] = useState(false);
+
+  const lastResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (resetKey === lastResetKeyRef.current) return;
+    lastResetKeyRef.current = resetKey;
+    setImportedEasySession(null);
+    setSourceMode('manual');
+    setEntries([]);
+    setWavMap({});
+    setSelectedIndex(0);
+    setQuery('');
+  }, [resetKey]);
 
   const activeSession = importedEasySession && (!session || importedEasySession.token >= session.token)
     ? importedEasySession

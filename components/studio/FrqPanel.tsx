@@ -5,6 +5,7 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import { useAppFeedback } from '../../contexts/AppFeedbackContext';
 import { AudioFile } from '../../types';
 import { AudioUtils } from '../../utils/audioUtils';
+import { triggerBlobDownload } from '../../utils/projectStorage';
 
 interface FrqPanelProps {
     activeFile: AudioFile | undefined;
@@ -59,12 +60,7 @@ const TEXT = {
 const frqName = (file: AudioFile) => `${file.name.replace(/\.[^/.]+$/, '')}_wav.frq`;
 
 const downloadBlob = (blob: Blob, name: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, name);
 };
 
 const FrqPanel: React.FC<FrqPanelProps> = ({ activeFile, files }) => {

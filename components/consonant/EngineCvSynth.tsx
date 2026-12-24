@@ -384,12 +384,16 @@ const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAd
   const workbench = useConsonantWorkbench();
   const [state, setState] = useState<EngineState>(loadState);
   const set = (patch: Partial<EngineState>) => setState(prev => ({ ...prev, ...patch }));
+  const lastImportedStateRef = useRef<EngineState | null>(null);
   useEffect(() => {
+    if (lastImportedStateRef.current === state) return;
     try { window.localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch { /* storage unavailable */ }
   }, [state]);
 
   const [customVowels, setCustomVowels] = useState<CustomVowel[]>(loadCustomVowels);
+  const lastImportedVowelsRef = useRef<CustomVowel[] | null>(null);
   useEffect(() => {
+    if (lastImportedVowelsRef.current === customVowels) return;
     try { window.localStorage.setItem(VOWEL_STORE_KEY, JSON.stringify(customVowels)); } catch { /* storage unavailable */ }
   }, [customVowels]);
 
@@ -436,7 +440,7 @@ const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAd
     const s = isPlainObject(raw) ? raw : {};
     const st = isPlainObject(s.state) ? (s.state as Partial<EngineState>) : {};
     const num = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
-    setState({
+    const nextState: EngineState = {
       ...DEFAULTS,
       vowelFileId: typeof st.vowelFileId === 'string' ? st.vowelFileId : DEFAULTS.vowelFileId,
       noiseFileId: typeof st.noiseFileId === 'string' ? st.noiseFileId : DEFAULTS.noiseFileId,
@@ -455,15 +459,18 @@ const EngineCvSynth: React.FC<EngineCvSynthProps> = ({ audioContext, files, onAd
       vowelMs: num(st.vowelMs, DEFAULTS.vowelMs),
       vowelMode: st.vowelMode === 'stretch' ? 'stretch' : 'loop',
       seed: num(st.seed, randomSeed()),
-    });
+    };
+    const nextVowels: CustomVowel[] = [];
     if (Array.isArray(s.customVowels)) {
-      const nextVowels: CustomVowel[] = [];
       for (const item of s.customVowels) {
         const sanitized = sanitizeCustomVowel(item);
         if (sanitized && !nextVowels.some(x => x.id === sanitized.id)) nextVowels.push(sanitized);
       }
-      setCustomVowels(nextVowels);
     }
+    lastImportedStateRef.current = nextState;
+    lastImportedVowelsRef.current = nextVowels;
+    setState(nextState);
+    setCustomVowels(nextVowels);
     setImportSeq(seq => seq + 1);
   }, []);
 

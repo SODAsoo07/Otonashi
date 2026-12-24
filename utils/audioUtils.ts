@@ -6,6 +6,7 @@ import { renderPlaybackRate } from '../packages/engine-renderer/src/web/playback
 import { detectFundamentalPitch, detectPitchCurve, type PitchPoint } from '../packages/engine-renderer/src/pitch';
 import { encodeFrq, frqAverage } from '../packages/engine-renderer/src/frq';
 import { DEFAULT_LIMITER_CEILING, applyGain, applyPeakLimit, matchLevel, measurePeak, measureRmsDb, type LevelMatchResult } from '../packages/engine-renderer/src/level';
+import { triggerBlobDownload } from './projectStorage';
 
 export const RULER_HEIGHT = 24;
 
@@ -268,8 +269,7 @@ export const AudioUtils = {
   downloadWav: (buffer: AudioBuffer, name: string, options: { utau?: boolean } = {}) => {
     if (!buffer) return;
     const blob = options.utau ? AudioUtils.bufferToUtauWavBlob(buffer) : AudioUtils.bufferToWavBlob(buffer);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+    triggerBlobDownload(blob, name);
   },
 
   blobToBase64: (blob: Blob): Promise<string> => {

@@ -23,7 +23,7 @@ import type { TractCellEditRequest } from './easy/recipe';
 import { CELL_TRACT_TRACKS, cellTractAt, fromCellTract, toCellTract, type CellTract } from '../packages/engine-renderer/src/voicebank/tractVowel';
 import { TRACT_VOWEL_PRESETS } from '../packages/engine-renderer/src/tract';
 import type { VowelSynthFrame, CustomConsonantProfile, SavedVowelSourceState } from './KoreanVowelSynth';
-import { isPlainObject, jsonEqual, type AdvancedTabHandle } from '../utils/projectStorage';
+import { isPlainObject, jsonEqual, triggerBlobDownload, type AdvancedTabHandle } from '../utils/projectStorage';
 
 interface AdvancedTractTabProps {
     audioContext: AudioContext;
@@ -950,12 +950,7 @@ const AdvancedTractTab: React.FC<AdvancedTractTabProps> = ({ audioContext, files
             simState: getCurrentState(),
         };
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `otonashi_tract_state_${Date.now()}.json`;
-        link.click();
-        URL.revokeObjectURL(url);
+        triggerBlobDownload(blob, `otonashi_tract_state_${Date.now()}.json`);
     }, [getCurrentState]);
 
     const handleImportSimState = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
