@@ -121,6 +121,16 @@ export interface ConsonantRenderContext {
   /** Reference vowel RMS in dBFS that segment levels are relative to. */
   vowelRmsDb: number;
   seed: number;
+  /**
+   * Optional CV onset formants (f1, f2, f3) that a `toVowel` voicing segment glides toward
+   * instead of the steady vowel target, keeping consonant->vowel formants continuous.
+   */
+  transitionTarget?: { f1: number; f2: number; f3: number };
+  /**
+   * When true, omits the 5 ms leading ramp on voicing/voice-bar starts so a preceding
+   * phase-aligned VC crossfade does not dip at the overlap start.
+   */
+  skipLeadingFade?: boolean;
 }
 
 export interface ConsonantRenderSources {

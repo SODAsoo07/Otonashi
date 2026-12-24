@@ -161,7 +161,7 @@ function voiceBar(sh: Shared, start: number, n: number, levelDb: number): Float3
   const src = sh.voiceAt(start, n);
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) out[i] = r.process(src[i]);
-  applyRamps(out, msToSamples(5, sr), msToSamples(5, sr));
+  applyRamps(out, msToSamples(sh.ctx.skipLeadingFade ? 0 : 5, sr), msToSamples(5, sr));
   return normalizeRms(out, sh.ctx.vowelRmsDb + levelDb);
 }
 
@@ -252,21 +252,43 @@ function renderAspiration(seg: AspirationSegment, sh: Shared, n: number): Float3
 function renderVoicing(seg: VoicingSegment, sh: Shared, start: number, n: number): Float32Array {
   const { sampleRate: sr, vowel } = sh.ctx;
   const target = seg.formants === 'vowel' ? [vowel.f1, vowel.f2, vowel.f3] : seg.formants;
-  const end = [vowel.f1, vowel.f2, vowel.f3];
-  const bws = seg.nasal ? [100, vowel.b2 * 2, vowel.b3 * 2] : [vowel.b1, vowel.b2, vowel.b3];
-  const gains = seg.nasal ? [1, dbToGain(-20), dbToGain(-26)] : [1, dbToGain(-6), dbToGain(-12)];
+  const end = seg.toVowel && sh.ctx.transitionTarget
+    ? [sh.ctx.transitionTarget.f1, sh.ctx.transitionTarget.f2, sh.ctx.transitionTarget.f3]
+    : [vowel.f1, vowel.f2, vowel.f3];
+  const baseBws = seg.nasal ? [100, vowel.b2 * 2, vowel.b3 * 2] : [vowel.b1, vowel.b2, vowel.b3];
+  const openBws = [vowel.b1, vowel.b2, vowel.b3];
+  const baseGains = seg.nasal ? [1, dbToGain(-20), dbToGain(-26)] : [1, dbToGain(-6), dbToGain(-12)];
+  const openGains = [1, dbToGain(-6), dbToGain(-12)];
+  const bws = baseBws.slice();
+  const gains = baseGains.slice();
   const rs = target.map((hz, k) => new Resonator(sr, hz, bws[k]));
   // Acoustic nasal antiformant (oral-cavity side-branch zero around 900 Hz for bilabial /m/, ~1350 Hz for alveolar/velar /n,ng,N/).
+  const notchHz = target[1] < 1200 ? 900 : 1350;
   const nasalNotch = seg.nasal
-    ? new BiquadFilter(createBiquadCoefficients('peaking', target[1] < 1200 ? 900 : 1350, 2.4, sr, -8.0))
+    ? new BiquadFilter(createBiquadCoefficients('peaking', notchHz, 2.4, sr, -8.0))
     : null;
+  const releaseNasal = seg.nasal && seg.toVowel;
   const src = sh.voiceAt(start, n);
   const out = new Float32Array(n);
   const block = 32;
   for (let i = 0; i < n; i++) {
     if (seg.toVowel && i % block === 0) {
       const p = n > 1 ? i / (n - 1) : 1;
-      rs.forEach((r, k) => r.set(target[k] + (end[k] - target[k]) * p, bws[k]));
+      const ease = releaseNasal ? p * p * (3 - 2 * p) : p;
+      if (releaseNasal) {
+        // Gradually open the velum during the final ~22% (~11 ms) of an onset nasal so the
+        // distinctive nasal murmur (m vs n) stays clear while the -8 dB antiformant eases into the vowel.
+        const u = Math.max(0, Math.min(1, (p - 0.78) / 0.22));
+        const rel = u * u * (3 - 2 * u);
+        for (let k = 0; k < 3; k++) {
+          bws[k] = baseBws[k] + (openBws[k] - baseBws[k]) * rel;
+          gains[k] = baseGains[k] + (openGains[k] - baseGains[k]) * rel;
+        }
+        if (nasalNotch) {
+          nasalNotch.setCoefficients(createBiquadCoefficients('peaking', notchHz, 2.4, sr, -8.0 * (1 - rel)));
+        }
+      }
+      rs.forEach((r, k) => r.set(target[k] + (end[k] - target[k]) * ease, bws[k]));
     }
     let v = 0;
     for (let k = 0; k < 3; k++) v += gains[k] * rs[k].process(src[i]);
@@ -274,7 +296,7 @@ function renderVoicing(seg: VoicingSegment, sh: Shared, start: number, n: number
     if (seg.dip) v *= 1 - 0.7 * Math.pow(Math.sin((Math.PI * i) / Math.max(1, n - 1)), 2);
     out[i] = v;
   }
-  applyRamps(out, msToSamples(5, sr), msToSamples(seg.toVowel ? 0 : 5, sr));
+  applyRamps(out, msToSamples(sh.ctx.skipLeadingFade ? 0 : 5, sr), msToSamples(seg.toVowel ? 0 : 5, sr));
   return normalizeRms(out, sh.ctx.vowelRmsDb + seg.levelDb);
 }
 

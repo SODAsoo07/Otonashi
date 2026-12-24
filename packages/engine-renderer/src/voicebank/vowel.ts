@@ -468,6 +468,8 @@ export interface VowelRenderOptions {
    * naturalness slider's coupling (more formant, more pulses).
    */
   material?: number;
+  /** Optional F1 starting frequency (Hz) for CV transitions (defaults to `0.75 * f1`). */
+  locusF1?: number;
   /** F2 (and a little F1) start here and glide to the vowel over `transitionMs` (CV transitions). */
   locusF2?: number;
   /** Optional F3 locus for rhotic transitions (e.g. English /r/). */
@@ -481,11 +483,15 @@ export interface VowelRenderOptions {
   toSource?: PreparedVowelSource;
   /** Duration of the diphthong off-glide, ms (defaults to ~45% of vowel duration, clamped 80..180 ms). */
   offGlideMs?: number;
+  /** Optional F1 ending frequency (Hz) for VC transitions (defaults to `0.75 * f1`). */
+  endLocusF1?: number;
   /** F2 glides toward this locus (F1 drops a little) over the last `endTransitionMs` (VC transitions, M4). */
   endLocusF2?: number;
   /** Optional F3 end locus for VC into rhotic consonants. */
   endLocusF3?: number;
   endTransitionMs?: number;
+  /** Gently widen F1 bandwidth at the end of a VC transition into a stop closure (oral damping). */
+  preClosureDamp?: boolean;
   /** Loop the steady stretch (default) or stretch the whole sound after the attack. */
   mode?: VowelMode;
   /**
@@ -760,6 +766,7 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
             let f1 = f.f1;
             let f2 = f.f2;
             let f3 = f.f3;
+            let b1 = bws[0];
             let changed = false;
             if (offGlideLen > 0 && i >= offGlideFrom) {
               const p = Math.min(1, (i - offGlideFrom) / Math.max(1, offGlideLen));
@@ -779,8 +786,9 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
                 f2 = from.f2 + (f2 - from.f2) * ease;
                 f3 = from.f3 + (f3 - from.f3) * ease;
               } else {
+                const startF1 = o.locusF1 ?? f1 * 0.75;
                 f2 = o.locusF2! + (f2 - o.locusF2!) * ease;
-                f1 = f1 * (0.75 + 0.25 * ease);
+                f1 = startF1 + (f1 - startF1) * ease;
                 if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
               }
               changed = true;
@@ -788,13 +796,15 @@ export function renderVowel(source: PreparedVowelSource, o: VowelRenderOptions):
             if (endTransition > 0 && i >= endFrom) {
               const p = (i - endFrom) / endTransition;
               const ease = p * p * (3 - 2 * p);
+              const targetF1 = o.endLocusF1 ?? f1 * 0.75;
               f2 = f2 + (o.endLocusF2! - f2) * ease;
-              f1 = f1 * (1 - 0.25 * ease);
+              f1 = f1 + (targetF1 - f1) * ease;
               if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+              if (o.preClosureDamp) b1 = bws[0] * (1 + 0.85 * ease);
               changed = true;
             }
             if (changed) {
-              r0.set(f1, bws[0]);
+              r0.set(f1, b1);
               r1.set(f2, bws[1]);
               if (updateF3) r2.set(f3, bws[2]);
             }
@@ -1144,6 +1154,7 @@ function renderMovingFormants(
       let f1 = f.f1;
       let f2 = f.f2;
       let f3 = f.f3;
+      let b1 = bws[0];
       if (transition > 0 && i <= transition) {
         const p = i / transition;
         const ease = p * p * (3 - 2 * p);
@@ -1152,17 +1163,22 @@ function renderMovingFormants(
           f2 = o.fromFormants.f2 + (f2 - o.fromFormants.f2) * ease;
           f3 = o.fromFormants.f3 + (f3 - o.fromFormants.f3) * ease;
         } else if (o.locusF2 !== undefined) {
+          const startF1 = o.locusF1 ?? f1 * 0.75;
           f2 = o.locusF2 + (f2 - o.locusF2) * ease;
-          f1 = f1 * (0.75 + 0.25 * ease);
+          f1 = startF1 + (f1 - startF1) * ease;
+          if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
         }
       }
       if (endTransition > 0 && i >= endFrom && o.endLocusF2 !== undefined) {
         const p = (i - endFrom) / endTransition;
         const ease = p * p * (3 - 2 * p);
+        const targetF1 = o.endLocusF1 ?? f1 * 0.75;
         f2 = f2 + (o.endLocusF2 - f2) * ease;
-        f1 = f1 * (1 - 0.25 * ease);
+        f1 = f1 + (targetF1 - f1) * ease;
+        if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+        if (o.preClosureDamp) b1 = bws[0] * (1 + 0.85 * ease);
       }
-      rs[0].set(f1, bws[0]);
+      rs[0].set(f1, b1);
       rs[1].set(f2, bws[1]);
       rs[2].set(f3, bws[2]);
       rs[3].set(f.f4, bws[3]);
@@ -1244,7 +1260,7 @@ function renderSinglePathFormantVowel(
   const eqSub = new BiquadFilter(createBiquadCoefficients('lowshelf', 300, 0.7, sr, 0));
   const lpState: { filter: BiquadFilter | null; hz: number } = { filter: null, hz: 0 };
 
-  const updateChain = (f1: number, f2: number, f3: number, w: number, nasalLpHz: number | null) => {
+  const updateChain = (f1: number, f2: number, f3: number, w: number, nasalLpHz: number | null, dampEase = 0) => {
     const safeF1 = Math.max(180, Math.min(1300, f1));
     const safeF2 = Math.max(safeF1 + 180, Math.min(3200, f2));
     const safeF3 = Math.max(safeF2 + 220, Math.min(sr * 0.42, f3));
@@ -1265,12 +1281,13 @@ function renderSinglePathFormantVowel(
     applyDePeak(eqDe0, sourcePeaks[0]);
     applyDePeak(eqDe1, sourcePeaks[1]);
 
-    const q1 = Math.max(1.8, Math.min(5.2, safeF1 / Math.max(60, f.b1 * 1.70)));
+    const b1Eff = f.b1 * 1.70 * (1 + 0.65 * dampEase);
+    const q1 = Math.max(1.8, Math.min(5.2, safeF1 / Math.max(60, b1Eff)));
     const q2 = Math.max(2.8, Math.min(7.5, safeF2 / Math.max(75, f.b2 * 1.65)));
     const q3 = Math.max(3.5, Math.min(8.5, safeF3 / Math.max(100, f.b3 * 1.65)));
 
     // F1-F3 formant peaks
-    eqF1.setCoefficients(createBiquadCoefficients('peaking', safeF1, q1, sr, 11.5 * w));
+    eqF1.setCoefficients(createBiquadCoefficients('peaking', safeF1, q1, sr, 11.5 * w * (1 - 0.18 * dampEase)));
     eqF2.setCoefficients(createBiquadCoefficients('peaking', safeF2, q2, sr, 15.0 * w));
     eqF3.setCoefficients(createBiquadCoefficients('peaking', safeF3, q3, sr, 4.0 * w));
 
@@ -1307,6 +1324,7 @@ function renderSinglePathFormantVowel(
   let lastF3 = -1;
   let lastW = -1;
   let lastLp = -1;
+  let lastDamp = -1;
 
   for (let i = 0; i < length; i++) {
     if ((i & 15) === 0) {
@@ -1314,6 +1332,7 @@ function renderSinglePathFormantVowel(
       let f1 = f.f1;
       let f2 = f.f2;
       let f3 = f.f3;
+      let dampEase = 0;
       let nasalLpHz: number | null = null;
       if (o.formantsAt) {
         const at = o.formantsAt((i / sr) * 1000);
@@ -1338,17 +1357,20 @@ function renderSinglePathFormantVowel(
           f2 = from.f2 + (f2 - from.f2) * ease;
           f3 = from.f3 + (f3 - from.f3) * ease;
         } else if (o.locusF2 !== undefined) {
+          const startF1 = o.locusF1 ?? f1 * 0.75;
           f2 = o.locusF2 + (f2 - o.locusF2) * ease;
-          f1 = f1 * (0.75 + 0.25 * ease);
+          f1 = startF1 + (f1 - startF1) * ease;
           if (o.locusF3 !== undefined) f3 = o.locusF3 + (f3 - o.locusF3) * ease;
         }
       }
       if (endTransition > 0 && i >= endFrom && o.endLocusF2 !== undefined) {
         const p = (i - endFrom) / endTransition;
         const ease = p * p * (3 - 2 * p);
+        const targetF1 = o.endLocusF1 ?? f1 * 0.75;
         f2 = f2 + (o.endLocusF2 - f2) * ease;
-        f1 = f1 * (1 - 0.25 * ease);
+        f1 = f1 + (targetF1 - f1) * ease;
         if (o.endLocusF3 !== undefined) f3 = f3 + (o.endLocusF3 - f3) * ease;
+        if (o.preClosureDamp) dampEase = ease;
       }
       const lpNum = nasalLpHz ?? -1;
       if (
@@ -1357,13 +1379,15 @@ function renderSinglePathFormantVowel(
         || Math.abs(f3 - lastF3) > 0.5
         || Math.abs(w - lastW) > 0.002
         || Math.abs(lpNum - lastLp) > 1
+        || Math.abs(dampEase - lastDamp) > 0.02
       ) {
-        updateChain(f1, f2, f3, w, nasalLpHz);
+        updateChain(f1, f2, f3, w, nasalLpHz, dampEase);
         lastF1 = f1;
         lastF2 = f2;
         lastF3 = f3;
         lastW = w;
         lastLp = lpNum;
+        lastDamp = dampEase;
       }
     }
     let v = dry[i];

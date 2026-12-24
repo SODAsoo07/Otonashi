@@ -121,18 +121,97 @@ export interface SequenceResult {
   phonemes: PhonemeBoundary[];
 }
 
-/** F2 (and optional F3) where a CV/VC transition starts/ends, by place of articulation; null = no transition. */
-export function consonantLocus(id: string, vowel: JapaneseVowel): { f2: number; f3?: number; ms: number } | null {
-  const v = JAPANESE_VOWEL_FORMANTS[vowel];
-  if (['p', 'b', 'm', 'ɸ', 'w', 'f', 'v'].includes(id)) return { f2: 1000, ms: 45 };
-  if (['t', 'd', 'n', 's', 'z', 'ts', 'r', 'th', 'dh', 'l', 'dx'].includes(id)) return { f2: 1800, ms: id === 'r' || id === 'dx' ? 35 : 45 };
-  if (id === 'r_en') return { f2: 1350, f3: 1650, ms: 50 };
-  if (['k', 'g', 'ng'].includes(id)) return { f2: v.f2 + (v.f3 - v.f2) * 0.25, ms: 45 };
-  if (['sh', 'j', 'ch', 'ç', 'y', 'zh', 'jh'].includes(id)) return { f2: 2200, ms: id === 'y' ? 30 : 40 };
+export interface ConsonantLocus {
+  f1: number;
+  f2: number;
+  f3?: number;
+  ms: number;
+}
+
+const clampHz = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+
+const STOP_AFFRICATE_IDS = new Set(['p', 'b', 't', 'd', 'k', 'g', 'ts', 'ch', 'j', 'jh']);
+const NASAL_IDS = new Set(['m', 'n', 'ng']);
+const SONORANT_LIQUID_GLIDE_IDS = new Set(['w', 'y', 'r', 'r_en', 'l', 'dx']);
+
+/**
+ * Context-dependent formant locus (locus equations + manner-specific F1 start/end and duration)
+ * for CV/VC transitions. Accepts either a JapaneseVowel key or exact VowelFormants (for KO/EN).
+ */
+export function consonantLocus(
+  id: string,
+  vowel: JapaneseVowel | VowelFormants,
+  position: 'cv' | 'vc' = 'cv',
+): ConsonantLocus | null {
+  const v = typeof vowel === 'string' ? JAPANESE_VOWEL_FORMANTS[vowel] : vowel;
+  const isStopAff = STOP_AFFRICATE_IDS.has(id);
+  const isNasal = NASAL_IDS.has(id);
+  const isLiqGlide = SONORANT_LIQUID_GLIDE_IDS.has(id);
+  const f1 = isStopAff
+    ? Math.min(v.f1, Math.max(220, v.f1 * (position === 'vc' ? 0.58 : 0.75)))
+    : isNasal
+      ? Math.min(v.f1, 300)
+      : isLiqGlide
+        ? Math.min(v.f1, id === 'y' || id === 'w' ? 340 : 380)
+        : Math.min(v.f1, Math.max(240, v.f1 * 0.82));
+
+  if (id === 'w') {
+    return { f1, f2: clampHz(360 + 0.35 * v.f2, 700, 1300), ms: position === 'vc' ? 40 : 50 };
+  }
+  if (['p', 'b', 'm', 'ɸ', 'f', 'v'].includes(id)) {
+    return {
+      f1,
+      f2: clampHz(320 + 0.50 * v.f2, 800, 1650),
+      ms: isNasal ? (position === 'vc' ? 40 : 48) : (position === 'vc' ? 38 : 42),
+    };
+  }
+  if (id === 'r_en') {
+    return {
+      f1,
+      f2: clampHz(980 + 0.30 * v.f2, 1200, 1650),
+      f3: clampHz(1550 + 0.08 * v.f3, 1550, 1850),
+      ms: 50,
+    };
+  }
+  if (['t', 'd', 'n', 's', 'z', 'ts', 'r', 'th', 'dh', 'l', 'dx'].includes(id)) {
+    const f2 = clampHz(1180 + 0.36 * v.f2, 1450, 2150);
+    const f3 = id === 'l' ? clampHz(v.f3 * 1.08, 2600, 3200) : undefined;
+    const ms = id === 'r' || id === 'dx' ? 32 : isNasal ? (position === 'vc' ? 40 : 48) : (position === 'vc' ? 38 : 42);
+    return { f1, f2, ...(f3 !== undefined ? { f3 } : {}), ms };
+  }
+  if (['k', 'g', 'ng'].includes(id)) {
+    const isFront = v.f2 > 1650;
+    const f2 = isFront
+      ? clampHz(v.f2 + (v.f3 - v.f2) * 0.22, 2000, 2750)
+      : clampHz(v.f2 + (v.f3 - v.f2) * 0.25, 1250, 2150);
+    // Gentle velar pinch: pull F3 smoothly toward F2 without crushing vowel onset contrast.
+    const f3 = isFront
+      ? Math.max(f2 + 300, Math.min(v.f3, v.f3 - (v.f3 - f2) * 0.20))
+      : Math.max(f2 + 380, Math.min(v.f3, v.f3 - (v.f3 - f2) * 0.22));
+    return { f1, f2, f3, ms: isNasal ? (position === 'vc' ? 40 : 48) : 45 };
+  }
+  if (['sh', 'j', 'ch', 'ç', 'y', 'zh', 'jh'].includes(id)) {
+    return {
+      f1,
+      f2: clampHz(1480 + 0.35 * v.f2, 1850, 2450),
+      f3: clampHz(v.f3, 2500, 3100),
+      ms: id === 'y' ? 35 : (position === 'vc' ? 38 : 40),
+    };
+  }
   return null;
 }
 
 const OVERLAP_MS = 5;
+/** Voiced stop / fricative overlap into a following vowel, ms (clamped to ~35% of the consonant). */
+const VOICED_STOP_FRIC_CV_OVERLAP_MS = 10;
+/** Nasal murmur overlap into a following vowel, ms (keeps bilabial/alveolar murmur distinct while smoothing the seam). */
+const NASAL_CV_OVERLAP_MS = 14;
+/** Liquid / glide overlap into a following vowel, ms (clamped to ~35% of the consonant). */
+const LIQUID_GLIDE_CV_OVERLAP_MS = 18;
+/** Preceding vowel overlap into a voiced sonorant consonant, ms (clamped to ~35% of the consonant). */
+const VOICED_VC_OVERLAP_MS = 18;
+/** Preceding vowel overlap into a voice-bar closure / voiced fricative, ms (clamped to ~35% of the consonant). */
+const VOICED_BAR_VC_OVERLAP_MS = 10;
 /** Consonant-to-consonant crossfade when consecutive consonants have no closure between them. */
 const CC_OVERLAP_MS = 8;
 /** Vowel-to-vowel (and vowel-to-ん) crossfade, with a formant glide in the second vowel (M4). */
@@ -142,6 +221,43 @@ const VV_GLIDE_MS = 70;
 const GLIDE_MS = 90;
 /** VC transition: the vowel's last stretch moves toward the consonant's place (M4). */
 const VC_TRANSITION_MS = 40;
+
+const alignPadMsForF0 = (f0: number) => Math.ceil(1000 / Math.max(65, f0)) + 2;
+
+function hasVoicedHead(spec: ConsonantSpec): boolean {
+  const first = spec.segments[0];
+  if (!first) return false;
+  // Phase-align VC overlap only into periodic voiced segments (sonorant voicing or voice-bar
+  // closure); frication segments are noise-dominant with their own riseMs ramp.
+  if (first.kind === 'voicing') return true;
+  if (first.kind === 'closure' && first.voiceBar) return true;
+  return false;
+}
+
+function vcOverlapMsForSpec(spec: ConsonantSpec | undefined): number {
+  if (!spec || !hasVoicedHead(spec)) return 0;
+  const first = spec.segments[0];
+  if (first.kind === 'voicing') {
+    return Math.max(OVERLAP_MS, Math.min(VOICED_VC_OVERLAP_MS, Math.round(first.durationMs * 0.35)));
+  }
+  return Math.max(OVERLAP_MS, Math.min(VOICED_BAR_VC_OVERLAP_MS, Math.round(first.durationMs * 0.35)));
+}
+
+function cvOverlapMsForTail(spec: ConsonantSpec | undefined): number {
+  if (!spec) return OVERLAP_MS;
+  const last = spec.segments[spec.segments.length - 1];
+  if (!last) return OVERLAP_MS;
+  if (last.kind === 'voicing') {
+    const cap = spec.family === 'sonorant'
+      ? (last.nasal ? NASAL_CV_OVERLAP_MS : LIQUID_GLIDE_CV_OVERLAP_MS)
+      : VOICED_STOP_FRIC_CV_OVERLAP_MS;
+    return Math.max(OVERLAP_MS, Math.min(cap, Math.round(last.durationMs * 0.35)));
+  }
+  if (last.kind === 'frication' && (last.voiceBarDb !== null || last.voicingDepth > 0.2)) {
+    return Math.max(OVERLAP_MS, Math.min(VOICED_STOP_FRIC_CV_OVERLAP_MS, Math.round(last.durationMs * 0.35)));
+  }
+  return OVERLAP_MS;
+}
 
 /** Formants of the moraic nasal's murmur, for gliding out of / into it. */
 const NASAL_FORMANTS = { ...JAPANESE_VOWEL_FORMANTS.u, f1: 250, f2: 1300, f3: 2500 };
@@ -203,7 +319,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     }
     return ctx.materialNoise;
   };
-  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind']; bakedJoinMs?: number; voicedTail?: boolean }> = [];
+  const pieces: Array<{ samples: Float32Array; overlap: number; label: string; kind: Phoneme['kind']; bakedJoinMs?: number; voicedTail?: boolean; cvOverlapMs?: number }> = [];
   // A vowel's shape: its own (a cell's edit), else the bank's for that vowel, else the preset formants.
   // Korean vowels (`korean`) use Korean shapes on the Korean calibration; other vowels with their
   // own `formants` take no tract.
@@ -375,36 +491,93 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
             };
           })()
         : spec;
-      const voice = specNeedsVoice(baseSpecForRender)
+      const prevCons = prev?.kind === 'consonant';
+      const startsWithClosure = spec.segments[0]?.kind === 'closure';
+      const vcJoinMs = !prevCons && voicedKind(prev) && pieces.length > 0 && hasVoicedHead(baseSpecForRender)
+        ? vcOverlapMsForSpec(baseSpecForRender)
+        : 0;
+      const lastSegRaw = baseSpecForRender.segments[baseSpecForRender.segments.length - 1];
+      const nextVowelFormants = next?.kind === 'vowel' ? formantsOf(next, 0) : undefined;
+      const nextRawV = next?.kind === 'vowel' && !next.glide && !next.recording
+        ? scaleF(next.formants ?? JAPANESE_VOWEL_FORMANTS[next.vowel])
+        : undefined;
+      const nextCvLocus = next?.kind === 'vowel' && !next.glide && !next.recording
+        ? consonantLocus(ph.id, nextRawV ?? scaleF(JAPANESE_VOWEL_FORMANTS[next.vowel]), 'cv')
+        : null;
+      // Onset nasals release their murmur smoothly into the CV onset target instead of abruptly cutting off.
+      const isOnsetNasal = Boolean(
+        !isStrictCoda
+        && next?.kind === 'vowel'
+        && !next.recording
+        && baseSpecForRender.family === 'sonorant'
+        && lastSegRaw?.kind === 'voicing'
+        && lastSegRaw.nasal
+        && !lastSegRaw.toVowel,
+      );
+      const specForRender: ConsonantSpec = isOnsetNasal
+        ? {
+            ...baseSpecForRender,
+            segments: baseSpecForRender.segments.map((seg, si) =>
+              si === baseSpecForRender.segments.length - 1 && seg.kind === 'voicing'
+                ? { ...seg, toVowel: true }
+                : seg,
+            ),
+          }
+        : baseSpecForRender;
+      const transitionTarget = nextCvLocus && nextRawV
+        ? { f1: nextCvLocus.f1, f2: nextCvLocus.f2, f3: nextCvLocus.f3 ?? nextRawV.f3 }
+        : undefined;
+      const voice = specNeedsVoice(specForRender)
         ? (specificConsonant && spec.family === 'sonorant'
             ? customSonorantVoice(specificConsonant, adjSrc.f0)
             : voiceFor(adjSrc))
         : undefined;
-      const r = renderConsonant(baseSpecForRender, {
-        sampleRate: sr, vowel: next?.kind === 'vowel' ? formantsOf(next, 0) : prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : scaleF(JAPANESE_VOWEL_FORMANTS.a), f0: adjSrc.f0, vowelRmsDb: ctx.vowelRmsDb + cLevelDb, seed,
+      const alignPadMs = vcJoinMs > 0 ? alignPadMsForF0(adjSrc.f0) : 0;
+      const renderSpecWithPad: ConsonantSpec = alignPadMs > 0
+        ? {
+            ...specForRender,
+            segments: specForRender.segments.map((seg, si) =>
+              si === 0 ? { ...seg, durationMs: seg.durationMs + alignPadMs } : seg,
+            ),
+          }
+        : specForRender;
+      const expectedConsMs = specForRender.segments.reduce((acc, seg) => acc + seg.durationMs, 0);
+      const r = renderConsonant(renderSpecWithPad, {
+        sampleRate: sr,
+        vowel: nextVowelFormants ?? (prev?.kind === 'vowel' ? formantsOf(prev, prev.ms) : scaleF(JAPANESE_VOWEL_FORMANTS.a)),
+        f0: adjSrc.f0,
+        vowelRmsDb: ctx.vowelRmsDb + cLevelDb,
+        seed,
+        transitionTarget,
+        skipLeadingFade: vcJoinMs > 0,
       }, { noise, voice });
       blendSourceAttackIntoBurst(r.samples, r.segments, ctx, adjSrc);
-      // Smooth consonant-to-consonant transitions (e.g. English clusters) when no closure separates them.
-      const prevCons = prev?.kind === 'consonant';
-      const startsWithClosure = spec.segments[0]?.kind === 'closure';
+      let consSamples = r.samples;
       let overlap = 0;
-      if (prevCons && !startsWithClosure && pieces.length > 0) {
-        const ccFade = Math.min(ms(CC_OVERLAP_MS), Math.floor(r.samples.length / 3), Math.floor(pieces[pieces.length - 1].samples.length / 3));
+      if (vcJoinMs > 0 && pieces.length > 0) {
+        const targetLen = Math.max(1, ms(expectedConsMs));
+        const ov = Math.min(ms(vcJoinMs), Math.floor(pieces[pieces.length - 1].samples.length / 2), Math.floor(targetLen * 0.5));
+        consSamples = phaseAlignAndCrossfade(pieces[pieces.length - 1].samples, consSamples, targetLen, ov, adjSrc.f0, sr, false);
+        overlap = ov;
+      } else if (prevCons && !startsWithClosure && pieces.length > 0) {
+        // Smooth consonant-to-consonant transitions (e.g. English clusters) when no closure separates them.
+        const ccFade = Math.min(ms(CC_OVERLAP_MS), Math.floor(consSamples.length / 3), Math.floor(pieces[pieces.length - 1].samples.length / 3));
         if (ccFade > 2) {
           crossfadeOut(pieces[pieces.length - 1].samples, ccFade);
-          crossfadeIn(r.samples, ccFade);
+          crossfadeIn(consSamples, ccFade);
           overlap = ccFade;
         }
       }
       // Into a recorded vowel: the consonant's end fades over the join.
-      if (next?.kind === 'vowel' && next.recording) crossfadeOut(r.samples, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
-      const lastSeg = spec.segments[spec.segments.length - 1];
+      if (next?.kind === 'vowel' && next.recording) crossfadeOut(consSamples, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
+      const lastSeg = specForRender.segments[specForRender.segments.length - 1];
       const voicedTail = Boolean(
         lastSeg
         && (lastSeg.kind === 'voicing'
           || (lastSeg.kind === 'frication' && (lastSeg.voiceBarDb !== null || lastSeg.voicingDepth > 0.2))),
       );
-      pieces.push({ samples: r.samples, overlap, label: ph.id, kind: 'consonant', voicedTail });
+      const cvOvMs = next?.kind === 'vowel' && !next.recording ? cvOverlapMsForTail(specForRender) : OVERLAP_MS;
+      pieces.push({ samples: consSamples, overlap, label: ph.id, kind: 'consonant', voicedTail, cvOverlapMs: cvOvMs });
       return;
     }
     const afterVoiced = voicedKind(prev);
@@ -412,10 +585,10 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       const spec = findConsonantPreset('N')!;
       const nasalSrc = ctx.vowelSources?.['n'] ?? ctx.vowelSource;
       const total = ph.ms + (afterVoiced ? VV_OVERLAP_MS : 0);
-      const alignPadMs = afterVoiced && pieces.length > 0 ? 16 : 0;
+      const alignPadMs = afterVoiced && pieces.length > 0 ? alignPadMsForF0(nasalSrc.f0) : 0;
       const scaled: ConsonantSpec = { ...spec, segments: spec.segments.map(s => ({ ...s, durationMs: total + alignPadMs })) };
       const r = renderConsonant(scaled, {
-        sampleRate: sr, vowel: scaleF(JAPANESE_VOWEL_FORMANTS.u), f0: nasalSrc.f0, vowelRmsDb: ctx.vowelRmsDb, seed,
+        sampleRate: sr, vowel: scaleF(JAPANESE_VOWEL_FORMANTS.u), f0: nasalSrc.f0, vowelRmsDb: ctx.vowelRmsDb, seed, skipLeadingFade: afterVoiced && pieces.length > 0,
       }, { voice: voiceFor(nasalSrc) });
       let samples = r.samples;
       if (afterVoiced && pieces.length > 0) {
@@ -423,14 +596,15 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         samples = phaseAlignAndCrossfade(pieces[pieces.length - 1].samples, samples, targetLen, ms(VV_OVERLAP_MS), nasalSrc.f0, sr, false);
       }
       if (voicedKind(next)) crossfadeOut(samples, ms(VV_OVERLAP_MS));
-      pieces.push({ samples, overlap: afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: 'N', kind: 'moraic-nasal', voicedTail: true });
+      pieces.push({ samples, overlap: afterVoiced ? ms(VV_OVERLAP_MS) : 0, label: 'N', kind: 'moraic-nasal', voicedTail: true, cvOverlapMs: NASAL_CV_OVERLAP_MS });
       return;
     }
     const afterConsonant = prev?.kind === 'consonant';
     const prevBakedJoinMs = afterConsonant && pieces.length > 0 ? (pieces[pieces.length - 1].bakedJoinMs ?? 0) : 0;
     // After a recorded clip or baked CV onset, the vowel fades in smoothly over the clip's crossfade.
     const clipJoinMs = prevBakedJoinMs || (prev?.kind === 'consonant' && (prev.clip || ph.recording) ? Math.max(OVERLAP_MS, prev.joinMs ?? 0) : 0);
-    const consonantOverlapMs = clipJoinMs || OVERLAP_MS;
+    const prevPieceCvOvMs = afterConsonant && pieces.length > 0 && !prevBakedJoinMs && !ph.recording ? (pieces[pieces.length - 1].cvOverlapMs ?? OVERLAP_MS) : OVERLAP_MS;
+    const consonantOverlapMs = clipJoinMs || prevPieceCvOvMs;
     if (ph.recording) {
       // A recorded vowel as it is: faded in over the join (or briefly, alone), faded out at its end.
       const x = ph.recording.slice();
@@ -445,11 +619,13 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const nextVowelSrc = next?.kind === 'vowel' ? vowelSourceOf(next) : null;
     const directVvIn = prev?.kind === 'vowel' && (Boolean(ctx.rawVowelDirect) || (prevVowelSrc !== null && prevVowelSrc !== vSrc));
     const directVvOut = next?.kind === 'vowel' && (Boolean(ctx.rawVowelDirect) || (nextVowelSrc !== null && nextVowelSrc !== vSrc));
-    const locus = afterConsonant && !prevBakedJoinMs ? consonantLocus(prev.id, ph.vowel) : null;
+    const phFormants = ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel];
+    const locus = afterConsonant && !prevBakedJoinMs ? consonantLocus(prev.id, phFormants, 'cv') : null;
     // What follows shapes the vowel's end: a consonant pulls F2 toward its place (VC); a stop's
     // closure cuts the vowel short; another vowel or ん crossfades into it (VV).
     const nextConsonant = next?.kind === 'consonant' ? next : null;
     const nextSpec = nextConsonant ? nextConsonant.spec ?? findConsonantPreset(nextConsonant.id) : undefined;
+    const nextVcOverlapMs = nextConsonant && !nextConsonant.clip ? vcOverlapMsForSpec(nextSpec) : 0;
     const isKoreanKCodaNext = Boolean(
       nextConsonant
       && nextSpec?.id === 'ㄱ'
@@ -459,16 +635,20 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     );
     const endLocus = isKoreanKCodaNext
       ? (() => {
-          const vf = ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel];
-          const isFront = vf.f2 > 1650;
-          const fullF2 = isFront ? vf.f2 + 40 : vf.f2 + 80;
+          const isFront = phFormants.f2 > 1650;
+          const fullF2 = isFront ? phFormants.f2 + 40 : phFormants.f2 + 80;
           const fullF3 = isFront
-            ? Math.min(vf.f3, fullF2 + 520)
-            : Math.max(fullF2 + 450, Math.min(vf.f3 - 400, 1950 + (vf.f2 - 1300) * 0.35));
+            ? Math.min(phFormants.f3, fullF2 + 520)
+            : Math.max(fullF2 + 450, Math.min(phFormants.f3 - 400, 1950 + (phFormants.f2 - 1300) * 0.35));
           // Half-strength VC velar pinch: clear ㄱ cue without sounding clenched/tense like 앆.
-          return { f2: vf.f2 + (fullF2 - vf.f2) * 0.5, f3: vf.f3 + (fullF3 - vf.f3) * 0.5, ms: VC_TRANSITION_MS };
+          return {
+            f1: Math.min(phFormants.f1, Math.max(240, phFormants.f1 * 0.72)),
+            f2: phFormants.f2 + (fullF2 - phFormants.f2) * 0.5,
+            f3: phFormants.f3 + (fullF3 - phFormants.f3) * 0.5,
+            ms: VC_TRANSITION_MS,
+          };
         })()
-      : nextConsonant ? consonantLocus(nextConsonant.id, ph.vowel) : next?.kind === 'moraic-nasal' ? { f2: 1800, ms: VC_TRANSITION_MS } : null;
+      : nextConsonant ? consonantLocus(nextConsonant.id, phFormants, 'vc') : next?.kind === 'moraic-nasal' ? { f1: Math.min(phFormants.f1, 300), f2: 1800, ms: VC_TRANSITION_MS } : null;
     const intoClosure = nextSpec?.segments[0]?.kind === 'closure';
     const fromFormants = ph.glide
       ? scaleF(ph.glide)
@@ -483,14 +663,14 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       : undefined;
     const toSource = diphthongOffKey ? ctx.vowelSources?.[diphthongOffKey] : undefined;
     const overlapMs = afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0;
-    const targetDurMs = ph.ms + overlapMs;
+    const targetDurMs = ph.ms + overlapMs + nextVcOverlapMs;
     const prevPieceRef = pieces.length > 0 ? pieces[pieces.length - 1] : null;
     const voicedConsonantIn = Boolean(afterConsonant && !prevBakedJoinMs && prevPieceRef?.voicedTail);
     const alignSeamIn = Boolean(prevPieceRef && (directVvIn || voicedConsonantIn || prev?.kind === 'moraic-nasal'));
-    const alignPadMs = alignSeamIn ? 16 : 0;
+    const alignPadMs = alignSeamIn ? alignPadMsForF0(vSrc.f0) : 0;
     let samples = renderVowel(vSrc, {
       durationMs: targetDurMs + alignPadMs,
-      formants: scaleF(ph.formants ?? JAPANESE_VOWEL_FORMANTS[ph.vowel]),
+      formants: scaleF(phFormants),
       level: ctx.level,
       material: ctx.material,
       rawDirect: ctx.rawVowelDirect,
@@ -498,18 +678,21 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
       breathiness: ctx.vowelBreathiness,
       tone: ctx.vowelTone,
       vvHeadMs: directVvIn ? VV_GLIDE_MS : undefined,
+      locusF1: locus ? locus.f1 * fs : undefined,
       locusF2: locus ? locus.f2 * fs : undefined,
       locusF3: locus?.f3 ? locus.f3 * fs : undefined,
       fromFormants,
       toFormants: ph.offGlide ? scaleF(ph.offGlide) : undefined,
       toSource,
       transitionMs: startGlideMs !== undefined ? startGlideMs * (ctx.transitionScale ?? 1) : undefined,
+      endLocusF1: endLocus ? endLocus.f1 * fs : undefined,
       endLocusF2: endLocus ? endLocus.f2 * fs : undefined,
       endLocusF3: endLocus?.f3 ? endLocus.f3 * fs : undefined,
-      endTransitionMs: endLocus ? VC_TRANSITION_MS * (ctx.transitionScale ?? 1) : undefined,
+      endTransitionMs: endLocus ? (endLocus.ms ?? VC_TRANSITION_MS) * (ctx.transitionScale ?? 1) : undefined,
+      preClosureDamp: Boolean(intoClosure && !nextVcOverlapMs),
       withAttack: !afterConsonant && !afterVoiced,
       fadeInMs: alignSeamIn ? 0 : afterVoiced ? VV_OVERLAP_MS : clipJoinMs || undefined,
-      fadeOutMs: directVvOut || next?.kind === 'moraic-nasal' ? 0 : voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
+      fadeOutMs: directVvOut || next?.kind === 'moraic-nasal' || nextVcOverlapMs > 0 ? 0 : voicedKind(next) ? VV_OVERLAP_MS : intoClosure ? 10 : undefined,
       loopOffset: ctx.fixedLoopStart ? 0 : seed % Math.max(1, vSrc.loop.length),
       rmsDb: ctx.vowelRmsDb,
       mode: ctx.vowelMode,
@@ -517,7 +700,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     });
     if (alignSeamIn && prevPieceRef) {
       const targetLen = Math.max(1, Math.round((targetDurMs / 1000) * sr));
-      const ov = ms(overlapMs);
+      const ov = Math.min(ms(overlapMs), prevPieceRef.samples.length, targetLen);
       // When `prev` already applied its own fade-out (e.g. moraic-nasal -> vowel), only scale `samples`
       // after phase alignment; otherwise apply correlation-compensated crossfade to both sides.
       const prevAlreadyFaded = prev?.kind === 'moraic-nasal';
@@ -606,7 +789,7 @@ function phaseAlignAndCrossfade(
   const ov = Math.min(overlapSamples, prevPiece.length, targetLen);
   const maxLag = Math.min(Math.round(sr / Math.max(65, f0)), Math.max(0, nextSamples.length - targetLen));
   let bestLag = 0;
-  const alignWin = Math.min(ov, Math.max(32, Math.round(sr / Math.max(65, f0))));
+  const alignWin = Math.min(ov, Math.max(32, Math.round((sr / Math.max(65, f0)) * 1.5)));
   if (maxLag > 0 && alignWin >= 32 && prevPiece.length >= ov) {
     const prevStart = prevPiece.length - ov;
     let ePrev = 0;
