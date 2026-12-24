@@ -6,7 +6,7 @@ import { planVoicebankExpansion } from '../../packages/engine-renderer/src/voice
 import { getLanguageAdapter, VOICEBANK_LANGUAGE_IDS, type EasyFormatId, type VoicebankLanguageId } from '../../packages/engine-renderer/src/voicebank/languageAdapter';
 import { decodeOtoText, parseCharacterYamlEncoding, parseOtoIni, parsePrefixMap, type ParsedOtoEntry } from '../../packages/engine-renderer/src/voicebank/otoParser';
 import type { MonoAudioSource } from '../../packages/engine-renderer/src/voicebank/sourceManager';
-import { selectNeededWavPaths, type ExtractedVoicebank } from '../../packages/engine-renderer/src/voicebank/voicebankExtractor';
+import { selectClosestPitchFolder, selectNeededWavPaths, type ExtractedVoicebank } from '../../packages/engine-renderer/src/voicebank/voicebankExtractor';
 import { UTAU_SAMPLE_RATE } from '../../packages/engine-renderer/src/utauPcm';
 import { extractVoicebankAsync } from '../../utils/easySynthAsync';
 import type { EasyRecipe } from './recipe';
@@ -435,7 +435,7 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
 
       decodedCacheRef.current = new Map();
       const firstFolders = [...new Set(otoEntries.map(e => e.folder))].sort();
-      setSelectedFolder(firstFolders[0] ?? '');
+      setSelectedFolder(selectClosestPitchFolder(firstFolders, recipe.settings.targetHz));
       setArchive({ name: archiveName, otoEntries, wavReaders, prefixes, suffixes });
     } catch (err) {
       setError(err instanceof Error ? err.message : t.noOto);
@@ -593,6 +593,10 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
     const nextTargetAdapter = getLanguageAdapter(plan.targetLanguage);
     const nextName = `${archive?.name || nextTargetAdapter.defaultBankName(plan.targetFormat)}-${plan.targetFormat}`;
 
+    const directVowelKeys = importVowels
+      ? Object.values(plan.mappedVowels as Record<string, { direct: boolean; targetKey: string }>).filter(m => m.direct).map(m => m.targetKey)
+      : undefined;
+
     onApply({
       ...recipe,
       language: plan.targetLanguage,
@@ -605,6 +609,8 @@ const VoicebankImportModal: React.FC<VoicebankImportModalProps> = ({
         name: nextName,
         targetHz: matchPitch && plan.suggestedTargetHz ? plan.suggestedTargetHz : recipe.settings.targetHz,
         consonantSourceMode: importConsonants ? consonantMode : recipe.settings.consonantSourceMode,
+        consonantPreserveLevel: importConsonants ? true : undefined,
+        directVowelKeys: directVowelKeys && directVowelKeys.length > 0 ? directVowelKeys : undefined,
         // Preserve-CV mode works cleanest when synthesized VC/VV stay close to the raw material timbre.
         level: preserveOriginalCv && plan.canPreserveOriginalCv ? Math.min(recipe.settings.level, 2) : recipe.settings.level,
         overrides: nextOverrides,

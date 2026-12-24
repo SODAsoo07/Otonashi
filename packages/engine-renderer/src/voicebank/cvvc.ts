@@ -260,6 +260,7 @@ export function renderCvvcLine(
     level: settings.level,
     material: settings.material,
     rawVowelDirect: settings.rawVowelDirect,
+    directVowelKeys: settings.directVowelKeys,
     vowelTiltDb: settings.vowelTiltDb,
     vowelBreathiness: settings.vowelBreathiness,
     vowelTone: settings.vowelTone,
@@ -301,7 +302,7 @@ export function bankVowelReferences(prepared: PreparedTandoku, settings: Tandoku
       { kind: 'rest', ms: 50 },
       v === 'n' ? { kind: 'moraic-nasal', ms: 1500 } : { kind: 'vowel', vowel: v, vowelKey: v, ms: 1500 },
       { kind: 'rest', ms: 50 },
-    ], { vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
+    ], { vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, directVowelKeys: settings.directVowelKeys, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode, vowelTracts: settings.vowelTracts, formantScale: settings.formantScale, seed: settings.seed });
     const voiced = r.phonemes[1];
     // Skip the source attack (a vowel after silence starts with it) and the fade-out.
     const part = r.samples.slice(voiced.start + Math.round(0.4 * UTAU_SAMPLE_RATE), voiced.end - Math.round(0.06 * UTAU_SAMPLE_RATE));

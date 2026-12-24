@@ -49,6 +49,11 @@ export interface SourcePrepareOptions {
   sourceHz?: number | null;
   vowelSourceHz?: Record<string, number | null>;
   flattenPitch?: boolean;
+  /**
+   * When true (set for consonants imported from an existing voicebank), preserves each
+   * consonant clip's relative loudness instead of normalizing every clip to -24 dBFS.
+   */
+  consonantPreserveLevel?: boolean;
 }
 
 export interface PreparedSourceSet {
@@ -88,7 +93,12 @@ const toUtauRate = (s: MonoAudioSource) => resamplePcm(s.samples, s.sampleRate, 
  * (m/n/l/r/w/y) to `targetHz` with formant preservation, applies 3 ms edge fades, and normalizes
  * audible RMS to `targetDb` (-24 dBFS by default, matching consonant presets relative to -18 dBFS vowels).
  */
-export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -24, targetHz?: number): Float32Array {
+export function prepareDirectConsonantClip(
+  samples44: Float32Array,
+  targetDb = -24,
+  targetHz?: number,
+  preserveRelativeLevel = false,
+): Float32Array {
   const sr = UTAU_SAMPLE_RATE;
   const a = analyzeSource(samples44, sr, { skipPitch: true });
   const margin = Math.round(0.005 * sr);
@@ -128,8 +138,16 @@ export function prepareDirectConsonantClip(samples44: Float32Array, targetDb = -
   }
   const rms = count > 0 ? Math.sqrt(sumSq / count) : Math.sqrt(clip.reduce((acc, v) => acc + v * v, 0) / Math.max(1, clip.length));
   if (rms > 1e-9) {
-    const g = Math.min(16, Math.pow(10, targetDb / 20) / rms);
-    for (let i = 0; i < clip.length; i++) clip[i] *= g;
+    const curDb = 20 * Math.log10(rms);
+    // When preserving relative loudness from an imported voicebank, keep the authentic
+    // consonant-to-vowel ratio untouched unless it falls outside safe [-42, -12] dBFS bounds.
+    const desiredDb = preserveRelativeLevel
+      ? Math.max(-42, Math.min(-12, curDb))
+      : targetDb;
+    if (!preserveRelativeLevel || Math.abs(desiredDb - curDb) > 0.05) {
+      const g = Math.min(16, Math.pow(10, desiredDb / 20) / rms);
+      for (let i = 0; i < clip.length; i++) clip[i] *= g;
+    }
   }
   const fade = Math.min(Math.round(0.003 * sr), Math.floor(clip.length / 4));
   for (let i = 0; i < fade; i++) {
@@ -326,14 +344,14 @@ export function prepareVoicebankSources(
   if (extraConsonantSources) {
     const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
     if (consonant && consonantNoise) {
-      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz) });
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz, Boolean(options.consonantPreserveLevel)) });
     }
     for (const [cKey, src] of Object.entries(extraConsonantSources)) {
       if (!src || src.samples.length === 0) continue;
       let entry = cCache.get(src.samples);
       if (!entry) {
         const noise = toUtauRate(src);
-        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz) };
+        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz, Boolean(options.consonantPreserveLevel)) };
         cCache.set(src.samples, entry);
       }
       consonantNoises[cKey] = entry.noise;
@@ -454,7 +472,7 @@ export async function prepareVoicebankSourcesAsync(
   if (extraConsonantSources) {
     const cCache = new Map<Float32Array, { noise: Float32Array; clip: Float32Array }>();
     if (consonant && consonantNoise) {
-      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz) });
+      cCache.set(consonant.samples, { noise: consonantNoise, clip: prepareDirectConsonantClip(consonantNoise, -24, options.targetHz, Boolean(options.consonantPreserveLevel)) });
     }
     let processedCons = 0;
     for (const [cKey, src] of Object.entries(extraConsonantSources)) {
@@ -463,7 +481,7 @@ export async function prepareVoicebankSourcesAsync(
       let entry = cCache.get(src.samples);
       if (!entry) {
         const noise = toUtauRate(src);
-        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz) };
+        entry = { noise, clip: prepareDirectConsonantClip(noise, -24, options.targetHz, Boolean(options.consonantPreserveLevel)) };
         cCache.set(src.samples, entry);
         processedCons += 1;
         if (processedCons % 4 === 0) await yieldTask();

@@ -5,7 +5,9 @@ import { JAPANESE_TANDOKU } from './japanese.js';
 import { KOREAN_TANDOKU, KOREAN_VOWEL_FORMANTS, type KoreanVowel } from './korean.js';
 import { getLanguageAdapter, type EasyFormatId, type VoicebankLanguageId } from './languageAdapter.js';
 import {
+  buildGlideOnsetMorph,
   deriveConsonantPcm,
+  estimateVocalTractScale,
   warpVowelFormantsPcm,
   type ConsonantTransformKind,
 } from './phonemeTransform.js';
@@ -282,9 +284,30 @@ const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rec
 };
 
 /**
+ * Optional second direct vowel from the source bank for 2-vowel cepstral envelope interpolation
+ * when both source vowels are harmonically rich (`richness >= SINGLE_PATH_RICHNESS`).
+ * Keyed by `targetLanguage -> targetVowelKey -> { secondCandidates, weight }`.
+ */
+const VOWEL_INTERP_TARGET: Partial<Record<VoicebankLanguageId, Record<string, { second: readonly string[]; weight: number }>>> = {
+  ko: {
+    eo: { second: ['a', 'o', 'ah', 'ao'], weight: 0.48 },
+    eu: { second: ['i', 'iy', 'uh', 'u'], weight: 0.32 },
+  },
+  en: {
+    ae: { second: ['e', 'eh', 'a', 'aa'], weight: 0.48 },
+    ah: { second: ['o', 'eo', 'u', 'ao'], weight: 0.38 },
+    ao: { second: ['a', 'aa', 'eo'], weight: 0.35 },
+    ax: { second: ['u', 'eu', 'o', 'eo'], weight: 0.38 },
+    ih: { second: ['e', 'eh', 'i', 'iy'], weight: 0.40 },
+    uh: { second: ['o', 'ao', 'eu', 'u'], weight: 0.38 },
+  },
+};
+
+/**
  * Produces a complete expansion plan mapping an extracted voicebank onto `targetLanguage` and `targetFormat`,
- * acoustically deriving missing target vowels (formant warping) and missing target consonants (spectral shaping)
- * from the source voicebank's own phonemes so inanimate character is preserved across languages.
+ * acoustically deriving missing target vowels (auto richness-gated VTL/delta/2-vowel envelope warp)
+ * and missing target consonants (auto richness-gated glide morph or spectral shaping) from the
+ * source voicebank's own phonemes so both human and inanimate character are preserved across languages.
  */
 export function planVoicebankExpansion(
   extracted: ExtractedVoicebank,
@@ -294,6 +317,14 @@ export function planVoicebankExpansion(
   const targetAdapter = getLanguageAdapter(targetLanguage);
   const resolvedFormat = targetAdapter.resolveFormat(targetFormat);
   const srcLang = extracted.sourceLanguage;
+
+  // Estimate conservative vocal-tract scale from direct rich vowels (returns 1.0 for sparse/inharmonic sources).
+  const vtlInputs: Array<{ samples: Float32Array; sampleRate: number; f0: number | null; nominal: VowelFormants }> = [];
+  for (const [k, seg] of Object.entries(extracted.vowels)) {
+    const nominal = formantsForVowel(srcLang, k);
+    if (nominal) vtlInputs.push({ samples: seg.samples, sampleRate: seg.sampleRate, f0: seg.detectedF0, nominal });
+  }
+  const vtlScale = estimateVocalTractScale(vtlInputs);
 
   // Pick a sensible default vowel (prefer open central 'a'/'aa', else first available extracted vowel).
   const defaultVowel =
@@ -305,6 +336,7 @@ export function planVoicebankExpansion(
 
   const vTable = VOWEL_MAP[srcLang][targetLanguage];
   const directSet = DIRECT_VOWELS[srcLang][targetLanguage];
+  const interpTable = VOWEL_INTERP_TARGET[targetLanguage];
   const mappedVowels: Record<string, MappedPhoneme> = {};
   for (const v of targetAdapter.vowels) {
     const candidates = vTable[v.key] ?? [];
@@ -330,12 +362,31 @@ export function planVoicebankExpansion(
     let finalSeg = pickedSeg;
     let isDerived = false;
 
-    // Formant-warp missing monophthongs from source vowel toward target vowel while keeping original texture.
+    // Formant-warp missing monophthongs from source vowel toward target vowel (automatically selects
+    // speaker-scaled delta / 2-vowel cepstral interpolation on rich sources, Gaussian on sparse sources).
     if (!isDirect && !isEnDiphthong) {
       const fromF = formantsForVowel(srcLang, pickedKey);
       const toF = formantsForVowel(targetLanguage, v.key);
       if (fromF && toF) {
-        const warped = warpVowelFormantsPcm(pickedSeg.samples, pickedSeg.sampleRate, fromF, toF, 0.72);
+        let secondSeg: ExtractedAudioSegment | null = null;
+        let blendWeight: number | undefined;
+        const interpSpec = interpTable?.[v.key];
+        if (interpSpec) {
+          for (const sk of interpSpec.second) {
+            if (sk !== pickedKey && extracted.vowels[sk]) {
+              secondSeg = extracted.vowels[sk];
+              blendWeight = interpSpec.weight;
+              break;
+            }
+          }
+        }
+        const warped = warpVowelFormantsPcm(pickedSeg.samples, pickedSeg.sampleRate, fromF, toF, 0.72, {
+          f0: pickedSeg.detectedF0,
+          vtlScale,
+          targetSamples: secondSeg?.samples,
+          targetF0: secondSeg?.detectedF0,
+          blendWeight,
+        });
         finalSeg = { ...pickedSeg, key: v.key, samples: warped };
         isDerived = true;
       }
@@ -365,7 +416,14 @@ export function planVoicebankExpansion(
       let finalSeg = seg;
       let isDerived = false;
       if (cand.transform) {
-        const shaped = deriveConsonantPcm(seg.samples, seg.sampleRate, cand.transform);
+        const morphedGlide = cand.transform === 'glide-onset' && isVowelBorrow && defaultVowel && defaultVowel !== seg
+          ? buildGlideOnsetMorph(seg.samples, seg.sampleRate, {
+              f0: seg.detectedF0,
+              targetSamples: defaultVowel.samples,
+              targetF0: defaultVowel.detectedF0,
+            })
+          : null;
+        const shaped = morphedGlide ?? deriveConsonantPcm(seg.samples, seg.sampleRate, cand.transform);
         finalSeg = { ...seg, key: c.key, samples: shaped };
         isDerived = true;
       }

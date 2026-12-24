@@ -274,7 +274,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
     try { return localStorage.getItem('otonashi-easy-grid-open') !== '0'; } catch { return true; }
   });
   const isMobile = useIsMobile();
-  const [mobileTab, setMobileTab] = useState<'preview' | 'source' | 'grid' | 'tune'>('preview');
+  const [mobileTab, setMobileTab] = useState<'source' | 'grid' | 'tune'>('source');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [mobileAcc, setMobileAcc] = useState<{ output: boolean; advanced: boolean; tune: boolean }>({ output: false, advanced: false, tune: false });
   const toggleMobileAcc = (key: 'output' | 'advanced' | 'tune') => setMobileAcc(prev => ({ ...prev, [key]: !prev[key] }));
@@ -1769,9 +1769,9 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
         <div
           data-testid="easy-mobile-tabs"
           role="tablist"
-          className="sticky top-0 z-20 -mx-3 grid grid-cols-4 gap-1 border-y border-slate-200 bg-white/95 px-3 py-1.5 backdrop-blur-sm"
+          className="sticky top-0 z-20 -mx-3 grid grid-cols-3 gap-1 border-y border-slate-200 bg-white/95 px-3 py-1.5 backdrop-blur-sm"
         >
-          {(['preview', 'source', 'grid', 'tune'] as const).map(tab => {
+          {(['source', 'grid', 'tune'] as const).map(tab => {
             const active = mobileTab === tab;
             return (
               <button
@@ -1788,6 +1788,33 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
             );
           })}
         </div>
+      )}
+
+      {isMobile && vowelFile && (
+        <EasyTestPhraseCard
+          title={phraseSpec.title}
+          lyrics={phraseSpec.lyrics}
+          languageLabel={text.bankLanguages[bankLanguage]}
+          prepared={Boolean(prepared)}
+          isPlaying={playing === 'test-phrase'}
+          isRendering={renderingPhrase}
+          className="mb-0"
+          presetId={phrasePresetId}
+          customLyrics={customLyrics}
+          cpvPreviewStyle={cpvPreviewStyle}
+          onPlay={() => void playTestPhrase()}
+          onPresetChange={setPhrasePresetId}
+          onCustomLyricsChange={setCustomLyrics}
+          onCpvPreviewStyleChange={setCpvPreviewStyle}
+          labels={{
+            play: text.testPhraseButton,
+            stop: text.testPhraseStop,
+            rendering: text.testPhraseRendering,
+            presets: text.phrasePresets,
+            customPlaceholder: text.customLyricsPlaceholder,
+            cpvPreviewLabel: text.cpvPreviewLabel,
+          }}
+        />
       )}
 
       {runtimeError && (
@@ -2504,7 +2531,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
 
         </div>
 
-        <div className={`min-w-0 flex-1 ${isMobile && mobileTab !== 'preview' && mobileTab !== 'grid' ? 'hidden' : ''}`}>
+        <div className={`min-w-0 flex-1 ${isMobile && mobileTab !== 'grid' ? 'hidden' : ''}`}>
           {!vowelFile ? (
             <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white/50 p-6 text-center text-sm font-bold text-slate-400">
               <span>{text.noSource}</span>
@@ -2573,6 +2600,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   )}
                 </div>
               )}
+              {!isMobile && (
               <EasyTestPhraseCard
                 title={phraseSpec.title}
                 lyrics={phraseSpec.lyrics}
@@ -2580,7 +2608,6 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                 prepared={Boolean(prepared)}
                 isPlaying={playing === 'test-phrase'}
                 isRendering={renderingPhrase}
-                hidden={isMobile && mobileTab !== 'preview'}
                 presetId={phrasePresetId}
                 customLyrics={customLyrics}
                 cpvPreviewStyle={cpvPreviewStyle}
@@ -2597,6 +2624,7 @@ const EasyModeScreen: React.FC<EasyModeScreenProps> = ({ audioContext, files, re
                   cpvPreviewLabel: text.cpvPreviewLabel,
                 }}
               />
+              )}
               <div data-testid="easy-grid" className={`space-y-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-white/70 p-4 ${isMobile && mobileTab !== 'grid' ? 'hidden' : ''}`}>
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <button data-testid="easy-grid-toggle" aria-expanded={gridOpen} onClick={toggleGrid} className="flex items-center gap-1 text-xs font-black text-slate-700">

@@ -179,7 +179,7 @@ function vowelReferences(prepared: PreparedTandoku, settings: TandokuSettings, g
       { kind: 'rest', ms: 50 },
     ], {
       vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, consonantSourceMode: settings.consonantSourceMode, materialNoise: prepared.materialNoise,
-      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness, vowelTone: settings.vowelTone, transitionScale: settings.transitionScale, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
+      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, directVowelKeys: settings.directVowelKeys, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness, vowelTone: settings.vowelTone, transitionScale: settings.transitionScale, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts,
       formantScale: settings.formantScale, consonantLevelDb: consonantLevelDb(prepared, settings, settings.level), seed: settings.seed,
     });
@@ -206,7 +206,7 @@ export async function buildKoreanCvvcVoicebankAsync(
   const renderedLines = await renderSliced(reclist, (line, i) => {
     const r = renderPhonemeSequence(cvvcLinePhonemes(line, settings), {
       vowelSource: prepared.vowelSource, vowelSources: toPreparedVowelSourceMap(prepared), vowelMaterialNoises: toMaterialNoiseMap(prepared), consonantNoise: prepared.consonantNoise, consonantNoises: prepared.consonantNoises, consonantClips: prepared.consonantClips, bakedCvs: bakedSeq, consonantSourceMode: settings.consonantSourceMode, consonantClipScale: consonantLengthFactor(settings, settings.level), materialNoise: prepared.materialNoise,
-      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness, vowelTone: settings.vowelTone, transitionScale: settings.transitionScale, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
+      level: settings.level, material: settings.material, rawVowelDirect: settings.rawVowelDirect, directVowelKeys: settings.directVowelKeys, vowelTiltDb: settings.vowelTiltDb, vowelBreathiness: settings.vowelBreathiness, vowelTone: settings.vowelTone, transitionScale: settings.transitionScale, vowelRmsDb: settings.vowelRmsDb, vowelMode: settings.vowelMode,
       vowelTracts: settings.vowelTracts, koreanVowelTracts: settings.koreanVowelTracts, formantScale: settings.formantScale,
       consonantLevelDb: consonantLevelDb(prepared, settings, settings.level),
       consonantLevelDbByVowel: consonantLevelDbByVowel(prepared, settings, settings.level),

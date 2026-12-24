@@ -10,6 +10,7 @@ interface EasyTestPhraseCardProps {
   isPlaying: boolean;
   isRendering: boolean;
   hidden?: boolean;
+  className?: string;
   presetId: TestPhrasePresetId;
   customLyrics: string;
   cpvPreviewStyle: boolean;
@@ -35,6 +36,7 @@ export const EasyTestPhraseCard: React.FC<EasyTestPhraseCardProps> = ({
   isPlaying,
   isRendering,
   hidden = false,
+  className,
   presetId,
   customLyrics,
   cpvPreviewStyle,
@@ -44,7 +46,7 @@ export const EasyTestPhraseCard: React.FC<EasyTestPhraseCardProps> = ({
   onCpvPreviewStyleChange,
   labels,
 }) => (
-  <div data-testid="easy-test-phrase" className={`mb-4 space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 ${hidden ? 'hidden' : ''}`}>
+  <div data-testid="easy-test-phrase" className={`${className ?? 'mb-4'} space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 ${hidden ? 'hidden' : ''}`}>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-indigo-800">

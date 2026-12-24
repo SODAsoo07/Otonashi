@@ -1,7 +1,8 @@
 import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
 import type { VowelFormants } from '../consonant/types.js';
-import { fft } from '../fft.js';
-import { wsolaStretch } from '../pitchShift.js';
+import { fft, powerSpectrum } from '../fft.js';
+import { cepstralLogEnvelope, wsolaStretch } from '../pitchShift.js';
+import { SINGLE_PATH_RICHNESS, analyzeVowelTimbre } from './vowel.js';
 
 /**
  * Acoustic derivation transforms for cross-language and partial-bank expansion:
@@ -96,9 +97,38 @@ const gauss = (hz: number, center: number, sigma: number) => {
   return Math.exp(-0.5 * d * d);
 };
 
+export interface VowelWarpOptions {
+  /** Detected F0 (Hz) of `samples`; enables automatic richness-gated delta/interpolation mode. */
+  f0?: number | null;
+  /** Estimated speaker/instrument vocal-tract formant scale (0.82..1.22, default 1.0). */
+  vtlScale?: number;
+  /** Optional second rich vowel buffer (e.g. 'o' for 'eo'<-'a') for 2-vowel cepstral envelope interpolation. */
+  targetSamples?: Float32Array;
+  /** Detected F0 (Hz) of `targetSamples`. */
+  targetF0?: number | null;
+  /** Interpolation weight toward `targetSamples` (0..1, default 0.5). */
+  blendWeight?: number;
+}
+
+const scaleFormantSet = (f: VowelFormants, s: number): VowelFormants =>
+  s === 1 ? f : { ...f, f1: f.f1 * s, f2: f.f2 * s, f3: f.f3 * s, f4: f.f4 * s, f5: f.f5 * s };
+
+function smoothLogEnvelope(samples: Float32Array, sampleRate: number, f0: number, fftSize: number): Float64Array {
+  const ps = powerSpectrum(samples, fftSize);
+  const safeF0 = Math.max(65, Math.min(1000, f0));
+  const order = Math.max(12, Math.min(48, Math.floor((sampleRate / Math.max(safeF0, 90)) * 0.55)));
+  return cepstralLogEnvelope(ps, fftSize, order);
+}
+
 /**
- * Warps a vowel WAV's spectral envelope from `from` formants toward `to` formants (F1-F3)
- * without adding synthetic glottal pulses, preserving the original inanimate timbre even at low clarity.
+ * Warps a vowel WAV's spectral envelope from `from` formants toward `to` formants (F1-F3).
+ *
+ * - Automatically detects harmonic richness via `analyzeVowelTimbre`.
+ * - For harmonically rich voices/instruments (`richness >= SINGLE_PATH_RICHNESS`) with a detected F0:
+ *   uses speaker-scaled VTL formants and cepstral delta envelope transfer (or 2-vowel envelope
+ *   interpolation when `targetSamples` is also rich), preserving natural vocal-tract tilt and air.
+ * - For sparse/inharmonic inanimate sources (`richness < SINGLE_PATH_RICHNESS`):
+ *   keeps the original gentle Gaussian formant shaping.
  */
 export function warpVowelFormantsPcm(
   samples: Float32Array,
@@ -106,6 +136,7 @@ export function warpVowelFormantsPcm(
   from: VowelFormants,
   to: VowelFormants,
   strength = 0.72,
+  options: VowelWarpOptions = {},
 ): Float32Array {
   if (samples.length < 128 || strength <= 0) return samples.slice();
   const fftSize = 2048;
@@ -114,6 +145,79 @@ export function warpVowelFormantsPcm(
   const gain = new Float64Array(half + 1);
   gain[0] = 1;
 
+  const f0 = options.f0;
+  const isRich = Boolean(
+    f0 && f0 >= 60 && f0 <= 1000
+    && analyzeVowelTimbre(samples, sampleRate, f0).richness >= SINGLE_PATH_RICHNESS,
+  );
+  const vtl = options.vtlScale && Number.isFinite(options.vtlScale)
+    ? Math.max(0.82, Math.min(1.22, options.vtlScale))
+    : 1;
+
+  if (isRich && f0) {
+    const dbPerNat = 20 / Math.LN10;
+    const targetF0 = options.targetF0;
+    const canInterp = Boolean(
+      options.targetSamples
+      && options.targetSamples.length >= 256
+      && targetF0 && targetF0 >= 60 && targetF0 <= 1000
+      && analyzeVowelTimbre(options.targetSamples, sampleRate, targetF0).richness >= SINGLE_PATH_RICHNESS,
+    );
+
+    if (canInterp && options.targetSamples && targetF0) {
+      // 2-vowel cepstral envelope interpolation: transfer only the smooth F1-F3 delta between
+      // two real vowels of the same voicebank, keeping macro tilt & high-frequency air untouched.
+      const srcEnv = smoothLogEnvelope(samples, sampleRate, f0, fftSize);
+      const dstEnv = smoothLogEnvelope(options.targetSamples, sampleRate, targetF0, fftSize);
+      const w = Math.max(0.15, Math.min(0.85, options.blendWeight ?? 0.5));
+      for (let k = 1; k <= half; k++) {
+        const hz = k * binHz;
+        // Taper the delta cleanly above 3.4 kHz and below 160 Hz to keep voice air & chest weight natural.
+        const loTap = hz < 160 ? 0 : hz < 260 ? (hz - 160) / 100 : 1;
+        const hiTap = hz <= 3400 ? 1 : hz < 4800 ? 1 - (hz - 3400) / 1400 : 0;
+        const deltaDb = (dstEnv[k] - srcEnv[k]) * dbPerNat * w * loTap * hiTap;
+        gain[k] = Math.pow(10, Math.max(-9, Math.min(9, deltaDb)) / 20);
+      }
+      return applySpectralCurve(samples, gain, fftSize);
+    }
+
+    // Single-source rich delta warp: scale nominal formants by estimated VTL and apply a gentler,
+    // envelope-aware delta capped at +-9 dB so idiosyncratic voice peaks are never harshly boosted.
+    const sf = scaleFormantSet(from, vtl);
+    const df = scaleFormantSet(to, vtl);
+    const srcEnv = smoothLogEnvelope(samples, sampleRate, f0, fftSize);
+    let sumEnv = 0;
+    let cntEnv = 0;
+    const loB = Math.max(1, Math.floor(250 / binHz));
+    const hiB = Math.min(half, Math.ceil(3400 / binHz));
+    for (let k = loB; k <= hiB; k++) {
+      sumEnv += srcEnv[k];
+      cntEnv++;
+    }
+    const meanEnvDb = (cntEnv > 0 ? sumEnv / cntEnv : 0) * dbPerNat;
+    const srcF = [sf.f1, sf.f2, sf.f3];
+    const dstF = [df.f1, df.f2, df.f3];
+    const weights = [0.95, 1.0, 0.7];
+    for (let k = 1; k <= half; k++) {
+      const hz = k * binHz;
+      const envDb = srcEnv[k] * dbPerNat;
+      let db = 0;
+      for (let m = 0; m < 3; m++) {
+        if (Math.abs(srcF[m] - dstF[m]) < 35) continue;
+        const srcSigma = Math.max(85, srcF[m] * 0.20);
+        const dstSigma = Math.max(85, dstF[m] * 0.20);
+        // Only cut the old formant peak strongly when it actually protrudes above the source's mean envelope.
+        const excess = Math.max(0.35, Math.min(1.25, (envDb - meanEnvDb + 4) / 10));
+        db -= 6.0 * weights[m] * strength * excess * gauss(hz, srcF[m], srcSigma);
+        db += 7.0 * weights[m] * strength * gauss(hz, dstF[m], dstSigma);
+      }
+      db = Math.max(-9, Math.min(9, db));
+      gain[k] = Math.pow(10, db / 20);
+    }
+    return applySpectralCurve(samples, gain, fftSize);
+  }
+
+  // Sparse / inharmonic fallback: original gentle Gaussian formant shaping.
   const srcF = [from.f1, from.f2, from.f3];
   const dstF = [to.f1, to.f2, to.f3];
   const weights = [1.0, 1.0, 0.75];
@@ -132,6 +236,160 @@ export function warpVowelFormantsPcm(
     gain[k] = Math.pow(10, db / 20);
   }
   return applySpectralCurve(samples, gain, fftSize);
+}
+
+/**
+ * Estimates a conservative speaker/instrument vocal-tract formant scale (0.82..1.22) from
+ * extracted direct vowels that pass harmonic richness and F0 checks. Returns 1.0 whenever fewer
+ * than two vowels agree reliably (safe fallback for bells, chimes, noise, or single-source banks).
+ */
+export function estimateVocalTractScale(
+  entries: ReadonlyArray<{ samples: Float32Array; sampleRate: number; f0: number | null; nominal: VowelFormants }>,
+): number {
+  const ratios: number[] = [];
+  const fftSize = 2048;
+  for (const item of entries) {
+    if (!item.f0 || item.f0 < 60 || item.f0 > 1000 || item.samples.length < 256) continue;
+    if (analyzeVowelTimbre(item.samples, item.sampleRate, item.f0).richness < SINGLE_PATH_RICHNESS) continue;
+    const env = smoothLogEnvelope(item.samples, item.sampleRate, item.f0, fftSize);
+    const binHz = item.sampleRate / fftSize;
+    const findPeakNear = (centerHz: number): number | null => {
+      const lo = Math.max(2, Math.floor((centerHz * 0.72) / binHz));
+      const hi = Math.min(env.length - 2, Math.ceil((centerHz * 1.28) / binHz));
+      let bestK = -1;
+      let bestV = -Infinity;
+      for (let k = lo; k <= hi; k++) {
+        if (env[k] >= env[k - 1] && env[k] >= env[k + 1] && env[k] > bestV) {
+          bestV = env[k];
+          bestK = k;
+        }
+      }
+      return bestK > 0 ? bestK * binHz : null;
+    };
+    const p1 = findPeakNear(item.nominal.f1);
+    const p2 = findPeakNear(item.nominal.f2);
+    if (p1 && p2) {
+      const r = Math.sqrt((p1 / item.nominal.f1) * (p2 / item.nominal.f2));
+      if (Number.isFinite(r) && r >= 0.76 && r <= 1.30) ratios.push(r);
+    }
+  }
+  if (ratios.length < 2) return 1;
+  const mean = ratios.reduce((a, b) => a + b, 0) / ratios.length;
+  const variance = ratios.reduce((a, b) => a + (b - mean) * (b - mean), 0) / ratios.length;
+  if (Math.sqrt(variance) > 0.14) return 1;
+  return Math.max(0.82, Math.min(1.22, mean));
+}
+
+export interface GlideMorphOptions {
+  f0?: number | null;
+  targetSamples?: Float32Array;
+  targetF0?: number | null;
+}
+
+function rmsOfBuf(x: Float32Array): number {
+  let s = 0;
+  for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+  return Math.sqrt(s / Math.max(1, x.length));
+}
+
+/**
+ * Derives a smooth 2-vowel glide onset (e.g. w <- u->a, y <- i->a) when BOTH source vowels are
+ * harmonically rich (`richness >= SINGLE_PATH_RICHNESS`), pitched, and long enough to morph cleanly.
+ * Returns null for sparse/inharmonic/unpitched materials so the caller falls back to `deriveConsonantPcm`.
+ */
+export function buildGlideOnsetMorph(
+  srcSamples: Float32Array,
+  sampleRate: number,
+  options: GlideMorphOptions,
+): Float32Array | null {
+  const { f0, targetSamples, targetF0 } = options;
+  const targetLen = Math.round(sampleRate * 0.085);
+  if (
+    !targetSamples
+    || !f0 || f0 < 60 || f0 > 1000
+    || !targetF0 || targetF0 < 60 || targetF0 > 1000
+    || srcSamples.length < Math.round(sampleRate * 0.09)
+    || targetSamples.length < Math.round(sampleRate * 0.09)
+  ) {
+    return null;
+  }
+  if (
+    analyzeVowelTimbre(srcSamples, sampleRate, f0).richness < SINGLE_PATH_RICHNESS
+    || analyzeVowelTimbre(targetSamples, sampleRate, targetF0).richness < SINGLE_PATH_RICHNESS
+  ) {
+    return null;
+  }
+
+  const maxLag = Math.min(Math.round(sampleRate / Math.max(65, f0)), Math.round(sampleRate * 0.016));
+  const srcStart = Math.max(0, Math.floor((srcSamples.length - targetLen) * 0.25));
+  const dstStart = Math.max(0, Math.floor((targetSamples.length - targetLen - maxLag) * 0.25));
+  if (srcStart + targetLen > srcSamples.length || dstStart + targetLen + maxLag > targetSamples.length) {
+    return null;
+  }
+
+  const src = srcSamples.subarray(srcStart, srcStart + targetLen);
+  const srcRms = rmsOfBuf(src);
+  const dstRef = targetSamples.subarray(dstStart, dstStart + targetLen);
+  const dstRms = rmsOfBuf(dstRef);
+  if (srcRms < 1e-6 || dstRms < 1e-6) return null;
+  const dstGain = Math.min(4, srcRms / dstRms);
+
+  // Phase-align target window to the source glide over 1.5 pitch periods inside the morph core.
+  const alignStart = Math.floor(targetLen * 0.25);
+  const alignWin = Math.min(targetLen - alignStart, Math.max(32, Math.round((sampleRate / Math.max(65, f0)) * 1.5)));
+  let bestLag = 0;
+  let bestScore = -Infinity;
+  let eA = 0;
+  for (let k = 0; k < alignWin; k += 2) {
+    const a = src[alignStart + k];
+    eA += a * a;
+  }
+  if (eA > 1e-12) {
+    for (let lag = 0; lag <= maxLag; lag++) {
+      let dot = 0;
+      let eB = 0;
+      for (let k = 0; k < alignWin; k += 2) {
+        const a = src[alignStart + k];
+        const b = targetSamples[dstStart + lag + alignStart + k];
+        dot += a * b;
+        eB += b * b;
+      }
+      const score = dot / Math.sqrt(eA * eB + 1e-12);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLag = lag;
+      }
+    }
+  }
+  const rho = Math.max(0, Math.min(1, bestScore));
+
+  // Hold the rounded/palatal vowel briefly (0..22%), then glide smoothly toward the open vowel (22..95%).
+  const out = new Float32Array(targetLen);
+  const morphFrom = Math.floor(targetLen * 0.22);
+  const morphTo = Math.floor(targetLen * 0.95);
+  const morphSpan = Math.max(1, morphTo - morphFrom);
+  for (let i = 0; i < targetLen; i++) {
+    const aVal = src[i];
+    const bVal = targetSamples[dstStart + bestLag + i] * dstGain;
+    if (i <= morphFrom) {
+      out[i] = aVal;
+    } else if (i >= morphTo) {
+      out[i] = bVal;
+    } else {
+      const p = (i - morphFrom) / morphSpan;
+      const ease = p * p * (3 - 2 * p);
+      const wa = Math.cos((ease * Math.PI) / 2);
+      const wb = Math.sin((ease * Math.PI) / 2);
+      const norm = Math.sqrt(wa * wa + wb * wb + 2 * wa * wb * rho);
+      out[i] = (aVal * wa + bVal * wb) / norm;
+    }
+  }
+
+  const rise = Math.min(Math.round(sampleRate * 0.012), Math.floor(targetLen / 3));
+  const fall = Math.min(Math.round(sampleRate * 0.010), Math.floor(targetLen / 3));
+  for (let i = 0; i < rise; i++) out[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / rise));
+  for (let i = 0; i < fall; i++) out[targetLen - 1 - i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fall));
+  return out;
 }
 
 /**

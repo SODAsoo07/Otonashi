@@ -12,8 +12,47 @@ import {
   stripAliasAffixes,
   type ParsedOtoEntry,
 } from './otoParser.js';
+import { midiToPitchHz } from './prefixMap.js';
 import type { PhonemeBoundary } from './sequence.js';
 import type { MonoAudioSource } from './sourceManager.js';
+
+const PITCH_NAME_RE = /(?:^|[^A-Za-z0-9])([A-Ga-g])([#b]?)(-?[0-8])(?:$|[^A-Za-z0-9])/;
+const SEMITONE_MAP: Record<string, number> = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+
+/** Extracts a nominal pitch (Hz) from a multi-pitch subfolder name such as `C4`, `G#3`, or `soft_Eb4`. */
+export function parsePitchFromFolderName(folder: string): number | null {
+  const leaf = folder.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? folder;
+  const m = PITCH_NAME_RE.exec(leaf);
+  if (!m) return null;
+  const base = SEMITONE_MAP[m[1].toLowerCase()];
+  if (base === undefined) return null;
+  const acc = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+  const octave = parseInt(m[3], 10);
+  const midi = (octave + 1) * 12 + base + acc;
+  if (midi < 24 || midi > 107) return null;
+  return midiToPitchHz(midi);
+}
+
+/**
+ * Picks the subfolder whose pitch label is closest (in semitones) to `targetHz`.
+ * Falls back cleanly to `folders[0] ?? ''` when no folder carries a recognizable pitch name.
+ */
+export function selectClosestPitchFolder(folders: readonly string[], targetHz: number): string {
+  if (folders.length === 0) return '';
+  if (folders.length === 1 || !Number.isFinite(targetHz) || targetHz <= 0) return folders[0];
+  let best = folders[0];
+  let bestDist = Infinity;
+  for (const f of folders) {
+    const hz = parsePitchFromFolderName(f);
+    if (hz === null) continue;
+    const dist = Math.abs(Math.log2(hz / targetHz));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = f;
+    }
+  }
+  return best;
+}
 
 /**
  * Extracts reusable vowel WAVs, consonant WAVs, and (optionally) preserved original CV entries
@@ -157,17 +196,39 @@ function sliceVowelFromOto(
   };
 }
 
-function sliceConsonantFromOto(pcm: Float32Array, entry: ParsedOtoEntry): ExtractedAudioSegment | null {
+function sliceConsonantFromOto(
+  pcm: Float32Array,
+  entry: ParsedOtoEntry,
+  vowelRmsDb = DEFAULT_TANDOKU_SETTINGS.vowelRmsDb,
+  nextEntryOffsetMs?: number | null,
+): ExtractedAudioSegment | null {
   const sr = UTAU_SAMPLE_RATE;
+  const fileMs = (pcm.length / sr) * 1000;
   const startMs = Math.max(0, entry.offsetMs);
   const preMs = Math.max(entry.preutterMs, 0);
   const endMs = preMs >= 15
-    ? Math.min((pcm.length / sr) * 1000, startMs + Math.min(240, preMs + 5))
-    : Math.min((pcm.length / sr) * 1000, startMs + 95);
+    ? Math.min(fileMs, startMs + Math.min(240, preMs + 5))
+    : Math.min(fileMs, startMs + 95);
   const s0 = Math.max(0, Math.min(pcm.length, Math.round((startMs / 1000) * sr)));
   const s1 = Math.max(s0, Math.min(pcm.length, Math.round((endMs / 1000) * sr)));
   if (s1 - s0 < Math.round(0.015 * sr)) return null;
   const slice = pcm.slice(s0, s1);
+
+  // Preserve the recording's natural consonant-to-vowel loudness ratio when the same WAV holds
+  // a steady vowel body after preutterance (scales the vowel reference to `vowelRmsDb`).
+  const vStartMs = Math.max(entry.offsetMs + entry.consonantMs, entry.offsetMs + preMs + 15);
+  const rawCutEnd = otoCutoffEndMs(entry, fileMs);
+  const vEndMs = nextEntryOffsetMs != null ? Math.min(rawCutEnd, nextEntryOffsetMs - 10) : rawCutEnd;
+  const vs0 = Math.max(0, Math.min(pcm.length, Math.round((vStartMs / 1000) * sr)));
+  const vs1 = Math.max(vs0, Math.min(pcm.length, Math.round((vEndMs / 1000) * sr)));
+  if (vs1 - vs0 >= Math.round(0.04 * sr)) {
+    const vRms = rmsOf(pcm.subarray(vs0, vs1));
+    if (vRms > 1e-5) {
+      const g = Math.max(1 / 16, Math.min(16, Math.pow(10, vowelRmsDb / 20) / vRms));
+      for (let i = 0; i < slice.length; i++) slice[i] *= g;
+    }
+  }
+
   applyEdgeFade(slice, sr, 3);
   return {
     key: '',
@@ -243,14 +304,140 @@ function buildBakedCvEntry(
 }
 
 /** Strips `- ` or VCV preceding vowel (`a か` -> `か`) for candidate matching. */
-function bareCvAlias(cleanAlias: string): { alias: string; isStartOrBare: boolean } {
-  if (cleanAlias.startsWith('- ')) return { alias: cleanAlias.slice(2).trim(), isStartOrBare: true };
-  if (!cleanAlias.includes(' ')) return { alias: cleanAlias, isStartOrBare: true };
+function bareCvAlias(cleanAlias: string): { alias: string; isStartOrBare: boolean; prevVowel: string | null; isLeadingDash: boolean } {
+  if (cleanAlias.startsWith('- ')) return { alias: cleanAlias.slice(2).trim(), isStartOrBare: true, prevVowel: null, isLeadingDash: true };
+  if (!cleanAlias.includes(' ')) return { alias: cleanAlias, isStartOrBare: true, prevVowel: null, isLeadingDash: false };
   const parts = cleanAlias.split(/\s+/);
   if (parts.length === 2 && /^(a|i|u|e|o|n)$/.test(parts[0])) {
-    return { alias: parts[1], isStartOrBare: false };
+    return { alias: parts[1], isStartOrBare: false, prevVowel: parts[0], isLeadingDash: false };
   }
-  return { alias: cleanAlias, isStartOrBare: false };
+  return { alias: cleanAlias, isStartOrBare: false, prevVowel: null, isLeadingDash: false };
+}
+
+const ENDING_REST_RE = /^(?:r|-|sil|pau|sp|ap|br|exh|_)$/i;
+const REST_ALIAS_RE = /^(?:r|_|sil|pau|sp|ap|br|exh|-)$/i;
+const KO_REST_OR_VOWEL_KEY: Record<string, string> = {
+  a: 'a', eo: 'eo', o: 'o', u: 'u', eu: 'eu', i: 'i', e: 'e',
+  ya: 'ya', yeo: 'yeo', yo: 'yo', yu: 'yu', yae: 'ye', ye: 'ye',
+  wa: 'wa', we: 'we', wo: 'weo', wi: 'wi', ui: 'eui',
+  'ㅏ': 'a', 'ㅓ': 'eo', 'ㅗ': 'o', 'ㅜ': 'u', 'ㅡ': 'eu', 'ㅣ': 'i', 'ㅔ': 'e', 'ㅐ': 'e',
+  '아': 'a', '어': 'eo', '오': 'o', '우': 'u', '으': 'eu', '이': 'i', '에': 'e', '애': 'e',
+};
+const KO_MONOPHTHONG_KEYS = new Set(['a', 'eo', 'o', 'u', 'eu', 'i', 'e']);
+
+/**
+ * Vowel candidate priority (higher = cleaner, steadier, less coarticulated):
+ * - 60: VCV same-vowel inside a vowel-only file (`a あ`, `a a`, `aa aa`)
+ * - 55: VCV cross-vowel inside a vowel-only file (`a い`, `a 어`, `aa iy`)
+ * - 50: bare standalone vowel inside a vowel-only file (`あ`, `아`, `a`, `aa`)
+ * - 40: bare standalone vowel inside a mixed file
+ * - 30: VCV pure vowel inside a mixed file
+ * - 28: vowel after nasal `n` (`n あ`)
+ * - 25: onset dash vowel (`- a`, `- あ`, `- aa`) inside a vowel-only file
+ * - 20: onset dash vowel inside a mixed file
+ * - 15: ending / breath vowel (`a -`, `a R`, `aa -`, `aa R`)
+ * - 10: fallback vowel tail inside a CV syllable (`か`, `가`, `k aa`)
+ */
+function vowelPriorityScore(opts: {
+  isPureVowel: boolean;
+  isVcvVowel: boolean;
+  isSameVowel: boolean;
+  isVowelOnlyFile: boolean;
+  isLeadingDash?: boolean;
+  isEndingVowel?: boolean;
+  isAfterNasal?: boolean;
+}): number {
+  if (!opts.isPureVowel) return 10;
+  if (opts.isEndingVowel) return 15;
+  if (opts.isLeadingDash) return opts.isVowelOnlyFile ? 25 : 20;
+  if (opts.isAfterNasal) return 28;
+  if (opts.isVcvVowel && opts.isVowelOnlyFile) return opts.isSameVowel ? 60 : 55;
+  if (!opts.isVcvVowel && opts.isVowelOnlyFile) return 50;
+  if (!opts.isVcvVowel) return 40;
+  return 30;
+}
+
+/**
+ * Slices the vowel portion before `preutterMs` for ending aliases (`a R`, `a -`) so trailing
+ * breath/release after the preutterance mark is excluded.
+ */
+function sliceEndingVowelFromOto(
+  pcm: Float32Array,
+  entry: ParsedOtoEntry,
+  nextEntryOffsetMs?: number | null,
+): ExtractedAudioSegment | null {
+  const sr = UTAU_SAMPLE_RATE;
+  const fileMs = (pcm.length / sr) * 1000;
+  const rawCutEnd = otoCutoffEndMs(entry, fileMs);
+  const preEndMs = entry.preutterMs >= 30 ? entry.offsetMs + entry.preutterMs : rawCutEnd;
+  const endMs = nextEntryOffsetMs != null
+    ? Math.min(rawCutEnd, preEndMs, nextEntryOffsetMs - 10)
+    : Math.min(rawCutEnd, preEndMs);
+  const s0 = Math.max(0, Math.min(pcm.length, Math.round((Math.max(0, entry.offsetMs) / 1000) * sr)));
+  const s1 = Math.max(s0, Math.min(pcm.length, Math.round((endMs / 1000) * sr)));
+  if (s1 - s0 < Math.round(0.05 * sr)) return null;
+  const slice = pcm.slice(s0, s1);
+  applyEdgeFade(slice, sr, 5);
+  const analysis = analyzeSource(slice, sr);
+  return {
+    key: '',
+    sourceFile: entry.filename,
+    sourceAlias: entry.alias,
+    samples: slice,
+    sampleRate: sr,
+    detectedF0: analysis.f0,
+    sustained: analysis.sustained,
+  };
+}
+
+/**
+ * Identifies WAV files that contain ONLY vowel/rest oto entries (e.g. VCV vowel-only lines
+ * like `あいうえお.wav`, `aa_ii_uu.wav`, or isolated bare-vowel recordings `a.wav`).
+ */
+function buildVowelOnlyFileSet(
+  entries: readonly ParsedOtoEntry[],
+  clean: (a: string) => string,
+  sourceLanguage: VoicebankLanguageId,
+): Set<string> {
+  const jaVowelAliases = new Set<string>();
+  if (sourceLanguage === 'ja') {
+    for (const e of JAPANESE_TANDOKU) {
+      if (!e.consonant && e.vowel) {
+        jaVowelAliases.add(e.alias);
+        jaVowelAliases.add(e.roman);
+      }
+    }
+  }
+  const enVowelSet = sourceLanguage === 'en' ? new Set<string>(ENGLISH_VOWEL_LIST.map(v => v.id)) : null;
+
+  const isVowelToken = (tok: string): boolean => {
+    const low = tok.toLowerCase();
+    if (REST_ALIAS_RE.test(low)) return true;
+    if (sourceLanguage === 'ja') return jaVowelAliases.has(tok) || jaVowelAliases.has(low);
+    if (sourceLanguage === 'ko') return Boolean(KO_REST_OR_VOWEL_KEY[tok] ?? KO_REST_OR_VOWEL_KEY[low]);
+    return Boolean(enVowelSet?.has(low));
+  };
+
+  const fileHasVowel = new Map<string, boolean>();
+  const fileHasNonVowel = new Map<string, boolean>();
+  for (const oto of entries) {
+    const key = normPath(oto.folder ? `${oto.folder}/${oto.filename}` : oto.filename);
+    const parts = clean(oto.alias).split(/\s+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    const nonRest = parts.filter(p => !REST_ALIAS_RE.test(p));
+    if (nonRest.length === 0) continue;
+    const allVowels = nonRest.length <= 2 && nonRest.every(isVowelToken);
+    if (allVowels) {
+      fileHasVowel.set(key, true);
+    } else {
+      fileHasNonVowel.set(key, true);
+    }
+  }
+  const out = new Set<string>();
+  for (const [key, hasV] of fileHasVowel.entries()) {
+    if (hasV && !fileHasNonVowel.get(key)) out.add(key);
+  }
+  return out;
 }
 
 /**
@@ -289,6 +476,8 @@ export function selectNeededWavPaths(options: {
   const entries = options.otoEntries.filter(e => e.folder === activeFolder);
   const sourceLanguage = detectVoicebankLanguage(entries);
   const clean = (a: string) => stripAliasAffixes(a, options.stripPrefixes, options.stripSuffixes);
+  const vowelOnlyFiles = buildVowelOnlyFileSet(entries, clean, sourceLanguage);
+  const otoFileKey = (oto: ParsedOtoEntry) => normPath(oto.folder ? `${oto.folder}/${oto.filename}` : oto.filename);
   const needed = new Set<string>();
   const includeBaked = options.includeBakedCv === true;
 
@@ -298,30 +487,46 @@ export function selectNeededWavPaths(options: {
       jaByAlias.set(e.alias, e);
       jaByAlias.set(e.roman, e);
     }
-    const bareCandidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string; bare: boolean }> = [];
+    const bareCandidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string; bare: boolean; prevVowel: string | null; vScore: number }> = [];
+    const endingVowelCandidates: Array<{ vKey: string; path: string }> = [];
     for (const oto of entries) {
       const path = resolveAvail(oto);
       if (!path) continue;
-      const { alias, isStartOrBare } = bareCvAlias(clean(oto.alias));
+      const cAlias = clean(oto.alias);
+      const parts = cAlias.split(/\s+/).filter(Boolean);
+      if (parts.length === 2 && ENDING_REST_RE.test(parts[1])) {
+        const endT = jaByAlias.get(parts[0]) ?? jaByAlias.get(parts[0].toLowerCase());
+        if (endT && !endT.consonant && endT.vowel) {
+          endingVowelCandidates.push({ vKey: endT.vowel, path });
+          continue;
+        }
+      }
+      const { alias, isStartOrBare, prevVowel, isLeadingDash } = bareCvAlias(cAlias);
       const tandoku = jaByAlias.get(alias) ?? jaByAlias.get(alias.toLowerCase());
       if (!tandoku) continue;
-      bareCandidates.push({ oto, tandoku, path, bare: isStartOrBare });
+      const isPureVowel = !tandoku.consonant && Boolean(tandoku.vowel);
+      const isVcvVowel = isPureVowel && prevVowel !== null && prevVowel !== 'n';
+      const vScore = vowelPriorityScore({
+        isPureVowel,
+        isVcvVowel,
+        isSameVowel: isVcvVowel && prevVowel === tandoku.vowel,
+        isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+        isLeadingDash: isPureVowel && isLeadingDash,
+        isAfterNasal: isPureVowel && prevVowel === 'n',
+      });
+      bareCandidates.push({ oto, tandoku, path, bare: isStartOrBare, prevVowel, vScore });
     }
     bareCandidates.sort((a, b) => Number(b.bare) - Number(a.bare));
 
-    // Keep up to 2 backup candidates per vowel/consonant in case the first clip is too short or unreadable.
+    // Prioritize VCV vowel-only rows and bare standalone vowels, then `- a`, then `a -`/`a R`, then CV tails.
+    const vowelCandidates = [
+      ...bareCandidates.filter(c => c.tandoku.vowel).map(c => ({ vKey: c.tandoku.vowel!, path: c.path, vScore: c.vScore })),
+      ...endingVowelCandidates.map(c => ({ vKey: c.vKey, path: c.path, vScore: vowelPriorityScore({ isPureVowel: true, isVcvVowel: false, isSameVowel: false, isVowelOnlyFile: false, isEndingVowel: true }) })),
+    ].sort((a, b) => b.vScore - a.vScore);
     const vCount = new Map<string, number>();
-    for (const c of bareCandidates) {
-      if (!c.tandoku.consonant && c.tandoku.vowel) {
-        const cnt = vCount.get(c.tandoku.vowel) ?? 0;
-        if (cnt < 2) { needed.add(c.path); vCount.set(c.tandoku.vowel, cnt + 1); }
-      }
-    }
-    for (const c of bareCandidates) {
-      if (c.tandoku.vowel && (vCount.get(c.tandoku.vowel) ?? 0) < 2) {
-        needed.add(c.path);
-        vCount.set(c.tandoku.vowel, (vCount.get(c.tandoku.vowel) ?? 0) + 1);
-      }
+    for (const c of vowelCandidates) {
+      const cnt = vCount.get(c.vKey) ?? 0;
+      if (cnt < 2) { needed.add(c.path); vCount.set(c.vKey, cnt + 1); }
     }
     const consSorted = [...bareCandidates].sort((a, b) => {
       const score = (x: typeof a) => (x.bare ? 4 : 0) + (x.tandoku.vowel === 'a' ? 2 : 0) + (x.tandoku.glide ? -1 : 0);
@@ -357,37 +562,76 @@ export function selectNeededWavPaths(options: {
       ya: 'ya', yeo: 'yeo', yo: 'yo', yu: 'yu', yae: 'ye', ye: 'ye',
       wa: 'wa', we: 'we', wo: 'weo', wi: 'wi', ui: 'eui',
     };
-    const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string }> = [];
+    const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; path: string; isVcvVowel: boolean; vScore: number }> = [];
+    const koEndingVowels: Array<{ vKey: string; path: string; vScore: number }> = [];
     for (const oto of entries) {
       const path = resolveAvail(oto);
       if (!path) continue;
       const cAlias = clean(oto.alias);
-      const stripped = cAlias.startsWith('- ') ? cAlias.slice(2).trim() : cAlias;
+      const parts = cAlias.split(/\s+/).filter(Boolean);
+      if (parts.length === 2 && ENDING_REST_RE.test(parts[1])) {
+        const endV = KO_REST_OR_VOWEL_KEY[parts[0]] ?? KO_REST_OR_VOWEL_KEY[parts[0].toLowerCase()];
+        if (endV && KO_MONOPHTHONG_KEYS.has(endV)) {
+          koEndingVowels.push({ vKey: endV, path, vScore: vowelPriorityScore({ isPureVowel: true, isVcvVowel: false, isSameVowel: false, isVowelOnlyFile: false, isEndingVowel: true }) });
+          continue;
+        }
+      }
+      const vcvPrev = parts.length === 2 ? (KO_REST_OR_VOWEL_KEY[parts[0]] ?? KO_REST_OR_VOWEL_KEY[parts[0].toLowerCase()]) : undefined;
+      const vcvCurr = parts.length === 2 ? (KO_REST_OR_VOWEL_KEY[parts[1]] ?? KO_REST_OR_VOWEL_KEY[parts[1].toLowerCase()]) : undefined;
+      if (parts.length === 2 && vcvPrev && vcvCurr && KO_MONOPHTHONG_KEYS.has(vcvCurr)) {
+        const vEntry = koByKey.get(vcvCurr);
+        if (vEntry) {
+          candidates.push({
+            oto,
+            tandoku: vEntry,
+            path,
+            isVcvVowel: true,
+            vScore: vowelPriorityScore({
+              isPureVowel: true,
+              isVcvVowel: true,
+              isSameVowel: vcvPrev === vcvCurr,
+              isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+            }),
+          });
+          continue;
+        }
+      }
+      const isLeadingDash = cAlias.startsWith('- ');
+      const stripped = isLeadingDash ? cAlias.slice(2).trim() : cAlias;
       const cpvV = koCpvVowelToKey[stripped.toLowerCase()];
       const tandoku = koByKey.get(stripped)
         ?? koByKey.get(stripped.toLowerCase())
         ?? (cpvV ? koByKey.get(cpvV) : undefined);
       if (tandoku) {
-        candidates.push({ oto, tandoku, path });
+        const isPureVowel = !tandoku.consonantSpec && !tandoku.coda && !tandoku.glide && Boolean(tandoku.korean);
+        candidates.push({
+          oto,
+          tandoku,
+          path,
+          isVcvVowel: false,
+          vScore: vowelPriorityScore({
+            isPureVowel,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+            isLeadingDash: isPureVowel && isLeadingDash,
+          }),
+        });
         continue;
       }
       // Korean C+V isolated onset (`- g`, `- kk`, ...)
-      if (cAlias.startsWith('- ') && koCpvInitToJamo[stripped.toLowerCase()]) {
+      if (isLeadingDash && koCpvInitToJamo[stripped.toLowerCase()]) {
         needed.add(path);
       }
     }
     const vCount = new Map<string, number>();
-    for (const c of candidates) {
-      if (!c.tandoku.consonantSpec && !c.tandoku.coda && !c.tandoku.glide && c.tandoku.korean) {
-        const cnt = vCount.get(c.tandoku.korean) ?? 0;
-        if (cnt < 2) { needed.add(c.path); vCount.set(c.tandoku.korean, cnt + 1); }
-      }
-    }
-    for (const c of candidates) {
-      if (!c.tandoku.coda && c.tandoku.korean && (vCount.get(c.tandoku.korean) ?? 0) < 2) {
-        needed.add(c.path);
-        vCount.set(c.tandoku.korean, (vCount.get(c.tandoku.korean) ?? 0) + 1);
-      }
+    const koVowelCandidates = [
+      ...candidates.filter(c => !c.tandoku.coda && c.tandoku.korean).map(c => ({ vKey: c.tandoku.korean!, path: c.path, vScore: c.vScore })),
+      ...koEndingVowels,
+    ].sort((a, b) => b.vScore - a.vScore);
+    for (const c of koVowelCandidates) {
+      const cnt = vCount.get(c.vKey) ?? 0;
+      if (cnt < 2) { needed.add(c.path); vCount.set(c.vKey, cnt + 1); }
     }
     const koConsSorted = [...candidates].sort((a, b) => Number(b.tandoku.korean === 'a' && !b.tandoku.glide) - Number(a.tandoku.korean === 'a' && !a.tandoku.glide));
     const cCount = new Map<string, number>();
@@ -410,14 +654,58 @@ export function selectNeededWavPaths(options: {
     const cSet = new Set<string>(ENGLISH_CONSONANT_LIST.map(c => c.id));
     const vCount = new Map<string, number>();
     const cCount = new Map<string, number>();
+    const enVowelCandidates: Array<{ vKey: string; path: string; vScore: number }> = [];
     for (const oto of entries) {
       const path = resolveAvail(oto);
       if (!path) continue;
       const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
-      const bareV = parts.length === 1 && vSet.has(parts[0]) ? parts[0] : (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]) ? parts[1] : null);
-      if (bareV && (vCount.get(bareV) ?? 0) < 2) {
-        needed.add(path);
-        vCount.set(bareV, (vCount.get(bareV) ?? 0) + 1);
+      const isVOnly = vowelOnlyFiles.has(otoFileKey(oto));
+      if (parts.length === 2 && vSet.has(parts[0]) && vSet.has(parts[1])) {
+        enVowelCandidates.push({
+          vKey: parts[1],
+          path,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: true,
+            isSameVowel: parts[0] === parts[1],
+            isVowelOnlyFile: isVOnly,
+          }),
+        });
+      } else if (parts.length === 2 && vSet.has(parts[0]) && ENDING_REST_RE.test(parts[1])) {
+        enVowelCandidates.push({
+          vKey: parts[0],
+          path,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: isVOnly,
+            isEndingVowel: true,
+          }),
+        });
+      } else {
+        const isLeadingDash = parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]);
+        const bareV = parts.length === 1 && vSet.has(parts[0]) ? parts[0] : (isLeadingDash ? parts[1] : null);
+        if (bareV) {
+          enVowelCandidates.push({
+            vKey: bareV,
+            path,
+            vScore: vowelPriorityScore({
+              isPureVowel: true,
+              isVcvVowel: false,
+              isSameVowel: false,
+              isVowelOnlyFile: isVOnly,
+              isLeadingDash,
+            }),
+          });
+        }
+      }
+    }
+    enVowelCandidates.sort((a, b) => b.vScore - a.vScore);
+    for (const c of enVowelCandidates) {
+      if ((vCount.get(c.vKey) ?? 0) < 2) {
+        needed.add(c.path);
+        vCount.set(c.vKey, (vCount.get(c.vKey) ?? 0) + 1);
       }
     }
     for (const oto of entries) {
@@ -474,6 +762,8 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
   const sourceLanguage = options.sourceLanguage ?? detectVoicebankLanguage(entries);
   const vowelRmsDb = options.vowelRmsDb ?? DEFAULT_TANDOKU_SETTINGS.vowelRmsDb;
   const clean = (a: string) => stripAliasAffixes(a, options.stripPrefixes, options.stripSuffixes);
+  const vowelOnlyFiles = buildVowelOnlyFileSet(entries, clean, sourceLanguage);
+  const otoFileKey = (oto: ParsedOtoEntry) => normPath(oto.folder ? `${oto.folder}/${oto.filename}` : oto.filename);
 
   // Per-WAV sorted oto offsets so `sliceVowelFromOto` never crosses into a following phoneme in multi-mora WAVs.
   const offsetsByFile = new Map<string, number[]>();
@@ -507,30 +797,56 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     }
 
     // Pass 1: bare / start entries first (highest quality for CV extraction & baking)
-    const bareCandidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; wav: MonoAudioSource; bare: boolean }> = [];
+    const bareCandidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; wav: MonoAudioSource; bare: boolean; prevVowel: string | null; vScore: number }> = [];
+    const endingVowelCandidates: Array<{ oto: ParsedOtoEntry; wav: MonoAudioSource; vKey: string; vScore: number }> = [];
     for (const oto of entries) {
       const wav = findWavForOto(oto, lookup);
       if (!wav) continue;
-      const { alias, isStartOrBare } = bareCvAlias(clean(oto.alias));
+      const cAlias = clean(oto.alias);
+      const parts = cAlias.split(/\s+/).filter(Boolean);
+      if (parts.length === 2 && ENDING_REST_RE.test(parts[1])) {
+        const endT = jaByAlias.get(parts[0]) ?? jaByAlias.get(parts[0].toLowerCase());
+        if (endT && !endT.consonant && endT.vowel) {
+          endingVowelCandidates.push({
+            oto,
+            wav,
+            vKey: endT.vowel,
+            vScore: vowelPriorityScore({ isPureVowel: true, isVcvVowel: false, isSameVowel: false, isVowelOnlyFile: false, isEndingVowel: true }),
+          });
+          continue;
+        }
+      }
+      const { alias, isStartOrBare, prevVowel, isLeadingDash } = bareCvAlias(cAlias);
       const tandoku = jaByAlias.get(alias) ?? jaByAlias.get(alias.toLowerCase());
       if (!tandoku) continue;
-      bareCandidates.push({ oto, tandoku, wav, bare: isStartOrBare });
+      const isPureVowel = !tandoku.consonant && Boolean(tandoku.vowel);
+      const isVcvVowel = isPureVowel && prevVowel !== null && prevVowel !== 'n';
+      const vScore = vowelPriorityScore({
+        isPureVowel,
+        isVcvVowel,
+        isSameVowel: isVcvVowel && prevVowel === tandoku.vowel,
+        isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+        isLeadingDash: isPureVowel && isLeadingDash,
+        isAfterNasal: isPureVowel && prevVowel === 'n',
+      });
+      bareCandidates.push({ oto, tandoku, wav, bare: isStartOrBare, prevVowel, vScore });
     }
     // Sort bare/start entries before VCV-derived entries
     bareCandidates.sort((a, b) => Number(b.bare) - Number(a.bare));
 
-    // Extract pure vowels first (あ い う え お), fallback to CV vowel bodies
-    for (const c of bareCandidates) {
-      if (!c.tandoku.consonant && c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true, nextOffsetFor(c.oto));
-        if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
-      }
-    }
-    for (const c of bareCandidates) {
-      if (c.tandoku.vowel && !vowels[c.tandoku.vowel]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false, nextOffsetFor(c.oto));
-        if (seg) vowels[c.tandoku.vowel] = { ...seg, key: c.tandoku.vowel };
-      }
+    // Extract vowels: VCV vowel-only rows > bare standalone > mixed VCV > `- a` > `a -`/`a R` > CV tails.
+    const jaVowelPool = [
+      ...bareCandidates
+        .filter(c => c.tandoku.vowel)
+        .map(c => ({ oto: c.oto, wav: c.wav, vKey: c.tandoku.vowel!, vScore: c.vScore, isPureBare: !c.tandoku.consonant && c.bare, isEnding: false })),
+      ...endingVowelCandidates.map(c => ({ oto: c.oto, wav: c.wav, vKey: c.vKey, vScore: c.vScore, isPureBare: true, isEnding: true })),
+    ].sort((a, b) => b.vScore - a.vScore);
+    for (const c of jaVowelPool) {
+      if (vowels[c.vKey]) continue;
+      const seg = c.isEnding
+        ? sliceEndingVowelFromOto(pcm44Of(c.wav), c.oto, nextOffsetFor(c.oto))
+        : sliceVowelFromOto(pcm44Of(c.wav), c.oto, c.isPureBare, nextOffsetFor(c.oto));
+      if (seg) vowels[c.vKey] = { ...seg, key: c.vKey };
     }
 
     // Extract consonants (prefer vowel 'a' syllable like か/さ/た, then any syllable with that consonant)
@@ -541,7 +857,7 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     for (const c of consSorted) {
       const cKey = c.tandoku.consonant;
       if (!cKey || consonants[cKey]) continue;
-      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto);
+      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto, vowelRmsDb, nextOffsetFor(c.oto));
       if (seg) consonants[cKey] = { ...seg, key: cKey };
     }
 
@@ -562,7 +878,7 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       koByKey.set(e.alias.toLowerCase(), e);
       if (e.label) koByKey.set(e.label, e);
     }
-    const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; wav: MonoAudioSource; bare: boolean }> = [];
+    const candidates: Array<{ oto: ParsedOtoEntry; tandoku: TandokuEntry; wav: MonoAudioSource; bare: boolean; isVcvVowel: boolean; vScore: number }> = [];
     const koCpvInitToJamo: Record<string, string> = {
       g: 'ㄱ', kk: 'ㄲ', n: 'ㄴ', d: 'ㄷ', tt: 'ㄸ', r: 'ㄹ', m: 'ㅁ', b: 'ㅂ', pp: 'ㅃ',
       s: 'ㅅ', ss: 'ㅆ', j: 'ㅈ', jj: 'ㅉ', ch: 'ㅊ', k: 'ㅋ', t: 'ㅌ', p: 'ㅍ', h: 'ㅎ',
@@ -573,48 +889,99 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
       wa: 'wa', we: 'we', wo: 'weo', wi: 'wi', ui: 'eui',
     };
     const koCpvInitCandidates: Array<{ oto: ParsedOtoEntry; jamo: string; wav: MonoAudioSource }> = [];
+    const koEndingVowels: Array<{ oto: ParsedOtoEntry; wav: MonoAudioSource; vKey: string; vScore: number }> = [];
     for (const oto of entries) {
       const wav = findWavForOto(oto, lookup);
       if (!wav) continue;
       const cAlias = clean(oto.alias);
-      const stripped = cAlias.startsWith('- ') ? cAlias.slice(2).trim() : cAlias;
+      const parts = cAlias.split(/\s+/).filter(Boolean);
+      if (parts.length === 2 && ENDING_REST_RE.test(parts[1])) {
+        const endV = KO_REST_OR_VOWEL_KEY[parts[0]] ?? KO_REST_OR_VOWEL_KEY[parts[0].toLowerCase()];
+        if (endV && KO_MONOPHTHONG_KEYS.has(endV)) {
+          koEndingVowels.push({
+            oto,
+            wav,
+            vKey: endV,
+            vScore: vowelPriorityScore({ isPureVowel: true, isVcvVowel: false, isSameVowel: false, isVowelOnlyFile: false, isEndingVowel: true }),
+          });
+          continue;
+        }
+      }
+      const vcvPrev = parts.length === 2 ? (KO_REST_OR_VOWEL_KEY[parts[0]] ?? KO_REST_OR_VOWEL_KEY[parts[0].toLowerCase()]) : undefined;
+      const vcvCurr = parts.length === 2 ? (KO_REST_OR_VOWEL_KEY[parts[1]] ?? KO_REST_OR_VOWEL_KEY[parts[1].toLowerCase()]) : undefined;
+      if (parts.length === 2 && vcvPrev && vcvCurr && KO_MONOPHTHONG_KEYS.has(vcvCurr)) {
+        const vEntry = koByKey.get(vcvCurr);
+        if (vEntry) {
+          candidates.push({
+            oto,
+            tandoku: vEntry,
+            wav,
+            bare: false,
+            isVcvVowel: true,
+            vScore: vowelPriorityScore({
+              isPureVowel: true,
+              isVcvVowel: true,
+              isSameVowel: vcvPrev === vcvCurr,
+              isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+            }),
+          });
+          continue;
+        }
+      }
+      const isLeadingDash = cAlias.startsWith('- ');
+      const stripped = isLeadingDash ? cAlias.slice(2).trim() : cAlias;
       const cpvV = koCpvVowelToKey[stripped.toLowerCase()];
       const tandoku = koByKey.get(stripped)
         ?? koByKey.get(stripped.toLowerCase())
         ?? (cpvV ? koByKey.get(cpvV) : undefined);
       if (tandoku) {
-        candidates.push({ oto, tandoku, wav, bare: !stripped.includes(' ') || Boolean(tandoku.coda) });
+        const isPureVowel = !tandoku.consonantSpec && !tandoku.coda && !tandoku.glide && Boolean(tandoku.korean);
+        candidates.push({
+          oto,
+          tandoku,
+          wav,
+          bare: !stripped.includes(' ') || Boolean(tandoku.coda),
+          isVcvVowel: false,
+          vScore: vowelPriorityScore({
+            isPureVowel,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: vowelOnlyFiles.has(otoFileKey(oto)),
+            isLeadingDash: isPureVowel && isLeadingDash,
+          }),
+        });
         continue;
       }
-      const jamo = cAlias.startsWith('- ') ? koCpvInitToJamo[stripped.toLowerCase()] : undefined;
+      const jamo = isLeadingDash ? koCpvInitToJamo[stripped.toLowerCase()] : undefined;
       if (jamo) koCpvInitCandidates.push({ oto, jamo, wav });
     }
 
-    // Extract 7 Korean monophthongs
-    for (const c of candidates) {
-      if (!c.tandoku.consonantSpec && !c.tandoku.coda && !c.tandoku.glide && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, true, nextOffsetFor(c.oto));
-        if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
-      }
-    }
-    for (const c of candidates) {
-      if (!c.tandoku.coda && c.tandoku.korean && !vowels[c.tandoku.korean]) {
-        const seg = sliceVowelFromOto(pcm44Of(c.wav), c.oto, false, nextOffsetFor(c.oto));
-        if (seg) vowels[c.tandoku.korean] = { ...seg, key: c.tandoku.korean };
-      }
+    // Extract 7 Korean monophthongs: VCV vowel-only > bare standalone > mixed VCV > `- a` > `a -`/`a R` > CV tails.
+    const koVowelPool = [
+      ...candidates
+        .filter(c => !c.tandoku.coda && c.tandoku.korean)
+        .map(c => ({ oto: c.oto, wav: c.wav, vKey: c.tandoku.korean!, vScore: c.vScore, isPureBare: !c.tandoku.consonantSpec && !c.tandoku.glide && !c.isVcvVowel, isEnding: false })),
+      ...koEndingVowels.map(c => ({ oto: c.oto, wav: c.wav, vKey: c.vKey, vScore: c.vScore, isPureBare: true, isEnding: true })),
+    ].sort((a, b) => b.vScore - a.vScore);
+    for (const c of koVowelPool) {
+      if (vowels[c.vKey]) continue;
+      const seg = c.isEnding
+        ? sliceEndingVowelFromOto(pcm44Of(c.wav), c.oto, nextOffsetFor(c.oto))
+        : sliceVowelFromOto(pcm44Of(c.wav), c.oto, c.isPureBare, nextOffsetFor(c.oto));
+      if (seg) vowels[c.vKey] = { ...seg, key: c.vKey };
     }
 
     // Extract Korean onsets (prefer isolated C+V onset `- g`..`- h`, then CV vowel 'a' like 가/사/타)
     for (const ic of koCpvInitCandidates) {
       if (consonants[ic.jamo]) continue;
-      const seg = sliceConsonantFromOto(pcm44Of(ic.wav), ic.oto);
+      const seg = sliceConsonantFromOto(pcm44Of(ic.wav), ic.oto, vowelRmsDb, nextOffsetFor(ic.oto));
       if (seg) consonants[ic.jamo] = { ...seg, key: ic.jamo };
     }
     const koConsSorted = [...candidates].sort((a, b) => Number(b.tandoku.korean === 'a' && !b.tandoku.glide) - Number(a.tandoku.korean === 'a' && !a.tandoku.glide));
     for (const c of koConsSorted) {
       const cKey = c.tandoku.consonantSpec?.id;
       if (!cKey || c.tandoku.coda || consonants[cKey]) continue;
-      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto);
+      const seg = sliceConsonantFromOto(pcm44Of(c.wav), c.oto, vowelRmsDb, nextOffsetFor(c.oto));
       if (seg) consonants[cKey] = { ...seg, key: cKey };
     }
 
@@ -634,18 +1001,80 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
     const vSet = new Set<string>(ENGLISH_VOWEL_LIST.map(v => v.id));
     const cSet = new Set<string>(ENGLISH_CONSONANT_LIST.map(c => c.id));
 
+    // Extract English vowels: VCV/VV vowel-only > bare standalone > `- V` > `V -`/`V R` > CV tails.
+    const enVowelCandidates: Array<{ oto: ParsedOtoEntry; wav: MonoAudioSource; vKey: string; isVcvVowel: boolean; isEnding: boolean; vScore: number }> = [];
     for (const oto of entries) {
       const wav = findWavForOto(oto, lookup);
       if (!wav) continue;
-      const a = clean(oto.alias).toLowerCase();
-      const parts = a.split(/\s+/).filter(Boolean);
-      if (parts.length === 1 && vSet.has(parts[0]) && !vowels[parts[0]]) {
-        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true, nextOffsetFor(oto));
-        if (seg) vowels[parts[0]] = { ...seg, key: parts[0] };
-      } else if (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1]) && !vowels[parts[1]]) {
-        const seg = sliceVowelFromOto(pcm44Of(wav), oto, true, nextOffsetFor(oto));
-        if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
+      const parts = clean(oto.alias).toLowerCase().split(/\s+/).filter(Boolean);
+      const isVOnly = vowelOnlyFiles.has(otoFileKey(oto));
+      if (parts.length === 2 && vSet.has(parts[0]) && vSet.has(parts[1])) {
+        enVowelCandidates.push({
+          oto,
+          wav,
+          vKey: parts[1],
+          isVcvVowel: true,
+          isEnding: false,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: true,
+            isSameVowel: parts[0] === parts[1],
+            isVowelOnlyFile: isVOnly,
+          }),
+        });
+      } else if (parts.length === 2 && vSet.has(parts[0]) && ENDING_REST_RE.test(parts[1])) {
+        enVowelCandidates.push({
+          oto,
+          wav,
+          vKey: parts[0],
+          isVcvVowel: false,
+          isEnding: true,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: isVOnly,
+            isEndingVowel: true,
+          }),
+        });
+      } else if (parts.length === 1 && vSet.has(parts[0])) {
+        enVowelCandidates.push({
+          oto,
+          wav,
+          vKey: parts[0],
+          isVcvVowel: false,
+          isEnding: false,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: isVOnly,
+          }),
+        });
+      } else if (parts.length === 2 && parts[0] === '-' && vSet.has(parts[1])) {
+        enVowelCandidates.push({
+          oto,
+          wav,
+          vKey: parts[1],
+          isVcvVowel: false,
+          isEnding: false,
+          vScore: vowelPriorityScore({
+            isPureVowel: true,
+            isVcvVowel: false,
+            isSameVowel: false,
+            isVowelOnlyFile: isVOnly,
+            isLeadingDash: true,
+          }),
+        });
       }
+    }
+    enVowelCandidates.sort((a, b) => b.vScore - a.vScore);
+    for (const c of enVowelCandidates) {
+      if (vowels[c.vKey]) continue;
+      const seg = c.isEnding
+        ? sliceEndingVowelFromOto(pcm44Of(c.wav), c.oto, nextOffsetFor(c.oto))
+        : sliceVowelFromOto(pcm44Of(c.wav), c.oto, !c.isVcvVowel, nextOffsetFor(c.oto));
+      if (seg) vowels[c.vKey] = { ...seg, key: c.vKey };
     }
     // Extract English C+V isolated consonants (`- p`, `p`, `p -`) first (cleanest consonant audio)
     for (const oto of entries) {
@@ -656,7 +1085,7 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
         ? parts[0]
         : parts.length === 2 && ((parts[0] === '-' && cSet.has(parts[1])) ? parts[1] : null);
       if (cKey && !consonants[cKey]) {
-        const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
+        const seg = sliceConsonantFromOto(pcm44Of(wav), oto, vowelRmsDb, nextOffsetFor(oto));
         if (seg) consonants[cKey] = { ...seg, key: cKey };
       }
     }
@@ -670,11 +1099,11 @@ export function extractVoicebankSources(options: ExtractVoicebankOptions): Extra
           if (seg) vowels[parts[1]] = { ...seg, key: parts[1] };
         }
         if (!consonants[parts[0]]) {
-          const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
+          const seg = sliceConsonantFromOto(pcm44Of(wav), oto, vowelRmsDb, nextOffsetFor(oto));
           if (seg) consonants[parts[0]] = { ...seg, key: parts[0] };
         }
       } else if (parts.length === 2 && parts[1] === '-' && cSet.has(parts[0]) && !consonants[parts[0]]) {
-        const seg = sliceConsonantFromOto(pcm44Of(wav), oto);
+        const seg = sliceConsonantFromOto(pcm44Of(wav), oto, vowelRmsDb, nextOffsetFor(oto));
         if (seg) consonants[parts[0]] = { ...seg, key: parts[0] };
       }
     }

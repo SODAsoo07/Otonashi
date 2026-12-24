@@ -205,6 +205,10 @@ export interface TandokuSettings {
   consonantSourceMode?: 'texture' | 'clip';
   /** Raw Direct (Zero-Glottal / Dry-First) mode: disables synthetic glottal pulses and the 80 ms TRANSITION_WET Klatt burst. */
   rawVowelDirect?: boolean;
+  /** Preserve each imported consonant clip's relative loudness instead of normalizing to -24 dBFS. */
+  consonantPreserveLevel?: boolean;
+  /** Vowel keys directly imported from an existing voicebank (skips redundant steady-body formant EQ). */
+  directVowelKeys?: string[];
   /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz (negative = H1-dominant falsetto/soft). */
   vowelTiltDb?: number;
   /** Airy aspiration noise mix (0..1, 1.4..7.5 kHz bandpass) following the vowel envelope. */
@@ -275,6 +279,7 @@ export function prepareTandoku(
       sourceHz: settings.sourceHz,
       vowelSourceHz: settings.vowelSourceHz,
       flattenPitch: settings.flattenPitch,
+      consonantPreserveLevel: settings.consonantPreserveLevel,
     },
     extraVowelSources,
     extraConsonantSources,
@@ -310,6 +315,7 @@ export async function prepareTandokuAsync(
       sourceHz: settings.sourceHz,
       vowelSourceHz: settings.vowelSourceHz,
       flattenPitch: settings.flattenPitch,
+      consonantPreserveLevel: settings.consonantPreserveLevel,
     },
     extraVowelSources,
     extraConsonantSources,
@@ -394,6 +400,7 @@ export function renderTandokuLine(prepared: PreparedTandoku, entry: TandokuEntry
     level: o.level ?? settings.level,
     material: settings.material,
     rawVowelDirect: settings.rawVowelDirect,
+    directVowelKeys: settings.directVowelKeys,
     vowelTiltDb: settings.vowelTiltDb,
     vowelBreathiness: settings.vowelBreathiness,
     vowelTone: settings.vowelTone,

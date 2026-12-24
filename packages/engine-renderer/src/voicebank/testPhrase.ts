@@ -649,6 +649,7 @@ export function renderTestPhrase(
       level: settings.level,
       material: settings.material,
       rawVowelDirect: settings.rawVowelDirect,
+    directVowelKeys: settings.directVowelKeys,
       vowelTiltDb: settings.vowelTiltDb,
       vowelBreathiness: settings.vowelBreathiness,
       vowelTone: settings.vowelTone,

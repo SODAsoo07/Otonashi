@@ -83,6 +83,12 @@ export interface SequenceContext {
   material?: number;
   /** Raw Direct (Zero-Glottal / Dry-First) mode (see renderVowel). */
   rawVowelDirect?: boolean;
+  /**
+   * Vowel keys directly extracted from an existing voicebank (human or finished inanimate).
+   * Skips redundant formant EQ on those bare monophthongs unless overridden by a tract edit,
+   * keeping original tone consistent with preserved CV syllables.
+   */
+  directVowelKeys?: readonly string[];
   /** Spectral tilt shelf in dB (-18..+12) at ~1.1 kHz for voice color shaping. */
   vowelTiltDb?: number;
   /** Airy breath noise mix (0..1) for falsetto / soft voice colors. */
@@ -221,6 +227,57 @@ const VV_GLIDE_MS = 70;
 const GLIDE_MS = 90;
 /** VC transition: the vowel's last stretch moves toward the consonant's place (M4). */
 const VC_TRANSITION_MS = 40;
+
+const clipVoicingCache = new WeakMap<Float32Array, { voicedHead: boolean; voicedTail: boolean; nasal: boolean }>();
+
+function windowIsVoiced(x: Float32Array, from: number, len: number, sr: number): { voiced: boolean; nasal: boolean } {
+  if (len < Math.round(sr * 0.02)) return { voiced: false, nasal: false };
+  const end = Math.min(x.length, from + len);
+  const n = end - from;
+  if (n < 64) return { voiced: false, nasal: false };
+  let crossings = 0;
+  let energy = 0;
+  for (let i = from; i < end; i++) {
+    energy += x[i] * x[i];
+    if (i > from && ((x[i - 1] >= 0 && x[i] < 0) || (x[i - 1] < 0 && x[i] >= 0))) crossings++;
+  }
+  if (energy / n < 1e-6) return { voiced: false, nasal: false };
+  const zcr = crossings / Math.max(1, n - 1);
+  if (zcr > 0.14) return { voiced: false, nasal: false };
+
+  // Normalized autocorrelation peak across 65..900 Hz.
+  const minLag = Math.max(4, Math.floor(sr / 900));
+  const maxLag = Math.min(Math.floor(n * 0.65), Math.ceil(sr / 65));
+  let best = 0;
+  for (let lag = minLag; lag <= maxLag; lag += 2) {
+    let dot = 0;
+    let e1 = 0;
+    let e2 = 0;
+    const lim = end - lag;
+    for (let i = from; i < lim; i += 2) {
+      const a = x[i];
+      const b = x[i + lag];
+      dot += a * b;
+      e1 += a * a;
+      e2 += b * b;
+    }
+    const r = e1 > 1e-12 && e2 > 1e-12 ? dot / Math.sqrt(e1 * e2) : 0;
+    if (r > best) best = r;
+  }
+  // Rough low-ZCR nasal proxy: nasal murmurs typically stay below ~0.045 ZCR (~1 kHz).
+  return { voiced: best >= 0.45, nasal: zcr < 0.045 };
+}
+
+function analyzeClipVoicing(clip: Float32Array, sr: number): { voicedHead: boolean; voicedTail: boolean; nasal: boolean } {
+  const hit = clipVoicingCache.get(clip);
+  if (hit) return hit;
+  const win = Math.min(clip.length, Math.round(sr * 0.04));
+  const head = windowIsVoiced(clip, 0, win, sr);
+  const tail = windowIsVoiced(clip, Math.max(0, clip.length - win), win, sr);
+  const res = { voicedHead: head.voiced, voicedTail: tail.voiced, nasal: head.nasal || tail.nasal };
+  clipVoicingCache.set(clip, res);
+  return res;
+}
 
 const alignPadMsForF0 = (f0: number) => Math.ceil(1000 / Math.max(65, f0)) + 2;
 
@@ -425,7 +482,10 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
             }
             const fadeIn = Math.min(Math.round(sr * 0.003), Math.floor(x.length / 4));
             for (let k = 0; k < fadeIn; k++) x[k] *= k / fadeIn;
-            if (tailSamples > 2) crossfadeOut(x, tailSamples);
+            // Only fade tail when followed by a recorded vowel or rest; for synthesized vowels,
+            // let `phaseAlignAndCrossfade` apply correlation-compensated equal-power fading on both sides.
+            const nextIsSynthVowel = Boolean(next?.kind === 'vowel' && !next.recording);
+            if (!nextIsSynthVowel && tailSamples > 2) crossfadeOut(x, tailSamples);
             const prevCons = prev?.kind === 'consonant';
             let overlap = 0;
             if (prevCons && pieces.length > 0) {
@@ -436,7 +496,7 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
                 overlap = ccFade;
               }
             }
-            pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant', bakedJoinMs: Math.max(OVERLAP_MS, Math.round((tailSamples / sr) * 1000)) });
+            pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant', bakedJoinMs: Math.max(OVERLAP_MS, Math.round((tailSamples / sr) * 1000)), voicedTail: nextIsSynthVowel });
             return;
           }
         }
@@ -461,9 +521,40 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         }
         const g = Math.pow(10, Math.max(-12, Math.min(12, cLevelDb)) / 20);
         if (Math.abs(g - 1) > 1e-4) for (let i = 0; i < x.length; i++) x[i] *= g;
+        const clipVoice = analyzeClipVoicing(x, sr);
+        const clipDurMs = (x.length / sr) * 1000;
         const prevCons = prev?.kind === 'consonant';
         let overlap = 0;
-        if (prevCons && pieces.length > 0) {
+        if (!prevCons && voicedKind(prev) && clipVoice.voicedHead && pieces.length > 0) {
+          const vcOv = Math.min(
+            ms(Math.max(OVERLAP_MS, Math.min(clipVoice.nasal ? 12 : 16, Math.round(clipDurMs * 0.35)))),
+            Math.floor(pieces[pieces.length - 1].samples.length / 2),
+            Math.floor(x.length / 2),
+          );
+          if (vcOv > 2) {
+            // Re-run correlation-compensated equal-power crossfade without truncating the clip head.
+            const prevS = pieces[pieces.length - 1].samples;
+            let dot = 0, e1 = 0, e2 = 0;
+            const prevStart = prevS.length - vcOv;
+            for (let i = 0; i < vcOv; i++) {
+              const a = prevS[prevStart + i];
+              const b = x[i];
+              dot += a * b;
+              e1 += a * a;
+              e2 += b * b;
+            }
+            const rho = e1 > 1e-12 && e2 > 1e-12 ? Math.max(0, Math.min(1, dot / Math.sqrt(e1 * e2))) : 0;
+            for (let i = 0; i < vcOv; i++) {
+              const p = (i + 1) / (vcOv + 1);
+              const wa = Math.cos((p * Math.PI) / 2);
+              const wb = Math.sin((p * Math.PI) / 2);
+              const norm = Math.sqrt(wa * wa + wb * wb + 2 * wa * wb * rho);
+              prevS[prevStart + i] *= wa / norm;
+              x[i] *= wb / norm;
+            }
+            overlap = vcOv;
+          }
+        } else if (prevCons && pieces.length > 0) {
           const ccFade = Math.min(ms(CC_OVERLAP_MS), Math.floor(x.length / 3), Math.floor(pieces[pieces.length - 1].samples.length / 3));
           if (ccFade > 2) {
             crossfadeOut(pieces[pieces.length - 1].samples, ccFade);
@@ -471,8 +562,14 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
             overlap = ccFade;
           }
         }
-        if (next?.kind === 'vowel') crossfadeOut(x, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
-        pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant' });
+        const nextIsSynthVowel = Boolean(next?.kind === 'vowel' && !next.recording);
+        if (next?.kind === 'vowel' && !(nextIsSynthVowel && clipVoice.voicedTail)) {
+          crossfadeOut(x, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
+        }
+        const clipCvOvMs = nextIsSynthVowel && clipVoice.voicedTail
+          ? Math.max(OVERLAP_MS, Math.min(clipVoice.nasal ? 12 : 16, Math.round(clipDurMs * 0.35)))
+          : OVERLAP_MS;
+        pieces.push({ samples: x, overlap, label: ph.id, kind: 'consonant', voicedTail: clipVoice.voicedTail, cvOverlapMs: clipCvOvMs });
         return;
       }
       const specificConsonant = ctx.consonantNoises?.[spec.id] ?? ctx.consonantNoises?.[ph.id];
@@ -665,15 +762,24 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     const overlapMs = afterConsonant ? consonantOverlapMs : afterVoiced ? VV_OVERLAP_MS : 0;
     const targetDurMs = ph.ms + overlapMs + nextVcOverlapMs;
     const prevPieceRef = pieces.length > 0 ? pieces[pieces.length - 1] : null;
-    const voicedConsonantIn = Boolean(afterConsonant && !prevBakedJoinMs && prevPieceRef?.voicedTail);
-    const alignSeamIn = Boolean(prevPieceRef && (directVvIn || voicedConsonantIn || prev?.kind === 'moraic-nasal'));
+    const voicedConsonantIn = Boolean(afterConsonant && prevPieceRef?.voicedTail);
+    const alignSeamIn = Boolean(prevPieceRef && (directVvIn || voicedConsonantIn || prevBakedJoinMs > 0 || prev?.kind === 'moraic-nasal'));
     const alignPadMs = alignSeamIn ? alignPadMsForF0(vSrc.f0) : 0;
+    const phVKey = vowelKeyOf(ph);
+    const isDirectImportedVowel = Boolean(
+      phVKey
+      && ctx.directVowelKeys?.includes(phVKey)
+      && !tractOf(ph)
+      && !ph.offGlide,
+    );
+    const effLevel = isDirectImportedVowel ? 0 : ctx.level;
+    const effRawDirect = isDirectImportedVowel ? true : ctx.rawVowelDirect;
     let samples = renderVowel(vSrc, {
       durationMs: targetDurMs + alignPadMs,
       formants: scaleF(phFormants),
-      level: ctx.level,
+      level: effLevel,
       material: ctx.material,
-      rawDirect: ctx.rawVowelDirect,
+      rawDirect: effRawDirect,
       tiltDb: ctx.vowelTiltDb,
       breathiness: ctx.vowelBreathiness,
       tone: ctx.vowelTone,
