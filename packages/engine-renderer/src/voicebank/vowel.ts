@@ -54,9 +54,18 @@ export function prepareVowelSource(samples: Float32Array, analysis: SourceAnalys
     return pitchShiftLengthPreservingPcm(x, sr, ratio);
   };
   // The steady part and everything after the attack; their remaining pitch wobble is evened out
-  // when asked (the attack keeps its own pitch movement).
-  let loop = shift(samples.subarray(analysis.stableStart, analysis.stableEnd));
-  let tail = shift(samples.subarray(analysis.stableStart, analysis.end));
+  // when asked (the attack keeps its own pitch movement). For short extracted vowels where
+  // `analyzeSource` shaved ~40 ms into the attack, reclaim the onset margin so the loop stays long.
+  const minLoopSamples = Math.round(sr * 0.08);
+  let loopStart = analysis.stableStart;
+  let loopEnd = analysis.stableEnd;
+  if (loopEnd - loopStart < minLoopSamples && analysis.end - analysis.start > loopEnd - loopStart) {
+    const margin = Math.min(Math.round(sr * 0.01), Math.floor((analysis.end - analysis.start) * 0.1));
+    loopStart = Math.min(analysis.stableStart, analysis.start + margin);
+    loopEnd = Math.max(analysis.stableEnd, analysis.end);
+  }
+  let loop = shift(samples.subarray(loopStart, loopEnd));
+  let tail = shift(samples.subarray(loopStart, analysis.end));
   let pitchFlatten: FlattenResult | undefined;
   if (options.flattenPitch && analysis.f0) {
     pitchFlatten = flattenPitch(tail, sr, targetHz);
@@ -110,56 +119,62 @@ export function flattenEnvelope(x: Float32Array, sampleRate: number): Float32Arr
 export function trimToSeamlessLoop(loop: Float32Array, sampleRate: number, f0Hz = 220, force = false): Float32Array {
   // Very long steady loops (>= 950 ms) rarely wrap on standard UTAU notes unless forced (e.g. post-pitch-shift loops).
   if (!force && loop.length >= Math.round(sampleRate * 0.95)) return loop;
-  const fade = Math.min(Math.round(sampleRate * 0.03), Math.floor(loop.length / 3));
-  if (fade < 4) return loop;
-  const maxPeriod = loop.length - fade;
-  // Search ~1.5 pitch periods (clamped 4..16 ms) to lock phase with minimal trimming.
+  const maxFade = Math.round(sampleRate * 0.03);
+  const fadeOf = (len: number) => Math.min(maxFade, Math.floor(len / 3));
+  const initFade = fadeOf(loop.length);
+  if (initFade < 4) return loop;
+  // Search candidate output lengths `len` directly using `extendLoop`'s exact `fade = fadeOf(len)`
+  // and `period = len - fade` so loops shorter than 90 ms never drift out of phase when trimmed.
   const oneAndHalfPeriods = Math.round((sampleRate / Math.max(80, f0Hz)) * 1.5);
-  const searchSpan = Math.min(Math.max(Math.round(sampleRate * 0.004), Math.min(Math.round(sampleRate * 0.016), oneAndHalfPeriods)), Math.floor(maxPeriod * 0.2));
-  const minPeriod = Math.max(fade + 1, maxPeriod - searchSpan);
-  if (minPeriod >= maxPeriod) return loop;
+  const maxLen = loop.length;
+  const narrowSpan = Math.min(Math.max(Math.round(sampleRate * 0.004), Math.min(Math.round(sampleRate * 0.016), oneAndHalfPeriods)), Math.floor((maxLen - initFade) * 0.2));
+  const wideSpan = Math.min(Math.round(sampleRate * 0.02), Math.floor((maxLen - initFade) * 0.45));
+  const scoreAtLen = (len: number, step: number): number => {
+    const f = fadeOf(len);
+    const p = len - f;
+    if (f < 2 || p <= f) return -Infinity;
+    let dot = 0;
+    let eStart = 0;
+    let eEnd = 0;
+    for (let i = 0; i < f; i += step) {
+      const a = loop[i];
+      const b = loop[p + i];
+      dot += a * b;
+      eStart += a * a;
+      eEnd += b * b;
+    }
+    return dot / Math.sqrt(eStart * eEnd + 1e-12);
+  };
+  const minLenNarrow = Math.max(8, maxLen - narrowSpan);
+  const minLenWide = Math.max(8, maxLen - wideSpan);
+  if (minLenNarrow >= maxLen) return loop;
 
-  let eStart = 0;
-  for (let i = 0; i < fade; i++) eStart += loop[i] * loop[i];
-  if (eStart <= 1e-12) return loop;
-
-  let bestPeriod = maxPeriod;
+  let bestLen = maxLen;
   let bestScore = -Infinity;
-  for (let p = minPeriod; p <= maxPeriod; p += 2) {
-    let dot = 0;
-    let eEnd = 0;
-    for (let i = 0; i < fade; i += 2) {
-      const a = loop[i];
-      const b = loop[p + i];
-      dot += a * b;
-      eEnd += b * b;
+  const searchRange = (minL: number) => {
+    for (let len = minL; len <= maxLen; len += 2) {
+      const score = scoreAtLen(len, 2);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLen = len;
+      }
     }
-    const score = dot / Math.sqrt(eStart * eEnd + 1e-12);
-    if (score > bestScore) {
-      bestScore = score;
-      bestPeriod = p;
-    }
+  };
+  searchRange(minLenNarrow);
+  if (bestScore < 0.45 && minLenWide < minLenNarrow) {
+    searchRange(minLenWide);
   }
-  const fLo = Math.max(minPeriod, bestPeriod - 3);
-  const fHi = Math.min(maxPeriod, bestPeriod + 3);
+  const fLo = Math.max(minLenWide, bestLen - 3);
+  const fHi = Math.min(maxLen, bestLen + 3);
   bestScore = -Infinity;
-  for (let p = fLo; p <= fHi; p++) {
-    let dot = 0;
-    let eEnd = 0;
-    for (let i = 0; i < fade; i++) {
-      const a = loop[i];
-      const b = loop[p + i];
-      dot += a * b;
-      eEnd += b * b;
-    }
-    const score = dot / Math.sqrt(eStart * eEnd + 1e-12);
+  for (let len = fLo; len <= fHi; len++) {
+    const score = scoreAtLen(len, 1);
     if (score > bestScore) {
       bestScore = score;
-      bestPeriod = p;
+      bestLen = len;
     }
   }
-  const targetLen = bestPeriod + fade;
-  return targetLen < loop.length ? loop.slice(0, targetLen) : loop;
+  return bestLen < loop.length ? loop.slice(0, bestLen) : loop;
 }
 
 /**

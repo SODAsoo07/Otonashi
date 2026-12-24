@@ -8,7 +8,7 @@ import { rotatedNoise } from './texture.js';
 import { ENGLISH_TRACT_SET, ENGLISH_VOWEL_SHAPES, KOREAN_TRACT_SET, cellTractFormantsAt, type CellTract, type FormantsAt } from './tractVowel.js';
 import type { EnglishVowel } from './english.js';
 import type { KoreanVowel } from './korean.js';
-import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, SINGLE_PATH_RICHNESS, extendLoop, renderVowel, sourceFormantRichness, type PreparedVowelSource, type VowelMode, type VowelToneOptions } from './vowel.js';
+import { ADAPTIVE_PULSE_MIN, MATERIAL_SHARE, SINGLE_PATH_RICHNESS, extendLoop, flattenEnvelope, renderVowel, sourceFormantRichness, trimToSeamlessLoop, type PreparedVowelSource, type VowelMode, type VowelToneOptions } from './vowel.js';
 
 /**
  * Phoneme-sequence renderer (M2): one recording-list line in, continuous audio and phoneme
@@ -395,14 +395,27 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
     if (enKey) return cellTractFormantsAt(tract, enKey, ENGLISH_TRACT_SET);
     return cellTractFormantsAt(tract, ph.vowel);
   };
-  const customVoiceCache = new Map<Float32Array, Float32Array>();
-  const customSonorantVoice = (src: Float32Array, f0: number): Float32Array => {
-    let cached = customVoiceCache.get(src);
-    if (!cached) {
-      cached = voicedExcitation({ sampleRate: sr, loop: src, attack: new Float32Array(0), tail: src, f0 }, sr * 2, Boolean(ctx.rawVowelDirect));
-      customVoiceCache.set(src, cached);
+  const customVoiceCache = new Map<Float32Array, Float32Array | null>();
+  const customSonorantVoice = (src: Float32Array, f0: number): Float32Array | null => {
+    if (customVoiceCache.has(src)) return customVoiceCache.get(src)!;
+    // Short or strongly ramped onset clips (e.g. a 62 ms Japanese 'r' flap extracted from CV)
+    // gurgle/croak when looped verbatim by `extendLoop`. Require >= 120 ms and a reasonably
+    // steady envelope; otherwise return null so the caller uses the flat, phase-locked vowel voice.
+    if (src.length < Math.round(sr * 0.12)) {
+      customVoiceCache.set(src, null);
+      return null;
     }
-    return cached;
+    const win = Math.min(Math.round(sr * 0.03), Math.floor(src.length / 3));
+    const headRms = rmsOfArray(src.subarray(0, win));
+    const tailRms = rmsOfArray(src.subarray(src.length - win));
+    if (headRms < 1e-6 || tailRms < 1e-6 || Math.abs(20 * Math.log10(tailRms / headRms)) > 6) {
+      customVoiceCache.set(src, null);
+      return null;
+    }
+    const flatLoop = trimToSeamlessLoop(flattenEnvelope(src, sr), sr, f0, true);
+    const built = voicedExcitation({ sampleRate: sr, loop: flatLoop, attack: new Float32Array(0), tail: flatLoop, f0 }, sr * 2, Boolean(ctx.rawVowelDirect));
+    customVoiceCache.set(src, built);
+    return built;
   };
   const fs = ctx.formantScale ?? 1;
   const scaleF = (f: VowelFormants): VowelFormants => fs === 1 ? f : { ...f, f1: f.f1 * fs, f2: f.f2 * fs, f3: f.f3 * fs, f4: f.f4 * fs, f5: f.f5 * fs };
@@ -565,6 +578,9 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         const nextIsSynthVowel = Boolean(next?.kind === 'vowel' && !next.recording);
         if (next?.kind === 'vowel' && !(nextIsSynthVowel && clipVoice.voicedTail)) {
           crossfadeOut(x, ms(Math.max(OVERLAP_MS, ph.joinMs ?? 0)));
+        } else if (isStrictCoda && x.length > ms(25)) {
+          // Smoothly release voiced coda clips (e.g. "are" r coda) so rising onset ramps don't cut off abruptly.
+          crossfadeOut(x, ms(25));
         }
         const clipCvOvMs = nextIsSynthVowel && clipVoice.voicedTail
           ? Math.max(OVERLAP_MS, Math.min(clipVoice.nasal ? 12 : 16, Math.round(clipDurMs * 0.35)))
@@ -625,8 +641,8 @@ export function renderPhonemeSequence(line: Phoneme[], ctx: SequenceContext): Se
         ? { f1: nextCvLocus.f1, f2: nextCvLocus.f2, f3: nextCvLocus.f3 ?? nextRawV.f3 }
         : undefined;
       const voice = specNeedsVoice(specForRender)
-        ? (specificConsonant && spec.family === 'sonorant'
-            ? customSonorantVoice(specificConsonant, adjSrc.f0)
+        ? (specificConsonant && spec.family === 'sonorant' && !isStrictCoda
+            ? (customSonorantVoice(specificConsonant, adjSrc.f0) ?? voiceFor(adjSrc))
             : voiceFor(adjSrc))
         : undefined;
       const alignPadMs = vcJoinMs > 0 ? alignPadMsForF0(adjSrc.f0) : 0;
