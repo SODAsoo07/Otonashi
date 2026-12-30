@@ -138,7 +138,7 @@ async function main(): Promise<void> {
     );
   }
 
-  console.log('2. extract existing finished Japanese CV voicebank (Shift_JIS oto.ini + 104 WAVs)');
+  console.log(`2. extract existing finished Japanese CV voicebank (Shift_JIS oto.ini + ${JAPANESE_TANDOKU.length} WAVs)`);
   const jaOrigBank = buildTandokuVoicebank(prepareTandoku(cup, undefined, baseSettings), baseSettings);
   const jaArchive = buildArchiveFromBank(jaOrigBank.files);
   const jaExtracted = extractVoicebankSources({ otoEntries: jaArchive.otoEntries, wavs: jaArchive.wavs });
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
       && kaOut.samples.every((v, i) => Math.abs(v - kaBaked.samples[i] * expandedCvvc.gain) < 1e-5),
       'Preserve Original CV mode keeps original か WAV verbatim (only bank peak gain applied)',
     );
-    check(expandedCvvc.check.errors === 0 && expandedCvvc.oto.length === 412, `expanded ja CVVC with preserved CVs: ${expandedCvvc.oto.length} aliases, ${expandedCvvc.check.errors} errors`);
+    check(expandedCvvc.check.errors === 0 && expandedCvvc.oto.length === 500, `expanded ja CVVC with preserved CVs: ${expandedCvvc.oto.length} aliases, ${expandedCvvc.check.errors} errors`);
   }
 
   console.log('4. Japanese CV -> English ARPAsing in BOTH texture mode and clip mode');

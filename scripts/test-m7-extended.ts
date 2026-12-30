@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   {
     const mapping = { defaultVowelSourceId: 'v0', vowelSources: {}, consonantSourceId: 'c-default', consonantSources: { s: 'c-s', k: null } };
     check(resolveConsonantSourceId(mapping, 's') === 'c-s' && resolveConsonantSourceId(mapping, 'k') === 'c-default', 'resolveConsonantSourceId prefers specific over default');
-    check(getLanguageAdapter('ja').consonants.length === 20 && getLanguageAdapter('ko').consonants.length === 18 && getLanguageAdapter('en').consonants.length === 26, 'all three language adapters expose consonant inventories');
+    check(getLanguageAdapter('ja').consonants.length === 21 && getLanguageAdapter('ko').consonants.length === 18 && getLanguageAdapter('en').consonants.length === 26, 'all three language adapters expose consonant inventories');
 
     const pPlain = prepareTandoku(cup, undefined, settings);
     const pCustom = prepareTandoku(cup, undefined, settings, undefined, { s: hiss, sh: hiss, 'ㅅ': hiss, n: hiss });

@@ -137,6 +137,7 @@ const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rec
       d: [direct('d'), derived('t', 'lenis')],
       b: [direct('b'), derived('p', 'lenis')],
       p: [direct('p'), derived('b', 'tense')],
+      v: [direct('v'), derived('b', 'labiodental-voiced'), derived('ɸ', 'labiodental-voiced')],
     },
     ko: {
       'ㄱ': [direct('k'), direct('g')],
@@ -163,7 +164,7 @@ const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rec
       b: [direct('b')], d: [direct('d')], g: [direct('g')],
       ch: [direct('ch')], jh: [direct('j')],
       f: [direct('ɸ'), derived('h', 'labiodental-unvoiced'), derived('p', 'labiodental-unvoiced')],
-      v: [derived('b', 'labiodental-voiced'), derived('ɸ', 'labiodental-voiced'), derived('w', 'labiodental-voiced')],
+      v: [direct('v'), derived('b', 'labiodental-voiced'), derived('ɸ', 'labiodental-voiced'), derived('w', 'labiodental-voiced')],
       th: [derived('s', 'dental-fricative'), derived('ɸ', 'dental-fricative'), derived('h', 'dental-fricative')],
       dh: [derived('z', 'voiced-dental'), derived('d', 'voiced-dental'), derived('j', 'voiced-dental')],
       s: [direct('s')], z: [direct('z'), derived('s', 'sibilant-voiced')],
@@ -201,6 +202,7 @@ const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rec
       d: [direct('ㄷ')],
       b: [direct('ㅂ')],
       p: [direct('ㅍ'), direct('ㅂ')],
+      v: [derived('ㅂ', 'labiodental-voiced'), derived('ㅍ', 'labiodental-voiced')],
     },
     ko: {
       'ㄱ': [direct('ㄱ'), derived('ㅋ', 'lenis')],
@@ -255,7 +257,7 @@ const CONSONANT_MAP: Record<VoicebankLanguageId, Record<VoicebankLanguageId, Rec
       r: [direct('dx'), direct('r'), derived('l', 'rhotic')],
       w: [direct('w'), derived('vowel:uw', 'glide-onset')],
       g: [direct('g')], z: [direct('z')], j: [direct('jh'), direct('zh')],
-      d: [direct('d')], b: [direct('b')], p: [direct('p')],
+      d: [direct('d')], b: [direct('b')], p: [direct('p')], v: [direct('v'), derived('b', 'labiodental-voiced')],
     },
     ko: {
       'ㄱ': [direct('g'), direct('k')],

@@ -144,9 +144,9 @@ const PITCH_OPTIONS = Array.from({ length: 37 }, (_, k) => {
 
 /** Approximate single-pitch output cost (measured via scripts/bench-multipitch.ts). */
 const SINGLE_PITCH_ESTIMATE: Record<EasyBankFormat, { files: number; mb: number }> = {
-  tandoku: { files: 210, mb: 7.2 },
-  cvvc: { files: 270, mb: 24.2 },
-  vcv: { files: 160, mb: 36.0 },
+  tandoku: { files: 294, mb: 10.0 },
+  cvvc: { files: 356, mb: 27.0 },
+  vcv: { files: 256, mb: 49.0 },
   'ko-cvvc': { files: 888, mb: 77.6 },
   'ko-vcv': { files: 460, mb: 85.0 },
   'ko-cpv': { files: 420, mb: 16.0 },

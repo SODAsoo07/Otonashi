@@ -163,7 +163,7 @@ async function main(): Promise<void> {
     const seams = b!.check.issues.filter(i => i.code === 'seam').length;
     check(b!.check.errors === 0 && seams === 0, `strength ${level}: ${b!.check.errors} errors, ${seams} seam warnings`);
   }
-  check(JAPANESE_TANDOKU.length === 104, 'mora table includes 33 yōon');
+  check(JAPANESE_TANDOKU.length === 145, 'mora table includes yōon and extended morae');
 
   if (failures > 0) {
     console.error(`\n${failures} check(s) failed`);

@@ -116,7 +116,14 @@ const buildMs = Date.now() - t0;
 console.log('voicebank files');
 {
   const n = JAPANESE_TANDOKU.length;
-  check(n === 104, `104 standalone entries including yōon (${n})`);
+  check(n === 145, `145 standalone entries including yōon and extended morae (${n})`);
+  const requiredExtended = ['しょ', 'しぇ', 'じぇ', 'ちぇ', 'いぇ', 'でぃ', 'てぃ', 'とぅ', 'どぅ', 'ふぁ', 'ふぃ', 'ふゅ', 'ふぇ', 'ふぉ', 'うぃ', 'うぇ', 'うぉ', 'つぁ', 'すぃ', 'ずぃ', 'ヴぁ', 'ヴぃ', 'ヴ', 'ヴぇ', 'ヴぉ'];
+  check(requiredExtended.every(a => JAPANESE_TANDOKU.some(e => e.alias === a)), 'all common yōon and extended special morae are present');
+  const sjisDecoder = new TextDecoder('shift_jis');
+  check(
+    JAPANESE_TANDOKU.every(e => sjisDecoder.decode(encodeShiftJis(e.alias)) === e.alias),
+    'every Japanese alias round-trips cleanly through Shift_JIS (incl. ヴ)',
+  );
   check(bank.files.length === n * 2 + 4, `wav + frq per entry plus oto.ini, character.txt, character.yaml, readme (${bank.files.length} files, built in ${buildMs} ms)`);
   const wavs = bank.files.filter(f => f.path.endsWith('.wav'));
   const headersOk = wavs.every(f => {

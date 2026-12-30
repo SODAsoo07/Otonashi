@@ -51,7 +51,7 @@ export const VC_CLASSES: Array<{ name: string; before: string }> = [
   { name: 'n', before: 'な' }, { name: 'ny', before: 'に' }, { name: 'h', before: 'は' }, { name: 'hy', before: 'ひ' },
   { name: 'f', before: 'ふ' }, { name: 'b', before: 'ば' }, { name: 'by', before: 'び' }, { name: 'p', before: 'ぱ' },
   { name: 'py', before: 'ぴ' }, { name: 'm', before: 'ま' }, { name: 'my', before: 'み' }, { name: 'r', before: 'ら' },
-  { name: 'ry', before: 'り' }, { name: 'y', before: 'や' }, { name: 'w', before: 'わ' },
+  { name: 'ry', before: 'り' }, { name: 'y', before: 'や' }, { name: 'w', before: 'わ' }, { name: 'v', before: 'ヴ' },
 ];
 
 const byAlias = (alias: string): TandokuEntry => {

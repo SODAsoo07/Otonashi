@@ -62,7 +62,7 @@ const JA_ROW_ORDER = ['a', 'ka', 'sa', 'ta', 'na', 'ha', 'ma', 'ya', 'ra', 'wa',
 
 const JA_GRID: LanguageGridRow[] = [
   ...JA_ROW_ORDER,
-  ...new Set(JAPANESE_TANDOKU.filter(e => e.glide).map(e => e.row)),
+  ...new Set(JAPANESE_TANDOKU.map(e => e.row).filter(r => !JA_ROW_ORDER.includes(r))),
 ].map(row => ({
   row,
   label: row,
@@ -135,6 +135,7 @@ export const JAPANESE_LANGUAGE_ADAPTER: LanguageAdapter = {
     { key: 'd', label: 'd (だ)', previewAlias: 'だ' },
     { key: 'b', label: 'b (ば)', previewAlias: 'ば' },
     { key: 'p', label: 'p (ぱ)', previewAlias: 'ぱ' },
+    { key: 'v', label: 'v (ヴ)', previewAlias: 'ヴぁ' },
   ],
   defaultFormat: 'tandoku',
   supportedFormats: ['tandoku', 'cvvc', 'vcv'],

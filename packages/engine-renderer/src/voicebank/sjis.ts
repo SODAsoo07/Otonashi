@@ -11,10 +11,10 @@ export function encodeShiftJis(text: string): Uint8Array {
       out.push(cp);
     } else if (cp >= 0x3041 && cp <= 0x3093) {
       push16(out, 0x829f + (cp - 0x3041));
-    } else if (cp >= 0x30a1 && cp <= 0x30de) {
+    } else if (cp >= 0x30a1 && cp <= 0x30df) {
       push16(out, 0x8340 + (cp - 0x30a1));
-    } else if (cp >= 0x30df && cp <= 0x30f6) {
-      push16(out, 0x8380 + (cp - 0x30df));
+    } else if (cp >= 0x30e0 && cp <= 0x30f6) {
+      push16(out, 0x8380 + (cp - 0x30e0));
     } else if (cp === 0x30fc) {
       push16(out, 0x815b);
     } else if (cp === 0x3000) {

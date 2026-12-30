@@ -61,13 +61,15 @@ const ROWS: Row[] = [
   ['pa', ['p', 'p', 'p', 'p', 'p'], ['ぱ', 'ぴ', 'ぷ', 'ぺ', 'ぽ'], ['pa', 'pi', 'pu', 'pe', 'po']],
 ];
 
+const YOON_ROWS = [
+  ['き', 'k', 'ky'], ['ぎ', 'g', 'gy'], ['し', 'sh', 'sh'], ['じ', 'j', 'j'], ['ち', 'ch', 'ch'],
+  ['に', 'n', 'ny'], ['ひ', 'ç', 'hy'], ['び', 'b', 'by'], ['ぴ', 'p', 'py'], ['み', 'm', 'my'], ['り', 'r', 'ry'],
+] as const;
+
 export const JAPANESE_TANDOKU: TandokuEntry[] = [
   ...ROWS.flatMap(([row, consonants, aliases, romans]) =>
     VOWELS.map((vowel, k) => ({ alias: aliases[k], roman: romans[k], consonant: consonants[k], vowel, row }))),
-  ...([
-    ['き', 'k', 'ky'], ['ぎ', 'g', 'gy'], ['し', 'sh', 'sh'], ['じ', 'j', 'j'], ['ち', 'ch', 'ch'],
-    ['に', 'n', 'ny'], ['ひ', 'ç', 'hy'], ['び', 'b', 'by'], ['ぴ', 'p', 'py'], ['み', 'm', 'my'], ['り', 'r', 'ry'],
-  ] as const).flatMap(([base, consonant, vc]) => (['ゃ', 'ゅ', 'ょ'] as const).map((tail, i) => {
+  ...YOON_ROWS.flatMap(([base, consonant, vc]) => (['ゃ', 'ゅ', 'ょ'] as const).map((tail, i) => {
     const vowel = (['a', 'u', 'o'] as const)[i];
     const alias = `${base}${tail}`;
     return { alias, roman: `${vc}${vowel}`, consonant, vowel, row: `${base}ゃ`, vc, glide: YOON_GLIDE };
@@ -79,6 +81,54 @@ export const JAPANESE_TANDOKU: TandokuEntry[] = [
   // Modern を is pronounced o.
   { alias: 'を', roman: 'wo', consonant: null, vowel: 'o', row: 'wa' },
   { alias: 'ん', roman: 'nn', consonant: null, vowel: null, row: 'n' },
+  // Extended yōon (-e) & common Japanese foreign/special morae (appended after the original 104
+  // entries so existing recipes keep identical deterministic seeds).
+  { alias: 'いぇ', roman: 'ye', consonant: 'y', vowel: 'e', row: 'ya', vc: 'y' },
+  ...YOON_ROWS.map(([base, consonant, vc]) => ({
+    alias: `${base}ぇ`,
+    roman: `${vc}e`,
+    consonant,
+    vowel: 'e' as JapaneseVowel,
+    row: `${base}ゃ`,
+    vc,
+    glide: YOON_GLIDE,
+  })),
+  // ふぁ row (fa, fi, fyu, fe, fo)
+  { alias: 'ふぁ', roman: 'fa', consonant: 'ɸ', vowel: 'a', row: 'ふぁ', vc: 'f' },
+  { alias: 'ふぃ', roman: 'fi', consonant: 'ɸ', vowel: 'i', row: 'ふぁ', vc: 'f' },
+  { alias: 'ふゅ', roman: 'fyu', consonant: 'ɸ', vowel: 'u', row: 'ふぁ', vc: 'f', glide: YOON_GLIDE },
+  { alias: 'ふぇ', roman: 'fe', consonant: 'ɸ', vowel: 'e', row: 'ふぁ', vc: 'f' },
+  { alias: 'ふぉ', roman: 'fo', consonant: 'ɸ', vowel: 'o', row: 'ふぁ', vc: 'f' },
+  // てぃ / でぃ / とぅ / どぅ (true alveolar stops before i/u; dhi/dwu avoid colliding with ぢ=di, づ=du)
+  { alias: 'てぃ', roman: 'ti', consonant: 't', vowel: 'i', row: 'てぃ', vc: 't' },
+  { alias: 'とぅ', roman: 'tu', consonant: 't', vowel: 'u', row: 'てぃ', vc: 't' },
+  { alias: 'でぃ', roman: 'dhi', consonant: 'd', vowel: 'i', row: 'でぃ', vc: 'd' },
+  { alias: 'どぅ', roman: 'dwu', consonant: 'd', vowel: 'u', row: 'でぃ', vc: 'd' },
+  // てゃ / てゅ / てょ & でゃ / でゅ / でょ
+  { alias: 'てゃ', roman: 'tya', consonant: 't', vowel: 'a', row: 'てゃ', vc: 't', glide: YOON_GLIDE },
+  { alias: 'てゅ', roman: 'tyu', consonant: 't', vowel: 'u', row: 'てゃ', vc: 't', glide: YOON_GLIDE },
+  { alias: 'てょ', roman: 'tyo', consonant: 't', vowel: 'o', row: 'てゃ', vc: 't', glide: YOON_GLIDE },
+  { alias: 'でゃ', roman: 'dya', consonant: 'd', vowel: 'a', row: 'でゃ', vc: 'd', glide: YOON_GLIDE },
+  { alias: 'でゅ', roman: 'dyu', consonant: 'd', vowel: 'u', row: 'でゃ', vc: 'd', glide: YOON_GLIDE },
+  { alias: 'でょ', roman: 'dyo', consonant: 'd', vowel: 'o', row: 'でゃ', vc: 'd', glide: YOON_GLIDE },
+  // うぃ / うぇ / うぉ (uwo avoids colliding with を=wo)
+  { alias: 'うぃ', roman: 'wi', consonant: 'w', vowel: 'i', row: 'うぃ', vc: 'w' },
+  { alias: 'うぇ', roman: 'we', consonant: 'w', vowel: 'e', row: 'うぃ', vc: 'w' },
+  { alias: 'うぉ', roman: 'uwo', consonant: 'w', vowel: 'o', row: 'うぃ', vc: 'w' },
+  // つぁ / つぃ / つぇ / つぉ
+  { alias: 'つぁ', roman: 'tsa', consonant: 'ts', vowel: 'a', row: 'つぁ', vc: 'ts' },
+  { alias: 'つぃ', roman: 'tsi', consonant: 'ts', vowel: 'i', row: 'つぁ', vc: 'ts' },
+  { alias: 'つぇ', roman: 'tse', consonant: 'ts', vowel: 'e', row: 'つぁ', vc: 'ts' },
+  { alias: 'つぉ', roman: 'tso', consonant: 'ts', vowel: 'o', row: 'つぁ', vc: 'ts' },
+  // すぃ / ずぃ (alveolar fricatives before i)
+  { alias: 'すぃ', roman: 'si', consonant: 's', vowel: 'i', row: 'すぃ', vc: 's' },
+  { alias: 'ずぃ', roman: 'zi', consonant: 'z', vowel: 'i', row: 'ずぃ', vc: 'z' },
+  // ヴぁ / ヴぃ / ヴ / ヴぇ / ヴぉ (voiced labiodental fricative)
+  { alias: 'ヴぁ', roman: 'va', consonant: 'v', vowel: 'a', row: 'ヴぁ', vc: 'v' },
+  { alias: 'ヴぃ', roman: 'vi', consonant: 'v', vowel: 'i', row: 'ヴぁ', vc: 'v' },
+  { alias: 'ヴ', roman: 'vu', consonant: 'v', vowel: 'u', row: 'ヴぁ', vc: 'v' },
+  { alias: 'ヴぇ', roman: 've', consonant: 'v', vowel: 'e', row: 'ヴぁ', vc: 'v' },
+  { alias: 'ヴぉ', roman: 'vo', consonant: 'v', vowel: 'o', row: 'ヴぁ', vc: 'v' },
 ];
 
 /** Consonant-to-vowel RMS ratio (dB) a healthy entry stays within, by family (excluding closures). */

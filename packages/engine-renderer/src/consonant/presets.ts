@@ -9,6 +9,7 @@ import type { ConsonantSpec, FricationSegment, ResonatorGains } from './types.js
 
 const S_GAINS: ResonatorGains = { a2: null, a3: null, a4: -18, a5: -2, a6: -4, ab: -9 };
 const SH_GAINS: ResonatorGains = { a2: null, a3: -4, a4: 0, a5: -6, a6: -16, ab: null };
+const V_GAINS: ResonatorGains = { a2: -10, a3: -6, a4: -4, a5: -6, a6: -10, ab: -8 };
 
 const frication = (overrides: Partial<FricationSegment>): FricationSegment => ({
   kind: 'frication',
@@ -75,6 +76,7 @@ export const BASE_JAPANESE_CONSONANTS: ConsonantSpec[] = [
   // Voiced fricatives: noise modulated at F0 over a voice bar.
   { id: 'z', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, voicingDepth: 0.8, voiceBarDb: -14, highpassHz: 3000 })] },
   { id: 'j', family: 'voiced-fricative', segments: [frication({ durationMs: 70, levelDb: -12, gains: SH_GAINS, voicingDepth: 0.7, voiceBarDb: -18, highpassHz: 2500 })] },
+  { id: 'v', family: 'voiced-fricative', segments: [frication({ durationMs: 80, levelDb: -15, gains: V_GAINS, highpassHz: 1400, lowpassHz: 8500, voicingDepth: 0.75, voiceBarDb: -13 })] },
   // Affricates: closure -> burst -> short frication.
   { id: 'ts', family: 'affricate', segments: [
     { kind: 'closure', durationMs: 35, levelDb: 0, voiceBar: false },

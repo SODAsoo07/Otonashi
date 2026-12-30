@@ -67,6 +67,7 @@ function jaNote(
   consonant: string | null,
   vowel: 'a' | 'i' | 'u' | 'e' | 'o' | null,
   settings: TandokuSettings,
+  glide?: (typeof JAPANESE_TANDOKU)[number]['glide'],
 ): TestPhraseNote {
   const lenFactor = consonantLengthFactor(settings, settings.level);
   const vowelMs = Math.max(220, Math.round(beats * BEAT_MS - 30));
@@ -75,7 +76,7 @@ function jaNote(
     const spec = findConsonantPreset(consonant);
     phonemes.push({ kind: 'consonant', id: consonant, spec: spec ? scaleConsonantBody(spec, lenFactor) : undefined });
   }
-  phonemes.push(vowel ? { kind: 'vowel', vowel, vowelKey: vowel, ms: vowelMs } : { kind: 'moraic-nasal', ms: vowelMs });
+  phonemes.push(vowel ? { kind: 'vowel', vowel, vowelKey: vowel, ms: vowelMs, glide } : { kind: 'moraic-nasal', ms: vowelMs });
   phonemes.push({ kind: 'rest', ms: 40 });
   return { lyric, semitones, beats, phonemes };
 }
@@ -406,9 +407,10 @@ export function buildCustomTestPhrase(
       cya: 'ちゃ', cyu: 'ちゅ', cyo: 'ちょ',
       jya: 'じゃ', jyu: 'じゅ', jyo: 'じょ',
       zya: 'じゃ', zyu: 'じゅ', zyo: 'じょ',
-      sha: 'しゃ', shu: 'しゅ', sho: 'しょ',
-      cha: 'ちゃ', chu: 'ちゅ', cho: 'ちょ',
-      ja: 'じゃ', ju: 'じゅ', jo: 'じょ',
+      sha: 'しゃ', shu: 'しゅ', she: 'しぇ', sho: 'しょ',
+      cha: 'ちゃ', chu: 'ちゅ', che: 'ちぇ', cho: 'ちょ',
+      ja: 'じゃ', ju: 'じゅ', je: 'じぇ', jo: 'じょ',
+      thi: 'てぃ', twu: 'とぅ', dhi: 'でぃ', dwu: 'どぅ',
       nn: 'ん',
       n: 'ん',
     };
@@ -421,15 +423,15 @@ export function buildCustomTestPhrase(
     let i = 0;
     while (i < hira.length && notes.length < 24) {
       const two = hira.slice(i, i + 2);
-      const hit2 = byAlias.get(two);
+      const hit2 = byAlias.get(two) ?? (two.startsWith('ゔ') ? byAlias.get(`ヴ${two[1]}`) : undefined);
       if (hit2) {
-        notes.push(jaNote(hit2.alias, nextSemi(), 1, hit2.consonant, hit2.vowel, settings));
+        notes.push(jaNote(hit2.alias, nextSemi(), 1, hit2.consonant, hit2.vowel, settings, hit2.glide));
         i += 2;
         continue;
       }
-      const hit1 = byAlias.get(hira[i]);
+      const hit1 = byAlias.get(hira[i]) ?? (hira[i] === 'ゔ' ? byAlias.get('ヴ') : undefined);
       if (hit1) {
-        notes.push(jaNote(hit1.alias, nextSemi(), 1, hit1.consonant, hit1.vowel, settings));
+        notes.push(jaNote(hit1.alias, nextSemi(), 1, hit1.consonant, hit1.vowel, settings, hit1.glide));
         i += 1;
         continue;
       }
@@ -445,7 +447,7 @@ export function buildCustomTestPhrase(
           if (tok === 'nn' && isVowelOrY(hira[i + 2])) continue;
           const e = byRoman.get(tok);
           if (e) {
-            notes.push(jaNote(e.alias, nextSemi(), 1, e.consonant, e.vowel, settings));
+            notes.push(jaNote(e.alias, nextSemi(), 1, e.consonant, e.vowel, settings, e.glide));
             i += len;
             if (tok === 'n' && hira[i] === "'") i += 1;
             matched = true;

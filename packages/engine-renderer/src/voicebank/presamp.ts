@@ -32,7 +32,7 @@ export function buildJapanesePresampIni(): string {
     ['n', '0'], ['ny', '0'], ['h', '1'], ['hy', '1'],
     ['f', '1'], ['b', '0'], ['by', '0'], ['p', '1'],
     ['py', '1'], ['m', '0'], ['my', '0'], ['r', '0'],
-    ['ry', '0'], ['y', '0'], ['w', '0'],
+    ['ry', '0'], ['y', '0'], ['w', '0'], ['v', '0'],
   ];
 
   const lines: string[] = [
@@ -59,7 +59,7 @@ export function buildJapanesePresampIni(): string {
       .filter(Boolean),
     '',
     '[PRIORITY]',
-    'k,ky,g,gy,s,sh,z,j,t,ch,ts,d,n,ny,h,hy,f,b,by,p,py,m,my,r,ry,y,w',
+    'k,ky,g,gy,s,sh,z,j,t,ch,ts,d,n,ny,h,hy,f,b,by,p,py,m,my,r,ry,y,w,v',
     '',
     '[REPLACE]',
     'ぢ=じ',
