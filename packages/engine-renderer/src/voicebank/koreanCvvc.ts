@@ -247,7 +247,9 @@ export async function buildKoreanCvvcVoicebankAsync(
   }
 
   const lineAliases = new Set<string>();
+  const linePhonemes = new Map<string, typeof renderedLines[number]['phonemes']>();
   const lines: KoreanCvvcLine[] = renderedLines.map(r => {
+    linePhonemes.set(r.line.name, r.phonemes);
     const otos = cvvcLineOto(`${r.line.name}.wav`, r.line, r.phonemes, SR, rules).filter(o => {
       if (lineAliases.has(o.oto.alias)) return false;
       lineAliases.add(o.oto.alias);
@@ -308,8 +310,8 @@ export async function buildKoreanCvvcVoicebankAsync(
     line: { name: ngVv.name, morae: [] }, samples: ngVv.samples, otos: ngVv.otos.map(oto => ({ oto })), rerollable: false,
   }];
   const wavs = [
-    ...cv.map(r => ({ stem: r.entry.roman, samples: r.samples })),
-    ...lines.map(l => ({ stem: l.line.name, samples: l.samples })),
+    ...cv.map(r => ({ stem: r.entry.roman, samples: r.samples, phonemes: r.phonemes })),
+    ...lines.map(l => ({ stem: l.line.name, samples: l.samples, phonemes: linePhonemes.get(l.line.name) })),
     ...cc.wavs,
     { stem: ngVv.name, samples: ngVv.samples },
   ];

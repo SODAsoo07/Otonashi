@@ -696,7 +696,7 @@ function assembleArpasing(
   };
 
   let files: VoicebankFile[] | null = null;
-  const wavs = () => lines.map(l => ({ stem: l.line.name, samples: l.samples }));
+  const wavs = () => lines.map(l => ({ stem: l.line.name, samples: l.samples, phonemes: l.phonemes }));
   const reclistFile = (): VoicebankFile => ({
     path: 'reclist.txt',
     bytes: new TextEncoder().encode(`${reclist.map(l => `${l.name}\t${l.label}`).join('\r\n')}\r\n`),

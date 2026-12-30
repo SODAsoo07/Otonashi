@@ -98,6 +98,26 @@ async function main(): Promise<void> {
     const otoFile = files?.find(f => f.path === 'oto.ini');
     const otoText = otoFile ? decodeOtoText(otoFile.bytes, 'utf-8') : '';
     check(otoText.includes('=br1,') && otoText.includes('=vf,') && otoText.includes('=aa R,'), 'oto.ini includes appended extra aliases');
+
+    const readFrqHeader = (bytes: Uint8Array) => {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const count = dv.getInt32(36, true);
+      let voiced = 0;
+      for (let i = 0; i < count; i++) if (dv.getFloat64(40 + i * 16, true) > 0) voiced++;
+      return { avg: dv.getFloat64(12, true), count, voiced };
+    };
+    const br1Frq = files?.find(f => f.path === 'extra_br1_wav.frq');
+    const vfFrq = files?.find(f => f.path === 'extra_vf_wav.frq');
+    const enSFrq = files?.find(f => f.path === 'en_cpv_init_s_wav.frq');
+    const enAaFrq = files?.find(f => f.path === 'en_cpv_v_aa_wav.frq');
+    check(Boolean(br1Frq && readFrqHeader(br1Frq.bytes).voiced === 0), 'breath extra br1 .frq has zero voiced frames');
+    check(Boolean(vfFrq && readFrqHeader(vfFrq.bytes).voiced === 0), 'vocal fry extra vf .frq has zero voiced frames');
+    check(Boolean(enSFrq && readFrqHeader(enSFrq.bytes).voiced === 0), 'unvoiced standalone consonant /s/ .frq has zero voiced frames');
+    const aaMeta = enAaFrq ? readFrqHeader(enAaFrq.bytes) : null;
+    check(
+      Boolean(aaMeta && Math.abs(aaMeta.avg - settings.targetHz) < 5 && aaMeta.voiced > 0 && aaMeta.voiced < aaMeta.count),
+      `vowel /aa/ .frq tracks target pitch (${aaMeta?.avg.toFixed(1)} Hz) with unvoiced rests (${aaMeta?.voiced}/${aaMeta?.count})`,
+    );
   }
 
   console.log('presamp.ini generation');

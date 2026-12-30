@@ -270,7 +270,7 @@ export async function buildVcvVoicebank(prepared: PreparedTandoku, settings: Tan
     issues,
   };
   let cachedFiles: VoicebankFile[] | null = null;
-  const wavs = () => lines.map(l => ({ stem: l.line.name, samples: l.samples }));
+  const wavs = () => lines.map(l => ({ stem: l.line.name, samples: l.samples, phonemes: l.phonemes }));
   const reclistFile = (): VoicebankFile => ({
     path: 'reclist.txt',
     bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t_${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`),

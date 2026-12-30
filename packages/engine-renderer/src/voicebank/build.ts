@@ -1,7 +1,6 @@
 import { findConsonantPreset } from '../consonant/presets.js';
 import type { ConsonantSpec } from '../consonant/types.js';
-import { encodeFrq } from '../frq.js';
-import { detectPitchCurve } from '../pitch.js';
+import { buildFrqCurve, encodeFrq } from '../frq.js';
 import { UTAU_SAMPLE_RATE, gainForPeak } from '../utauPcm.js';
 import { encodeWav16 } from '../wav.js';
 import type { SourceAnalysis } from './analysis.js';
@@ -524,7 +523,7 @@ function assembleTandoku(prepared: PreparedTandoku, settings: TandokuSettings, r
 
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
-  const wavs = () => withOto.map(r => ({ stem: r.entry.roman, samples: r.samples }));
+  const wavs = () => withOto.map(r => ({ stem: r.entry.roman, samples: r.samples, phonemes: r.phonemes }));
   return {
     get files() {
       return (files ??= voicebankFiles(settings, wavs(), withOto.map(r => r.oto), format));
@@ -586,13 +585,22 @@ export const BANK_FORMATS = {
 
 export type VoicebankExportFormat = 'tandoku' | 'cvvc' | 'vcv' | 'ko-cv' | 'ko-cvvc' | 'ko-vcv' | 'ko-cpv' | 'arpasing' | 'en-cpv';
 
+export interface VoicebankWavInput {
+  stem: string;
+  samples: Float32Array;
+  /** Optional rendered phoneme boundaries, keeping rest spans strictly unvoiced in `.frq`. */
+  phonemes?: ReadonlyArray<PhonemeBoundary>;
+  /** When true (e.g. breath / vocal fry extras), forces every `.frq` frame to `f0 = 0`. */
+  unvoiced?: boolean;
+}
+
 /**
  * Everything but the audio decisions: wav + frq per file, Shift_JIS oto.ini and character.txt,
  * character.yaml (OpenUtau's encoding and phonemizer), readme.
  */
 export function voicebankFiles(
   settings: TandokuSettings,
-  wavs: Array<{ stem: string; samples: Float32Array }>,
+  wavs: ReadonlyArray<VoicebankWavInput>,
   oto: OtoEntry[],
   format: VoicebankExportFormat,
 ): VoicebankFile[] {
@@ -602,19 +610,25 @@ export function voicebankFiles(
 /** voicebankFiles in slices, reporting progress (a Korean bank encodes 372 wavs); null when cancelled. */
 export async function voicebankFilesAsync(
   settings: TandokuSettings,
-  wavs: Array<{ stem: string; samples: Float32Array }>,
+  wavs: ReadonlyArray<VoicebankWavInput>,
   oto: OtoEntry[],
   format: VoicebankExportFormat,
   options: BuildOptions = {},
 ): Promise<VoicebankFile[] | null> {
-  const encoded = await renderSliced(wavs, w => wavFiles(settings, w), options);
+  const encoded = await renderSliced([...wavs], w => wavFiles(settings, w), options);
   return encoded ? [...encoded.flat(), ...metaFiles(settings, oto, format)] : null;
 }
 
 /** One recording's wav and frq. */
-function wavFiles(settings: TandokuSettings, w: { stem: string; samples: Float32Array }): VoicebankFile[] {
-  // The bank is pitched to one target, so the frq states it frame by frame (amplitude from the audio).
-  const curve = detectPitchCurve(w.samples, UTAU_SAMPLE_RATE, 30, 256, false, settings.targetHz);
+function wavFiles(settings: TandokuSettings, w: VoicebankWavInput): VoicebankFile[] {
+  // Voiced/unvoiced-aware FRQ: silence, unvoiced consonants, and breaths stay f0 = 0 while voiced
+  // regions track true pitch with settings.targetHz as an octave-locking prior (Moresampler-safe).
+  const curve = buildFrqCurve(w.samples, UTAU_SAMPLE_RATE, {
+    stepSamples: 256,
+    targetHz: settings.targetHz,
+    phonemes: w.phonemes,
+    unvoiced: w.unvoiced,
+  });
   return [
     { path: `${w.stem}.wav`, bytes: encodeWav16({ sampleRate: UTAU_SAMPLE_RATE, channels: [w.samples] }) },
     { path: `${w.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) },

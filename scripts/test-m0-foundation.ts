@@ -18,6 +18,7 @@ import {
   setLeadingSilence,
   detectFundamentalPitch,
   detectPitchCurve,
+  buildFrqCurve,
   encodeFrq,
 } from '../packages/engine-renderer/src/index.js';
 import { interpolateKeyframes, sampleKeyframeTrack } from '../packages/engine-renderer/src/index.js';
@@ -195,6 +196,38 @@ console.log('pitch detection and frq');
   check(magic === 'FREQ0003' && view.getInt32(8, true) === 256 && view.getInt32(36, true) === curve.length, 'frq header: magic, step, frame count');
   check(Math.abs(view.getFloat64(12, true) - 220) < 5 && frq.byteLength === 40 + curve.length * 16, `frq average F0 and size (${view.getFloat64(12, true).toFixed(1)} Hz)`);
   check(view.getFloat64(40, true) === curve[0].f0 && view.getFloat64(48, true) === curve[0].amp, 'frq frame 0 holds F0 then amplitude');
+
+  // Voiced/unvoiced-aware buildFrqCurve: full WAV coverage, 0 on silence/noise, accurate pitch on voiced span.
+  const prng = createPrng(42);
+  const mixed = new Float32Array(sr); // 1.0 s: [0..0.2s] silence, [0.2..0.4s] HF noise, [0.4..0.8s] 261.63 Hz, [0.8..1.0s] silence
+  let prevNoise = 0;
+  for (let i = Math.round(sr * 0.2); i < Math.round(sr * 0.4); i++) {
+    const w = prng.nextFloat() * 2 - 1;
+    // Differentiated noise simulates high-frequency unvoiced frication (/s/).
+    mixed[i] = (w - prevNoise) * 0.15;
+    prevNoise = w;
+  }
+  for (let i = Math.round(sr * 0.4); i < Math.round(sr * 0.8); i++) {
+    mixed[i] = 0.4 * Math.sin((2 * Math.PI * 261.63 * i) / sr);
+  }
+  const vuCurve = buildFrqCurve(mixed, sr, { stepSamples: 256, targetHz: 261.63 });
+  check(vuCurve.length === Math.ceil(mixed.length / 256), `buildFrqCurve covers full WAV length (${vuCurve.length} frames)`);
+  const leadSilent = vuCurve.filter(p => p.t < 0.18);
+  const tailSilent = vuCurve.filter(p => p.t > 0.83);
+  const hfNoise = vuCurve.filter(p => p.t > 0.23 && p.t < 0.37);
+  const toneSpan = vuCurve.filter(p => p.t > 0.43 && p.t < 0.77);
+  check(leadSilent.every(p => p.f0 === 0 && p.amp === 0), 'buildFrqCurve keeps leading silence at f0=0, amp=0');
+  check(tailSilent.every(p => p.f0 === 0 && p.amp === 0), 'buildFrqCurve keeps trailing silence at f0=0, amp=0');
+  check(hfNoise.every(p => p.f0 === 0), 'buildFrqCurve keeps unvoiced high-frequency noise at f0=0');
+  check(toneSpan.every(p => Math.abs(p.f0 - 261.63) < 2), 'buildFrqCurve tracks voiced pitch accurately (~261.63 Hz)');
+  const forcedCurve = buildFrqCurve(mixed, sr, { stepSamples: 256, forceAudiblePitch: 300 });
+  check(
+    forcedCurve.filter(p => p.t < 0.18).every(p => p.f0 === 0 && p.amp === 0)
+    && forcedCurve.filter(p => p.t > 0.43 && p.t < 0.77).every(p => p.f0 === 300),
+    'forceAudiblePitch sets audible frames while keeping digital silence at f0=0, amp=0',
+  );
+  const unvoicedCurve = buildFrqCurve(tone, sr, { stepSamples: 256, unvoiced: true });
+  check(unvoicedCurve.every(p => p.f0 === 0) && unvoicedCurve.some(p => p.amp > 1000), 'unvoiced flag zeroes f0 while keeping canonical 16-bit amplitude');
 }
 
 console.log('keyframe tracks');

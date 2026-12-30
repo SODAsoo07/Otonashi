@@ -418,7 +418,7 @@ function assembleKoreanCpv(
   };
 
   let files: VoicebankFile[] | null = null;
-  const wavs = () => items.map(it => ({ stem: it.stem, samples: it.samples }));
+  const wavs = () => items.map(it => ({ stem: it.stem, samples: it.samples, phonemes: it.phonemes }));
   const extraDocs = (): VoicebankFile[] => [
     {
       path: 'reclist.txt',

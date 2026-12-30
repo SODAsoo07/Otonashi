@@ -276,7 +276,7 @@ function assembleEnglishCpv(
   };
 
   let files: VoicebankFile[] | null = null;
-  const wavs = () => items.map(it => ({ stem: it.stem, samples: it.samples }));
+  const wavs = () => items.map(it => ({ stem: it.stem, samples: it.samples, phonemes: it.phonemes }));
   const reclistFile = (): VoicebankFile => ({
     path: 'reclist.txt',
     bytes: new TextEncoder().encode(`${items.map(it => `${it.stem}\t${it.aliases.join(' / ')}`).join('\r\n')}\r\n`),

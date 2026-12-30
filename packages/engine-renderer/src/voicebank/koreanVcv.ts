@@ -784,9 +784,9 @@ export async function buildKoreanVcvVoicebankAsync(
 
   let cachedFiles: VoicebankFile[] | null = null;
   const wavs = () => [
-    ...lines.map(l => ({ stem: l.line.name, samples: l.samples })),
-    ...batchimWavs.map(b => ({ stem: b.stem, samples: b.samples })),
-    ...codaRelWavs.map(c => ({ stem: c.stem, samples: c.samples })),
+    ...lines.map(l => ({ stem: l.line.name, samples: l.samples, phonemes: l.phonemes })),
+    ...batchimWavs.map(b => ({ stem: b.stem, samples: b.samples, phonemes: b.phonemes })),
+    ...codaRelWavs.map(c => ({ stem: c.stem, samples: c.samples, phonemes: c.phonemes })),
   ];
   const reclistFile = (): VoicebankFile => {
     const body = reclist

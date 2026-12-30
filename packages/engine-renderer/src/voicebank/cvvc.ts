@@ -405,7 +405,10 @@ function assembleCvvc(prepared: PreparedTandoku, settings: TandokuSettings, recl
 
   // The files (wav + frq encoding) are made when first asked for: the check alone doesn't need them.
   let files: VoicebankFile[] | null = null;
-  const wavs = () => [...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples })), ...lines.map(l => ({ stem: l.line.name, samples: l.samples }))];
+  const wavs = () => [
+    ...cvWithOto.map(r => ({ stem: r.entry.roman, samples: r.samples, phonemes: r.phonemes })),
+    ...lines.map(l => ({ stem: l.line.name, samples: l.samples, phonemes: l.phonemes })),
+  ];
   // The recording list and presamp.ini (for classic UTAU / presamp CVVC compatibility).
   const reclistFile = () => ({ path: 'reclist.txt', bytes: encodeShiftJis(`${reclist.map(l => `${l.name}\t${l.morae.map(m => m.alias).join('')}`).join('\r\n')}\r\n`) });
   const presampFile = () => ({ path: 'presamp.ini', bytes: buildJapanesePresampBytes() });

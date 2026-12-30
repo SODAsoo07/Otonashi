@@ -1,8 +1,7 @@
 import { BiquadFilter, createBiquadCoefficients } from '../biquad.js';
 import { renderConsonant } from '../consonant/render.js';
 import { JAPANESE_VOWEL_FORMANTS } from '../consonant/vowels.js';
-import { encodeFrq } from '../frq.js';
-import { detectPitchCurve } from '../pitch.js';
+import { buildFrqCurve, encodeFrq } from '../frq.js';
 import { UTAU_SAMPLE_RATE } from '../utauPcm.js';
 import { encodeWav16 } from '../wav.js';
 import type { PreparedTandoku, TandokuSettings, VoicebankFile } from './build.js';
@@ -526,7 +525,14 @@ export function appendExtraPartsToFiles(
   if (extras.length === 0) return baseFiles;
   const out = [...baseFiles];
   for (const p of extras) {
-    const curve = detectPitchCurve(p.samples, SR, 30, 256, false, settings.targetHz);
+    // Pure breaths (br1/br2) and standalone vocal fry (vf) have no modal pitch; keep f0 = 0
+    // so Moresampler/libllsm treats them as noise/aperiodic rather than forcing tonal harmonics.
+    const isUnvoicedExtra = p.alias === 'br1' || p.alias === 'br2' || p.alias === 'vf';
+    const curve = buildFrqCurve(p.samples, SR, {
+      stepSamples: 256,
+      targetHz: settings.targetHz,
+      unvoiced: isUnvoicedExtra,
+    });
     out.push({ path: `${p.stem}.wav`, bytes: encodeWav16({ sampleRate: SR, channels: [p.samples] }) });
     out.push({ path: `${p.stem}_wav.frq`, bytes: new Uint8Array(encodeFrq(curve, 256)) });
   }

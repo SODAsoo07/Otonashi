@@ -80,7 +80,11 @@ const FrqPanel: React.FC<FrqPanelProps> = ({ activeFile, files }) => {
 
     const detectedHz = useMemo(() => (activeFile ? Math.round(AudioUtils.detectFundamentalPitch(activeFile.buffer) || 0) : 0), [activeFile]);
     const curve = useMemo(
-        () => (activeFile ? AudioUtils.detectPitchCurve(activeFile.buffer, WINDOW_MS, STEP_SAMPLES, interpolate, force) : []),
+        () => (activeFile ? AudioUtils.buildFrqCurve(activeFile.buffer, {
+            stepSamples: STEP_SAMPLES,
+            interpolate,
+            forceAudiblePitch: force,
+        }) : []),
         [activeFile, interpolate, force],
     );
 

@@ -4,7 +4,7 @@ import { encodeWav16 } from '../packages/engine-renderer/src/wav';
 import { pitchShiftLengthPreservingPcm } from '../packages/engine-renderer/src/pitchShift';
 import { renderPlaybackRate } from '../packages/engine-renderer/src/web/playbackRate';
 import { detectFundamentalPitch, detectPitchCurve, type PitchPoint } from '../packages/engine-renderer/src/pitch';
-import { encodeFrq, frqAverage } from '../packages/engine-renderer/src/frq';
+import { buildFrqCurve, encodeFrq, frqAverage, type BuildFrqCurveOptions } from '../packages/engine-renderer/src/frq';
 import { DEFAULT_LIMITER_CEILING, applyGain, applyPeakLimit, matchLevel, measurePeak, measureRmsDb, type LevelMatchResult } from '../packages/engine-renderer/src/level';
 import { triggerBlobDownload } from './projectStorage';
 
@@ -76,6 +76,9 @@ export const AudioUtils = {
     interpolate: boolean = false,
     forcePitch: number | null = null
   ): PitchPoint[] => detectPitchCurve(buffer.getChannelData(0), buffer.sampleRate, windowMs, stepSamples, interpolate, forcePitch),
+
+  buildFrqCurve: (buffer: AudioBuffer, options: BuildFrqCurveOptions = {}): PitchPoint[] =>
+    buildFrqCurve(buffer.getChannelData(0), buffer.sampleRate, options),
 
   getFrqAvg: (curve: PitchPoint[]): number => frqAverage(curve),
 
